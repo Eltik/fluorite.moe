@@ -459,6 +459,7 @@ impl<'a> SparkReader<'a> {
                 SparkType::Bean => self.read_bean_value(field.type_hash2.unwrap_or(0), true)?,
                 SparkType::String => Value::String(self.read_string_offset()?),
                 SparkType::Int => Value::Number(Number::from(self.read_i32()?)),
+                SparkType::Long => Value::Number(Number::from(self.read_long_aligned()?)),
                 SparkType::Float => json_number_f64(self.read_f32()? as f64),
                 SparkType::Enum => self.read_enum_value(field.type_hash2.unwrap_or(0))?,
                 SparkType::Bool => {
