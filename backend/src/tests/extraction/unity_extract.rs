@@ -1,3 +1,4 @@
+use crate::extraction::unity::SerializedFile;
 use crate::extraction::unity_extract::parse_text_asset;
 
 #[test]
@@ -87,4 +88,49 @@ fn parse_text_asset_script_too_large() {
     // script_len = 100_000_001 (exceeds 100M limit)
     data[aligned..aligned + 4].copy_from_slice(&100_000_001u32.to_le_bytes());
     assert!(parse_text_asset(&data).is_none());
+}
+
+/// A SerializedFile (version 22, no type trees) of Texture2D objects with these bytes.
+fn serialized_file(objects: &[&[u8]]) -> Vec<u8> {
+    const DATA_OFFSET: usize = 256;
+    let size = DATA_OFFSET + objects.iter().map(|o| o.len()).sum::<usize>();
+    let mut out = Vec::new();
+    for field in [0u32, 0, 22, 0] {
+        out.extend(field.to_be_bytes());
+    }
+    out.extend([0; 4]); // little endian from the metadata on
+    out.extend(0u32.to_be_bytes());
+    for field in [size as u64, DATA_OFFSET as u64, 0] {
+        out.extend(field.to_be_bytes());
+    }
+    out.extend(b"2021.3.34f5\0");
+    out.extend(19i32.to_le_bytes());
+    out.push(0); // no type trees
+    out.extend(1i32.to_le_bytes());
+    out.extend(28i32.to_le_bytes());
+    out.push(0);
+    out.extend((-1i16).to_le_bytes());
+    out.extend([0; 16]);
+    out.extend((objects.len() as i32).to_le_bytes());
+    let mut start = 0u64;
+    for (id, object) in (1i64..).zip(objects) {
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend(id.to_le_bytes());
+        out.extend(start.to_le_bytes());
+        out.extend((object.len() as u32).to_le_bytes());
+        out.extend(0i32.to_le_bytes());
+        start += object.len() as u64;
+    }
+    out.extend([0; 12]); // no script types, externals or ref types
+    out.resize(DATA_OFFSET, 0);
+    out.extend(objects.concat());
+    out
+}
+
+#[test]
+fn serialized_file_drops_zeroed_objects() {
+    let data = serialized_file(&[&[1, 0, 0, 0], &[0; 8], &[], &[0, 0, 0, 2]]);
+    let sf = SerializedFile::parse(data).unwrap();
+    let ids: Vec<_> = sf.objects.iter().map(|o| o.path_id).collect();
+    assert_eq!(ids, [1, 3, 4]);
 }

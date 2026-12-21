@@ -135,7 +135,17 @@ pub struct VfsStorageBlock {
     pub flags: u16,
 }
 
+/// Block flag (seen in game 1.7.2) of data under another encryption layer, whose key is not known.
+/// The block's entry carries one more 4-byte field.
+const BLOCK_LOCKED: u16 = 0x80;
+
 impl VfsStorageBlock {
+    /// Whether the data cannot be decrypted. The game locks single assets this way: each
+    /// locked block holds exactly one object, or the pixels of one texture.
+    pub fn is_locked(&self) -> bool {
+        self.flags & BLOCK_LOCKED != 0
+    }
+
     /// Compression type: 0=none, 5=encrypted+LZ4Inv
     pub fn compression(&self) -> u16 {
         self.flags & 0x3F
@@ -150,12 +160,27 @@ pub struct VfsDirectoryNode {
     pub name: String,
 }
 
+/// Encoded size of a storage block entry, without the extra field of a locked one.
+const BLOCK_ENTRY_LEN: usize = 10;
+/// Smallest encoded directory node: five u32 fields and the end of an empty name.
+const NODE_MIN_LEN: usize = 21;
+
+/// Fail when fewer than `len` bytes are left, so a layout this parser does not know is an
+/// error instead of a panic.
+fn need(data: &[u8], offset: usize, len: usize, what: &str) -> Result<(), String> {
+    if data.len().saturating_sub(offset) < len {
+        return Err(format!("block info ends inside {what}"));
+    }
+    Ok(())
+}
+
 /// Parse the descrambled block info section.
 pub fn parse_block_info(
     data: &[u8],
 ) -> Result<(Vec<VfsStorageBlock>, Vec<VfsDirectoryNode>), Box<dyn std::error::Error>> {
     let mut offset = 0;
 
+    need(data, offset, 4, "the block count")?;
     // Parse blocks count (C# temporarily switches reader to LittleEndian, XORs, then byte-swaps)
     let enc_count_raw = read_u32_le(data, &mut offset);
     let enc_count = (enc_count_raw ^ BLOCKS_COUNT_READ_XOR).swap_bytes();
@@ -163,8 +188,9 @@ pub fn parse_block_info(
     let high = ((enc_count >> 16) & 0xFFFF) as u16;
     let blocks_count = bit_concat_16(low ^ high, low).rotate_right(18) ^ BLOCKS_COUNT_FINAL_XOR;
 
-    let mut blocks = Vec::with_capacity(blocks_count as usize);
+    let mut blocks = Vec::with_capacity((blocks_count as usize).min(data.len() / BLOCK_ENTRY_LEN));
     for _ in 0..blocks_count {
+        need(data, offset, BLOCK_ENTRY_LEN, "the blocks")?;
         // Per-block fields read in BigEndian (reader restored to BE after count)
         let a = read_u16_be(data, &mut offset);
         let b = read_u16_be(data, &mut offset);
@@ -181,13 +207,19 @@ pub fn parse_block_info(
         let compressed_size =
             bit_concat_16(b ^ d ^ MERGE_XOR_16, d).rotate_right(18) ^ CBI_UBI_FINAL_XOR;
 
-        blocks.push(VfsStorageBlock {
+        let block = VfsStorageBlock {
             compressed_size,
             uncompressed_size,
             flags,
-        });
+        };
+        if block.is_locked() {
+            need(data, offset, 4, "a locked block")?;
+            offset += 4;
+        }
+        blocks.push(block);
     }
 
+    need(data, offset, 4, "the node count")?;
     // Parse directory nodes count (C# temporarily switches to LE, XORs, then byte-swaps)
     let enc_nodes_raw = read_u32_le(data, &mut offset);
     let enc_nodes = (enc_nodes_raw ^ NODES_COUNT_READ_XOR).swap_bytes();
@@ -195,8 +227,9 @@ pub fn parse_block_info(
     let high = ((enc_nodes >> 16) & 0xFFFF) as u16;
     let nodes_count = bit_concat_16(low ^ high, low).rotate_right(18) ^ NODES_COUNT_FINAL_XOR;
 
-    let mut nodes = Vec::with_capacity(nodes_count as usize);
+    let mut nodes = Vec::with_capacity((nodes_count as usize).min(data.len() / NODE_MIN_LEN));
     for _ in 0..nodes_count {
+        need(data, offset, NODE_MIN_LEN, "the nodes")?;
         // Per-node fields read in BigEndian
         let a_raw = read_u32_be(data, &mut offset);
         let a = a_raw ^ NODE_A_XOR;
@@ -223,6 +256,7 @@ pub fn parse_block_info(
         }
         let name = String::from_utf8_lossy(&name_bytes).to_string();
 
+        need(data, offset, 4, "a node")?;
         let e = read_u32_be(data, &mut offset);
 
         let a0 = (a & 0xFFFF) as u16;
@@ -375,6 +409,14 @@ pub fn process_vfs(data: &[u8]) -> Result<(VfsFile, Vec<u8>), Box<dyn std::error
             .into());
         }
 
+        if block.is_locked() {
+            // Zeros keep the offsets of everything after it; `SerializedFile::parse` drops
+            // the objects in them.
+            output.resize(output.len() + block.uncompressed_size as usize, 0);
+            current_data_offset = block_end;
+            continue;
+        }
+
         let mut block_data = data[current_data_offset..block_end].to_vec();
 
         match block.compression() {
@@ -465,6 +507,12 @@ pub fn process_all_vfs(data: &[u8]) -> Result<Vec<VfsContainerResult>, Box<dyn s
 
         match process_vfs_at(data, pos) {
             Ok((vfs, output, consumed)) => {
+                let locked = vfs.blocks.iter().filter(|b| b.is_locked()).count();
+                if locked > 0 {
+                    eprintln!(
+                        "Warning: skipped {locked} locked block(s) in the container at {pos}"
+                    );
+                }
                 results.push(VfsContainerResult {
                     offset: pos,
                     vfs,
@@ -472,7 +520,8 @@ pub fn process_all_vfs(data: &[u8]) -> Result<Vec<VfsContainerResult>, Box<dyn s
                 });
                 pos += consumed;
             }
-            Err(_) => {
+            Err(error) => {
+                eprintln!("Warning: skipped the container at {pos}: {error}");
                 pos += 8;
             }
         }

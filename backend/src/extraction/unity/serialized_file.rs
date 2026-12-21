@@ -120,6 +120,14 @@ fn read_serialized_type(
     Ok(serialized_type)
 }
 
+/// Whether an object's bytes are all in `data` and all zero, which no real object's are.
+fn is_zeroed(data: &[u8], obj: &ObjectInfo) -> bool {
+    let bytes = usize::try_from(obj.byte_start)
+        .ok()
+        .and_then(|start| data.get(start..start.checked_add(obj.byte_size as usize)?));
+    bytes.is_some_and(|bytes| !bytes.is_empty() && bytes.iter().all(|&b| b == 0))
+}
+
 impl SerializedFile {
     pub fn parse(data: Vec<u8>) -> Result<Self, io::Error> {
         let mut r = EndianReader::new(&data, true);
@@ -194,6 +202,9 @@ impl SerializedFile {
                 class_id,
             });
         }
+
+        // Assets the game has locked come out of the container as zeros (see `vfs_decrypt`).
+        objects.retain(|obj| !is_zeroed(&data, obj));
 
         // ScriptTypes (`m_ScriptTypes`) — present since version 11; skipped.
         if version >= 11 {
