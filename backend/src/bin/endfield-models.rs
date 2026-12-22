@@ -547,7 +547,7 @@ async fn scan_chunks(
     cache_dir: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let hashes: BTreeSet<String> = chks.iter().map(|c| chunk_hash(c)).collect();
-    if !all && hashes.iter().all(|h| rig::store::is_scanned(store, h)) {
+    if !all && hashes.iter().all(|h| rig::store::is_current(store, h)) {
         return Ok(());
     }
     use futures::stream::{self, StreamExt};
@@ -565,7 +565,7 @@ async fn scan_chunks(
     };
     let todo: Vec<(String, u64)> = wanted
         .into_iter()
-        .filter(|(name, _)| !rig::store::is_scanned(store, &chunk_hash(name)))
+        .filter(|(name, _)| !rig::store::is_current(store, &chunk_hash(name)))
         .collect();
     let total_bytes: u64 = todo.iter().map(|(_, s)| s).sum();
     eprintln!(
@@ -584,7 +584,7 @@ async fn scan_chunks(
             let hash = chunk_hash(&name);
             // Held from download to index write; another scan holding it owns the chunk.
             let lock = match rig::store::try_lock_chunk(&store, &hash) {
-                Ok(Some(lock)) if !rig::store::is_scanned(&store, &hash) => lock,
+                Ok(Some(lock)) if !rig::store::is_current(&store, &hash) => lock,
                 Ok(Some(_)) => return (hash, size, Ok(None)),
                 Ok(None) => {
                     return (

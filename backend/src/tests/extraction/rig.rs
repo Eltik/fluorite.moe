@@ -323,7 +323,7 @@ fn candidates_prefer_local_prefabs_with_objects() {
     let records = vec![
         rec(
             "CAB-a",
-            &[(1, 3)],
+            &[(1, 3), (137, 1)],
             vec![(path.clone(), 0, 42), ("assets/x/t.tga".into(), 0, 1)],
         ),
         rec("CAB-b", &[(28, 1)], vec![(path.clone(), 0, 43)]),
@@ -1203,5 +1203,117 @@ mod texture_bucket {
         let root = Root::new("local");
         let library = TextureLibrary::load(&root.0);
         assert!(library.read(Path::new("chr/face.png")).is_none());
+    }
+}
+
+#[test]
+fn candidates_skip_prefabs_without_renderers() {
+    let rec = |cab: &str, classes: &[i32], path: &str| CabRecord {
+        cab: cab.into(),
+        chunk: "C".into(),
+        sf_size: 0,
+        resources: vec![],
+        resource_sizes: BTreeMap::new(),
+        classes: classes.iter().map(|c| (*c, 1)).collect(),
+        containers: vec![(path.into(), 0, 1)],
+        externals: vec![],
+    };
+    let shell =
+        "assets/x/postmodels/characters/memoryshells/chr_0005_chen_postmodel_memory_shell.prefab";
+    let model = "assets/x/postmodels/characters/chr_0005_chen_postmodel.prefab";
+    let prop = "assets/x/postmodels/enemies/eny_0225_chess01_postmodel.prefab";
+    let records = vec![
+        // A skeleton-only rig: GameObjects, Transforms, an Animator and colliders.
+        rec("CAB-a", &[1, 4, 95, 114, 136], shell),
+        rec("CAB-b", &[1, 4, 95, 137], model),
+        rec("CAB-c", &[1, 4, 23, 33], prop),
+    ];
+    let ids: Vec<_> = candidates(&records, "postmodels")
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, ["chr_0005_chen", "eny_0225_chess01"]);
+}
+
+/// Stores of chunks scanned before mesh streams of gameplay props were kept.
+mod store_rules {
+    use crate::extraction::rig::store::{
+        CabRecord, STORE_RULES, gained_resources, is_current, keeps_resources, needs_rescan,
+    };
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    fn rec(container: &str, classes: &[i32], resources: &[&str]) -> CabRecord {
+        CabRecord {
+            cab: "CAB-x".into(),
+            chunk: "C".into(),
+            sf_size: 0,
+            resources: resources.iter().map(|r| r.to_string()).collect(),
+            resource_sizes: BTreeMap::new(),
+            classes: classes.iter().map(|c| (*c, 1)).collect(),
+            containers: vec![(container.into(), 0, 1)],
+            externals: vec![],
+        }
+    }
+
+    const PROP: &str = "assets/beyond/arts/gameplay/interactive/map02/iprop/iprop_map02_chess+1_001/models/s_iprop_map02_chess+1_001_01_lod0.fbx";
+    const ENTITY: &str = "assets/beyond/arts/entity/actor/girl/chen/models/a.fbx";
+    const SCENE: &str = "assets/beyond/arts/environment/sceneassets/map02/prop/a.fbx";
+
+    #[test]
+    fn gameplay_prop_meshes_keep_their_streams() {
+        let mesh: BTreeMap<i32, usize> = [(43, 1), (142, 1)].into();
+        let containers = |p: &str| vec![(p.to_string(), 0, 1)];
+        assert!(keeps_resources(&mesh, &containers(PROP)));
+        assert!(keeps_resources(&mesh, &containers(ENTITY)));
+        assert!(!keeps_resources(&mesh, &containers(SCENE)));
+        assert!(gained_resources(&rec(PROP, &[43, 142], &[])));
+        assert!(!gained_resources(&rec(ENTITY, &[43, 142], &[])));
+        assert!(!gained_resources(&rec(PROP, &[21, 142], &[])));
+    }
+
+    /// A store directory of its own, removed when the test ends.
+    struct Store(PathBuf);
+
+    impl Store {
+        fn new(name: &str, records: &[CabRecord]) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "fluorite-store-rules-{name}-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(dir.join("index")).unwrap();
+            let body: Vec<String> = records
+                .iter()
+                .map(|r| serde_json::to_string(r).unwrap())
+                .collect();
+            std::fs::write(dir.join("index/C.jsonl"), body.join("\n")).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Store {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn chunks_missing_prop_streams_are_scanned_again_once() {
+        let store = Store::new("stale", &[rec(PROP, &[43, 142], &[])]);
+        assert!(needs_rescan(&store.0, "C"));
+        assert!(!is_current(&store.0, "C"));
+        // A scan under the current rules records them, even when the bundle had no stream.
+        std::fs::write(store.0.join("index/C.rules"), format!("{STORE_RULES}\n")).unwrap();
+        assert!(is_current(&store.0, "C"));
+    }
+
+    #[test]
+    fn chunks_without_gained_streams_are_current() {
+        let stored = Store::new("stored", &[rec(PROP, &[43, 142], &["CAB-x.resS"])]);
+        assert!(is_current(&stored.0, "C"));
+        let entity = Store::new("entity", &[rec(ENTITY, &[43, 142], &[])]);
+        assert!(is_current(&entity.0, "C"));
+        let missing = Store::new("missing", &[]);
+        assert!(!is_current(&missing.0, "D"));
     }
 }

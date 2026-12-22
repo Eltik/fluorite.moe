@@ -3,6 +3,9 @@ use super::store::CabRecord;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+const CLASS_MESH_RENDERER: i32 = 23;
+const CLASS_SKINNED_MESH_RENDERER: i32 = 137;
+
 /// A prefab container entry that may be an exportable entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -115,18 +118,24 @@ pub fn id_of(container: &str) -> String {
 /// Prefab containers matching `filter`, grouped by container path.
 ///
 /// Bundles that hold the asset locally (`m_FileID == 0`) and contain GameObjects come first.
+/// Bundles without a MeshRenderer or SkinnedMeshRenderer are left out: their prefabs draw
+/// nothing (the `memoryshells/` rigs, which only carry a skeleton, and effect prefabs).
 #[must_use]
 pub fn candidates(records: &[CabRecord], filter: &str) -> Vec<Candidate> {
     let filter = filter.to_ascii_lowercase();
     let mut by_path: BTreeMap<String, Candidate> = BTreeMap::new();
     for rec in records {
         let has_objects = rec.classes.contains_key(&1);
+        let has_renderers = [CLASS_MESH_RENDERER, CLASS_SKINNED_MESH_RENDERER]
+            .iter()
+            .any(|c| rec.classes.contains_key(c));
         for (path, file_id, path_id) in &rec.containers {
             let lower = path.to_ascii_lowercase();
             if !lower.ends_with(".prefab")
                 || !lower.contains(&filter)
                 || *file_id != 0
                 || !has_objects
+                || !has_renderers
             {
                 continue;
             }

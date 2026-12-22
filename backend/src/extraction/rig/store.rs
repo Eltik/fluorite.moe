@@ -28,6 +28,14 @@ pub const ASSET_CLASSES: &[i32] = &[21, 28, 43, 48, 90, 91, 137];
 /// Container path fragments of entity bundles (prefabs, their meshes and animations).
 pub const ENTITY_HINTS: &[&str] = &["postmodels", "prefabs/weapons", "/entity/", "/actors/"];
 
+/// Container path fragments of mesh bundles outside the entity folders that entity prefabs
+/// still draw from: interactive and cinematic props (the chess-piece enemies use
+/// `arts/gameplay/interactive/` meshes). Their resource streams are a few MB per chunk.
+pub const MESH_STREAM_HINTS: &[&str] = &["/arts/gameplay/"];
+/// Version of the rules for what a scan keeps. A chunk scanned under older rules is scanned
+/// again when one of its bundles would now keep more (see [`needs_rescan`]).
+/// 1: mesh streams of [`MESH_STREAM_HINTS`] bundles.
+pub const STORE_RULES: u32 = 1;
 /// Container prefixes of bundles no entity prefab draws from (scenes, UI, dialog timelines).
 pub const SKIPPED_PREFIXES: &[&str] = &[
     "assets/beyond/arts/environment/",
@@ -91,7 +99,26 @@ pub fn is_rig_relevant(classes: &BTreeMap<i32, usize>, containers: &[(String, i6
 /// Whether a bundle's resource streams are kept: entity bundles (or anonymous ones) with meshes.
 #[must_use]
 pub fn keeps_resources(classes: &BTreeMap<i32, usize>, containers: &[(String, i64, i64)]) -> bool {
-    classes.contains_key(&CLASS_MESH) && (containers.is_empty() || is_entity_bundle(containers))
+    classes.contains_key(&CLASS_MESH)
+        && (containers.is_empty()
+            || is_entity_bundle(containers)
+            || is_gameplay_mesh_bundle(containers))
+}
+
+fn is_gameplay_mesh_bundle(containers: &[(String, i64, i64)]) -> bool {
+    containers.iter().any(|(p, _, _)| {
+        let p = p.to_ascii_lowercase();
+        MESH_STREAM_HINTS.iter().any(|h| p.contains(h))
+    })
+}
+
+/// Whether a record's bundle keeps resource streams now but did not before
+/// [`STORE_RULES`] 1, so a chunk scanned earlier lacks them.
+#[must_use]
+pub fn gained_resources(rec: &CabRecord) -> bool {
+    keeps_resources(&rec.classes, &rec.containers)
+        && !rec.containers.is_empty()
+        && !is_entity_bundle(&rec.containers)
 }
 
 /// Index entry for one SerializedFile of a scanned chunk.
@@ -262,6 +289,36 @@ pub fn is_scanned(store: &Path, chunk: &str) -> bool {
     chunk_index_path(store, chunk).is_file()
 }
 
+/// Path of the file recording the [`STORE_RULES`] a chunk was scanned under.
+fn rules_path(store: &Path, chunk: &str) -> PathBuf {
+    store.join("index").join(format!("{chunk}.rules"))
+}
+
+/// Whether a scanned chunk predates the current [`STORE_RULES`] and one of its bundles now
+/// keeps resource streams it was scanned without.
+#[must_use]
+pub fn needs_rescan(store: &Path, chunk: &str) -> bool {
+    let rules = fs::read_to_string(rules_path(store, chunk))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    if rules >= STORE_RULES {
+        return false;
+    }
+    let Ok(body) = fs::read_to_string(chunk_index_path(store, chunk)) else {
+        return false;
+    };
+    body.lines()
+        .filter_map(|line| serde_json::from_str::<CabRecord>(line).ok())
+        .any(|rec| rec.resources.is_empty() && gained_resources(&rec))
+}
+
+/// Whether a chunk is in the store, scanned under the current rules.
+#[must_use]
+pub fn is_current(store: &Path, chunk: &str) -> bool {
+    is_scanned(store, chunk) && !needs_rescan(store, chunk)
+}
+
 /// Write a chunk's SerializedFiles, mesh resource streams and index into the store.
 ///
 /// The index is written last, so an interrupted scan is redone rather than half-trusted.
@@ -295,6 +352,10 @@ pub fn store_chunk(store: &Path, chunk: &str, files: &ChunkFiles) -> io::Result<
     let mut body = lines.join("\n");
     body.push('\n');
     write_atomic(&chunk_index_path(store, chunk), body.as_bytes())?;
+    write_atomic(
+        &rules_path(store, chunk),
+        format!("{STORE_RULES}\n").as_bytes(),
+    )?;
     Ok(stats)
 }
 

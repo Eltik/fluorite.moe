@@ -1159,7 +1159,11 @@ impl<'a> Exporter<'a> {
         }
         scene.extend(skinned_nodes);
         if self.stats.skinned_renderers + self.stats.static_renderers == 0 {
+            let meshless = !renderers.is_empty() && renderers.iter().all(|r| r.mesh.is_none());
             let mut reason = format!("no renderable meshes ({} renderers", renderers.len());
+            if meshless {
+                reason += ", none with a mesh in the game data";
+            }
             if !self.unresolved.is_empty() {
                 let sample: Vec<_> = self.unresolved.iter().take(3).cloned().collect();
                 reason += &format!(
