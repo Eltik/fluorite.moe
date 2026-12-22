@@ -96,6 +96,18 @@ uniform vec3 uEmissionColor;
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
 uniform vec3 uSkinLightColor;
+#ifdef HAIR_BAND
+uniform sampler2D uHairShift;
+uniform sampler2D uHairLine;
+uniform float uHairLineK;
+#endif
+#ifdef STOCKINGS
+uniform sampler2D uStockMask;
+uniform vec3 uStockColor;
+uniform vec3 uStockSheen;
+// How far the fabric covers the skin: x square on, y at a grazing angle.
+uniform vec2 uStockAffect;
+#endif
 uniform vec3 uShadowTint;
 uniform float uRangeBias;
 uniform float uEnvMul;
@@ -231,6 +243,13 @@ const float ENV_PANEL_COS = 0.85;
 
 ${BASE_SAMPLE_GLSL}
 ${TONE_CURVE_GLSL}
+
+#define HAIR_RAMP_ROW 0.25
+#define HAIR_RAMP_PEAK 0.72
+#define HAIR_BAND_AT 0.97
+#define HAIR_BAND_SHARPNESS 6.0
+#define HAIR_LINE_REPEAT 6.0
+#define HAIR_BAND_GAIN 0.5
 
 float lum(vec3 c) { return dot(c, vec3(0.212673, 0.715152, 0.072175)); }
 
@@ -438,6 +457,14 @@ void main() {
 	float NdotL = dot(N, L);
 	float NdotV = clamp(dot(N, V), 0.0, 1.0);
 	float NdotH = clamp(dot(N, H), 0.0, 1.0);
+	#ifdef STOCKINGS
+	// Sheer fabric over skin: the mask's red is 0 where the stocking lies, and
+	// the weave closes up as the leg turns away from the camera.
+	float stockOn = 1.0 - texture2D(uStockMask, vUv).r;
+	float stockEdge = 1.0 - NdotV;
+	base.rgb = mix(base.rgb, uStockColor,
+		stockOn * mix(uStockAffect.x, uStockAffect.y, stockEdge * stockEdge));
+	#endif
 	#if defined(HAS_P_MAP)
 	// r = metallic, g = specular, b = shadow/AO mask, a = smoothness.
 	vec4 P = texture2D(uMetalGloss, vUv);
@@ -626,10 +653,41 @@ void main() {
 	tint = mix(tint, tint * base.rgb * 2.0, P.r);
 	color += sp * tint * uSpecular * uSpecStrength * uLightColor;
 	#endif
+	#ifdef HAIR_BAND
+	{
+		// The shine reads the spec ramp with the hair's own specular normal
+		// (tangent space, in the split normal map) instead of the mesh normal.
+		vec3 dp1 = dFdx(vPosW);
+		vec3 dp2 = dFdy(vPosW);
+		vec2 duv1 = dFdx(vUv);
+		vec2 duv2 = dFdy(vUv);
+		vec3 dp2perp = cross(dp2, N);
+		vec3 dp1perp = cross(N, dp1);
+		vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+		vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+		float inv = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+		vec2 nxy = texture2D(uHairShift, vUv).rg * 2.0 - 1.0;
+		vec3 Ns = normalize(T * inv * nxy.x + B * inv * nxy.y
+			+ N * sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
+		// The ramp's bright column is wide; the band is the narrow part of
+		// N·H around HAIR_BAND_AT stretched across it.
+		float u = clamp((dot(Ns, H) - HAIR_BAND_AT) * HAIR_BAND_SHARPNESS + HAIR_RAMP_PEAK, 0.0, 1.0);
+		vec3 shine = texture2D(uSpecRamp, vec2(u, HAIR_RAMP_ROW)).rgb;
+		#ifdef HAIR_LINE
+		float line = texture2D(uHairLine, vec2(vUv.x * HAIR_LINE_REPEAT, 0.5)).r;
+		shine *= mix(1.0, line, uHairLineK);
+		#endif
+		color += shine * HAIR_BAND_GAIN * smoothstep(0.0, 0.2, NdotL) * sh * uLightColor;
+	}
+	#endif
 	#if defined(NPR_HAIR) && defined(USE_SPEC_RAMP)
 	// Hair: a band from the spec ramp along N·H.
 	vec3 band = texture2D(uSpecRamp, vec2(NdotH, 0.5)).rgb;
 	color += band * base.rgb * uSpecStrength * smoothstep(0.0, 0.2, NdotL) * uLightColor;
+	#endif
+
+	#ifdef STOCKINGS
+	color += stockOn * uStockSheen * NdotV * NdotV * light;
 	#endif
 
 	// The built-in rim only stands in while no additional lights are active.

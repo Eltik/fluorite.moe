@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { parseArgs, type ShotState, stateMismatch } from "./args";
+import {
+	isModelRequest,
+	parseArgs,
+	type ShotState,
+	stateMismatch,
+} from "./args";
 
 describe("parseArgs", () => {
 	test("defaults to a full run of Liino's idle loop", () => {
@@ -14,6 +19,7 @@ describe("parseArgs", () => {
 			only: null,
 			maxDeltaE: null,
 			tweak: null,
+			model: null,
 		});
 	});
 
@@ -65,6 +71,26 @@ describe("parseArgs", () => {
 		);
 		expect(() => parseArgs(["diff", "--only", "ours"])).toThrow(/diff/);
 		expect(parseArgs(["diff", "--out", "/x", "--id", "a"]).out).toBe("/x");
+	});
+});
+
+describe("isModelRequest", () => {
+	test("matches the rigged model and not its clips", () => {
+		const id = "chr_0035_liino";
+		expect(
+			isModelRequest(`https://x.test/files/models/operator/${id}.glb`, id),
+		).toBe(true);
+		expect(
+			isModelRequest(
+				`https://x.test/files/models/clips/operator/${id}/${id}.glb`,
+				id,
+			),
+		).toBe(false);
+		expect(
+			isModelRequest("https://x.test/files/models/operator/other.glb", id),
+		).toBe(false);
+		expect(parseArgs(["--model", "/tmp/a.glb"]).model).toBe("/tmp/a.glb");
+		expect(() => parseArgs(["diff", "--model", "/tmp/a.glb"])).toThrow(/diff/);
 	});
 });
 

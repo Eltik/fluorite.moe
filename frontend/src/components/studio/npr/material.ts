@@ -65,6 +65,15 @@ const PBR_EXCLUDES = [
 	"_UseUV2Color",
 ];
 
+/**
+ * How bright the stocking's sheen is at a grazing angle, as a share of the
+ * material's dry colour. Measured against Warfarin Studio with the parity
+ * harness on chr_0035_liino.
+ */
+export const STOCKING_SHEEN = 0.08;
+/** How far the fabric hides the skin seen square on; same measurement. */
+export const STOCKING_COVER = 1;
+
 export interface NprUserData {
 	npr: true;
 	/** Present on skin materials that drive the SDF face shadow. */
@@ -131,6 +140,17 @@ export function createNprMaterial(
 			? (tex("_EmissionMap") ?? s.emissiveMap ?? null)
 			: null;
 
+	const stockMask =
+		kind === "cloth" && on("_SilkStockings") ? tex("_SilkStockingsMask") : null;
+
+	// The hair's shine band: the split normal map's alpha runs along each
+	// strand of the fringe, the line map breaks the band into streaks.
+	const hairShift =
+		kind === "hair" && specRamp && on("_UseSpecBumpMap")
+			? tex("_SplitNormalMap")
+			: null;
+	const hairLine = hairShift && on("_UseLineMap") ? tex("_LineMap") : null;
+
 	// Unity alpha-blended surfaces with premultiplied output.
 	const premulBlend =
 		f("_SurfaceType", 0) === 1 &&
@@ -162,6 +182,9 @@ export function createNprMaterial(
 	if (pbrCloth) defines.PBR_CLOTH = "";
 	if (emissionMap) defines.EMISSION = "";
 	if (premulBlend && alphaPremul === 1) defines.PREMUL = "";
+	if (stockMask) defines.STOCKINGS = "";
+	if (hairShift) defines.HAIR_BAND = "";
+	if (hairLine) defines.HAIR_LINE = "";
 
 	const baseColor = colorOf(extras, "_BaseColor");
 	const emission = colorOf(extras, "_EmissionColor");
@@ -220,6 +243,25 @@ export function createNprMaterial(
 			uEmissionColor: {
 				value: (emission?.color ?? new Color(0, 0, 0)).multiplyScalar(
 					f("_EmissionBrightness", 1),
+				),
+			},
+			uHairShift: { value: hairShift ?? fill },
+			uHairLine: { value: hairLine ?? fill },
+			uHairLineK: { value: f("_LineIntensity", 0.5) },
+			uStockMask: { value: stockMask ?? fill },
+			uStockColor: {
+				value:
+					colorOf(extras, "_SilkStockingsColor")?.color ?? new Color(0, 0, 0),
+			},
+			uStockSheen: {
+				value: (
+					colorOf(extras, "_SilkStockingsDryColor")?.color ?? new Color(1, 1, 1)
+				).multiplyScalar(STOCKING_SHEEN),
+			},
+			uStockAffect: {
+				value: new Vector2(
+					STOCKING_COVER,
+					Math.max(STOCKING_COVER, 1 - f("_SilkStockingsMinAffect", 0.05)),
 				),
 			},
 			uLightDir: rigUniforms.uLightDir,

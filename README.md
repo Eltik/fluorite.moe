@@ -70,6 +70,7 @@ cargo run --release --bin endfield -- extract --all --output ./my-output
 |------|-------------|
 | `--json` | Extract TextAssets (JSON, text, and binary files with their real extensions) |
 | `--textures` | Extract Texture2D as PNG images |
+| `--chk <HASH>` | Process only the chunks whose name contains this hash (repeatable), e.g. the few chunks that hold one character's textures |
 | `--gamedata` | Extract MonoBehaviour objects as JSON |
 | `--meshes` | Export Mesh objects as glTF binary (`.glb`) |
 | `--all` | Extract all types (default if no flags given) |

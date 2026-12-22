@@ -14,6 +14,8 @@ export interface Options {
 	only: Side | null;
 	maxDeltaE: number | null;
 	tweak: string | null;
+	/** A local GLB served to our page in place of the character's rigged model. */
+	model: string | null;
 }
 
 const FLAGS = [
@@ -26,6 +28,7 @@ const FLAGS = [
 	"only",
 	"max-delta-e",
 	"tweak",
+	"model",
 ] as const;
 type Flag = (typeof FLAGS)[number];
 
@@ -73,6 +76,7 @@ export function parseArgs(argv: string[]): Options {
 		for (const name of [
 			"only",
 			"tweak",
+			"model",
 			"clip",
 			"t",
 			"ours",
@@ -96,6 +100,7 @@ export function parseArgs(argv: string[]): Options {
 		only: only ?? null,
 		maxDeltaE: number("max-delta-e", flags.get("max-delta-e")),
 		tweak: flags.get("tweak") ?? null,
+		model: flags.get("model") ?? null,
 	};
 }
 
@@ -107,7 +112,15 @@ export interface ShotState {
 	clip: string | null;
 	camera: "game" | "fallback" | null;
 	tweak: string | null;
+	/** The local model file shot in place of the published one, if any. */
+	model?: string | null;
 	capturedAt: string;
+}
+
+/** Whether a request is for the rigged model of `id` (not one of its clips). */
+export function isModelRequest(url: string, id: string): boolean {
+	const path = new URL(url).pathname;
+	return path.endsWith(`/${id}.glb`) && !path.includes("/clips/");
 }
 
 /** Clip times this far apart still count as the same frame (seconds). */

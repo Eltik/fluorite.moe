@@ -11,6 +11,8 @@
  *          --clip <stem>       our clip, when it is not the menu's idle loop
  *          --ours http://localhost:3000  --out /tmp/studio-parity
  *          --max-delta-e <n>   exit 1 when the whole-figure mean ΔE is above n
+ *          --model <file.glb>  serve this local model to our page in place of the
+ *                              published one, to test an export before it ships
  *          --tweak <file.js>   run this script in our page before each shot, to
  *                              try a change without rebuilding (dev builds expose
  *                              the character as window.__studioModel)
@@ -26,6 +28,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { PNG } from "pngjs";
 import {
+	isModelRequest,
 	type Options,
 	parseArgs,
 	type ShotState,
@@ -87,6 +90,21 @@ async function shoot(page: Page, path: string): Promise<void> {
 
 async function captureOurs(page: Page, o: Options): Promise<void> {
 	const tweak = o.tweak ? readFileSync(o.tweak, "utf8") : null;
+	let served = 0;
+	if (o.model) {
+		const body = readFileSync(o.model);
+		await page.route(
+			(url) => isModelRequest(url.href, o.id),
+			(route) => {
+				served += 1;
+				return route.fulfill({
+					body,
+					contentType: "model/gltf-binary",
+					headers: { "access-control-allow-origin": "*" },
+				});
+			},
+		);
+	}
 	// The last pass is the Parts surface view: one flat colour per material.
 	for (const pass of [...BACKDROPS, "parts"] as const) {
 		const query = new URLSearchParams({
@@ -108,6 +126,11 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 		if (shot.studioShot !== "ready") {
 			throw new Error("ours: the Studio could not load the clip for the shot");
 		}
+		if (o.model && served === 0) {
+			throw new Error(
+				"ours: the page never asked for the model --model replaces",
+			);
+		}
 		if (tweak && pass !== "parts") await page.evaluate(tweak);
 		// Textures decode and shaders compile for a few frames after the pose lands.
 		await page.waitForTimeout(1500);
@@ -121,6 +144,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			clip: shot.studioShotClip || null,
 			camera,
 			tweak: o.tweak,
+			model: o.model,
 			capturedAt: new Date().toISOString(),
 		});
 		console.log(

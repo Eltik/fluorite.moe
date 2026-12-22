@@ -107,6 +107,24 @@ pub fn list_chk_files(cd: &ZipCentralDirectory, dir: &str) -> Vec<(String, u64)>
     candidates
 }
 
+/// The chunks of `candidates` whose name contains one of `wanted`, compared without case
+/// (a bare hash matches `VFS/<DIR>/<HASH>.chk`). An empty `wanted` keeps none.
+#[must_use]
+pub fn chunks_named(candidates: Vec<(String, u64)>, wanted: &[String]) -> Vec<(String, u64)> {
+    let wanted: Vec<String> = wanted
+        .iter()
+        .map(|w| w.trim().trim_end_matches(".chk").to_ascii_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    candidates
+        .into_iter()
+        .filter(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            wanted.iter().any(|w| name.contains(w))
+        })
+        .collect()
+}
+
 /// List ALL files in a VFS directory (including .blc catalogs), sorted by name.
 pub fn list_vfs_dir_files(cd: &ZipCentralDirectory, dir: &str) -> Vec<(String, u64)> {
     let needle = format!("VFS/{dir}/");

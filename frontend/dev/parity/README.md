@@ -30,6 +30,7 @@ bun run parity                 # capture both sides, then diff
 | `--ours` | `http://localhost:3000` | Our frontend |
 | `--out` | `/tmp/studio-parity` | Output folder |
 | `--max-delta-e` | none | Exit 1 when the whole-figure mean ΔE is above this |
+| `--model` | none | A local `.glb` served to our page in place of the character's published model, to test an export before it ships |
 | `--tweak` | none | A `.js` file run in our page before each shot, to try a change without rebuilding. Dev builds expose the character as `window.__studioModel` |
 
 A normal loop while working on the renderer: capture both once, then
@@ -54,6 +55,11 @@ because Warfarin's idle holds a different pose at 0 s.
 Arguments are strict: an unknown option, a missing value or a non-number
 stops the run. `diff` takes only `--id`, `--out` and `--max-delta-e`, since
 it scores what is on disk.
+
+Testing a local export: export the character with `endfield-models export`
+(see the repository README), then
+`bun run parity --model <output>/models/operator/<id>.glb`. Clips, lighting and
+menu data still come from the API the dev server points at.
 
 ## What it writes
 
