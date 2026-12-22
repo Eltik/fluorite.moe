@@ -31,10 +31,19 @@ export function idHex(index: number): string {
 		.join("")}`;
 }
 
-/** Material name → identification colour, assigned in name order. */
-export function materialIds(names: Iterable<string>): Map<string, string> {
-	const sorted = [...new Set(names)].sort();
-	return new Map(sorted.map((name, i) => [name, idHex(i)]));
+/**
+ * Material name → identification colour, assigned in name order. Names in
+ * `later` are numbered after all of `names` and in the order given, so
+ * appending to them never changes a colour already handed out.
+ */
+export function materialIds(
+	names: Iterable<string>,
+	later: Iterable<string> = [],
+): Map<string, string> {
+	const first = [...new Set(names)].sort();
+	const taken = new Set(first);
+	const rest = [...new Set(later)].filter((name) => !taken.has(name));
+	return new Map([...first, ...rest].map((name, i) => [name, idHex(i)]));
 }
 
 /**

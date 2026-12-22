@@ -16,6 +16,7 @@ import { extrasOf, isVfxShader } from "@/components/studio/npr/extras";
 import {
 	applyShading,
 	disposeShading,
+	markProp,
 	type ShadingLook,
 } from "@/components/studio/shading";
 import { modelFileUrl } from "@/lib/api";
@@ -175,6 +176,7 @@ export class PropsRig {
 		root.scale.setScalar(scale);
 		node.add(root);
 		this.roots.push(root);
+		markProp(root, this.model.content);
 		applyShading(root, look);
 	}
 

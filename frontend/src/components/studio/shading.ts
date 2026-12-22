@@ -338,26 +338,66 @@ function uvOf(source: Material): Material {
 	});
 }
 
-/** Identification colour of every material in a model, by material name. */
-export function materialLegend(root: Object3D): Map<string, string> {
-	const names: string[] = [];
-	for (const mesh of meshesOf(root)) {
-		const standard = mesh.userData.studioShading?.standard ?? mesh.material;
-		for (const m of Array.isArray(standard) ? standard : [standard]) {
-			names.push(m.name);
-		}
+/**
+ * Marks `root` as a weapon or prop carried by `host`. In the Parts view its
+ * materials are keyed after the host's own, so the character's colours are
+ * the same whether or not its props have arrived.
+ */
+export function markProp(root: Object3D, host: Object3D): void {
+	root.userData.studioPropOf = host;
+}
+
+function underProp(mesh: Object3D, scope: Object3D): boolean {
+	for (let node: Object3D | null = mesh; node && node !== scope; ) {
+		if (node.userData.studioPropOf) return true;
+		node = node.parent;
 	}
-	return materialIds(names);
+	return false;
+}
+
+function sourcesOf(mesh: ShadedMesh): Material[] {
+	const standard = mesh.userData.studioShading?.standard ?? mesh.material;
+	return Array.isArray(standard) ? standard : [standard];
 }
 
 /**
- * The Parts surface view's key: identification colour → material name(s).
- * It is the legend the view was painted with: a weapon or prop attached
- * since then brings its own material names, which would shift every colour.
+ * Identification colour of every material in a model, by material name. A
+ * prop is keyed within the model that carries it.
+ */
+export function materialLegend(root: Object3D): Map<string, string> {
+	const scope = (root.userData.studioPropOf as Object3D | undefined) ?? root;
+	const own: string[] = [];
+	// Kept on the model in order of arrival: a prop painted earlier holds on
+	// to its colour, so a later one must not be numbered ahead of it.
+	scope.userData.studioPropNames ??= [];
+	const props: string[] = scope.userData.studioPropNames;
+	for (const mesh of meshesOf(scope)) {
+		const prop = underProp(mesh, scope);
+		for (const m of sourcesOf(mesh)) {
+			if (!prop) own.push(m.name);
+			else if (!props.includes(m.name)) props.push(m.name);
+		}
+	}
+	return materialIds(own, props);
+}
+
+/**
+ * The Parts surface view's key: identification colour → material name(s),
+ * read from the colours the meshes are painted with. Before the view is
+ * applied it is the key the view would use.
  */
 export function shotLegend(root: Object3D): Record<string, string> {
-	const painted = root.userData.studioLegend as Map<string, string> | undefined;
-	return legendByColor(painted ?? materialLegend(root));
+	const painted = new Map<string, string>();
+	for (const mesh of meshesOf(root)) {
+		const ids = mesh.userData.studioShading?.ids;
+		if (!ids) continue;
+		const flat = Array.isArray(ids) ? ids : [ids];
+		sourcesOf(mesh).forEach((source, i) => {
+			const color = (flat[i] as MeshBasicMaterial | undefined)?.color;
+			if (color) painted.set(source.name, `#${color.getHexString()}`);
+		});
+	}
+	return legendByColor(painted.size ? painted : materialLegend(root));
 }
 
 function idOf(source: Material, legend: Map<string, string>): Material {
@@ -385,8 +425,6 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 	const wireframe = look.wireframe && !overlay;
 	const outlines = look.outlines;
 	const legend = surface === "material" ? materialLegend(root) : null;
-	if (legend) root.userData.studioLegend = legend;
-	else delete root.userData.studioLegend;
 	for (const mesh of meshesOf(root)) {
 		let data = mesh.userData.studioShading;
 		if (!data) {

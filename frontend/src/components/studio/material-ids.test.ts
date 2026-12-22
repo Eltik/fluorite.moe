@@ -37,6 +37,20 @@ describe("material ids", () => {
 		expect(a.get("body")).toMatch(/^#[0-9a-f]{6}$/);
 	});
 
+	test("later names are numbered after the first, and never move them", () => {
+		const alone = materialIds(["cloth", "body"]);
+		const withProps = materialIds(
+			["cloth", "body"],
+			["z_weapon", "body", "a_charm"],
+		);
+		expect(withProps.get("body")).toBe(alone.get("body") as string);
+		expect(withProps.get("cloth")).toBe(alone.get("cloth") as string);
+		// In the order given, not by name: an earlier arrival keeps its colour.
+		expect(withProps.get("z_weapon")).toBe(idHex(2));
+		expect(withProps.get("a_charm")).toBe(idHex(3));
+		expect(withProps.size).toBe(4);
+	});
+
 	test("survives a bad index", () => {
 		expect(idColor(-1)).toEqual(idColor(1));
 		expect(idColor(Number.NaN)).toEqual(idColor(0));

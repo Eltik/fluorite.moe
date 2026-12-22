@@ -14,6 +14,7 @@ import {
 import { idHex } from "@/components/studio/material-ids";
 import {
 	applyShading,
+	markProp,
 	materialLegend,
 	type ShadingLook,
 	shotLegend,
@@ -108,20 +109,46 @@ describe("applyShading", () => {
 		});
 	});
 
-	test("a weapon attached after the Parts view was painted does not shift its key", () => {
+	test("a weapon that arrives after the Parts view is keyed after the character", () => {
+		const { root, meshes } = character(["cloth", "body"]);
+		applyShading(root, look({ surface: "material" }));
+		const weapon = character(["b_weapon"]);
+		root.add(weapon.root);
+		markProp(weapon.root, root);
+		applyShading(weapon.root, look({ surface: "material" }));
+		// "b_weapon" sorts ahead of "body" by name, yet the character keeps its colours
+		// and the weapon takes the next free one instead of sharing body's.
+		const key = {
+			[idHex(0)]: "body",
+			[idHex(1)]: "cloth",
+			[idHex(2)]: "b_weapon",
+		};
+		expect(shotLegend(root)).toEqual(key);
+		const flat = weapon.meshes[0].material as MeshBasicMaterial;
+		expect(`#${flat.color.getHexString()}`).toBe(idHex(2));
+		// A second prop whose name sorts ahead of the first takes the next
+		// colour; the first keeps the one it is painted with.
+		const charm = character(["a_charm"]);
+		root.add(charm.root);
+		markProp(charm.root, root);
+		applyShading(charm.root, look({ surface: "material" }));
+		Object.assign(key, { [idHex(3)]: "a_charm" });
+		expect(shotLegend(root)).toEqual(key);
+		// Painting the character again changes nothing.
+		applyShading(root, look({ surface: "material" }));
+		expect(shotLegend(root)).toEqual(key);
+		const body = meshes[1].material as MeshBasicMaterial;
+		expect(`#${body.color.getHexString()}`).toBe(idHex(0));
+	});
+
+	test("the key reports the colours on the meshes, not a fresh numbering", () => {
 		const { root } = character(["cloth", "body"]);
 		applyShading(root, look({ surface: "material" }));
-		const weapon = character(["a_weapon"]);
-		root.add(weapon.root);
+		// An unmarked, unpainted arrival would renumber a fresh key.
+		root.add(character(["a_weapon"]).root);
 		expect(shotLegend(root)).toEqual({
 			[idHex(0)]: "body",
 			[idHex(1)]: "cloth",
 		});
-		// Painting again takes the weapon in.
-		applyShading(root, look({ surface: "material" }));
-		expect(shotLegend(root)[idHex(0)]).toBe("a_weapon");
-		// Leaving the view drops the stored key.
-		applyShading(root, look());
-		expect(root.userData.studioLegend).toBeUndefined();
 	});
 });
