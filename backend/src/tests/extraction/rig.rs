@@ -990,6 +990,14 @@ mod npr {
         assert!(!is_srgb_slot("_LineMap") && !is_srgb_slot("_SplitNormalMap"));
     }
 
+    #[test]
+    fn stocking_stroke_and_clear_coat_masks_are_embedded_as_data() {
+        for slot in ["_SilkStockingsMask", "_StrokeMap", "_ClearCoatMask"] {
+            assert!(NPR_DATA_SLOTS.contains(&slot), "{slot}");
+            assert!(!is_srgb_slot(slot), "{slot}");
+        }
+    }
+
     /// A quad in the XY plane facing +Z with u along +X and v along +Y: the tangent is +X,
     /// and since `B = -w · (N × T)` has to point along +Y (where v grows), w is -1.
     #[test]

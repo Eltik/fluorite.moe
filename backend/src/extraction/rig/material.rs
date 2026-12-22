@@ -84,6 +84,9 @@ pub const NPR_DATA_SLOTS: &[&str] = &[
     "_LineMap",
     "_SplitNormalMap",
     "_MatcapTex",
+    "_SilkStockingsMask",
+    "_StrokeMap",
+    "_ClearCoatMask",
 ];
 
 /// Slots sampled at exact texels (ramp rows, the 2D-unwrapped 3D LUT).
