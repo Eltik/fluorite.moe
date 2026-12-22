@@ -199,4 +199,3 @@ describe("hair shadow", () => {
 		expect(added).toMatch(/color \+= band .*\* sh \*/);
 	});
 });
-})
