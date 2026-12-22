@@ -61,6 +61,30 @@ Testing a local export: export the character with `endfield-models export`
 `bun run parity --model <output>/models/operator/<id>.glb`. Clips, lighting and
 menu data still come from the API the dev server points at.
 
+## The whole catalogue
+
+Three operators are not the catalogue: a gain fitted on them left cloth 1.8 L\*
+dark on twelve others, and the fur, dye and unramped-cloth bugs only showed
+once every operator was shot. Each operator gets its own folder under `--out`,
+so a pass is a loop over ids:
+
+```sh
+for id in chr_0004_pelica chr_0005_chen chr_0011_seraph; do
+  bun run parity capture --only theirs --id "$id" --scale 2
+done
+for id in chr_0004_pelica chr_0005_chen chr_0011_seraph; do
+  bun run parity capture --only ours --id "$id" --scale 2 && bun run parity diff --id "$id"
+done
+```
+
+Warfarin's shots are the slow half (about a minute each, three when an idle
+never loops) and are reused, so only the second loop is repeated after a
+change: about 35 seconds an operator. Read `report.json` in each folder;
+leave out of any mean the operators whose `alignment.iou` is under 0.9
+(Warfarin shows a companion or holds a different pose there). Do not edit
+shader sources while a pass is shooting: the dev server reloads the page
+mid-shot.
+
 ## What it writes
 
 `<out>/<id>/`:
