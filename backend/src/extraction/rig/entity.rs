@@ -73,9 +73,15 @@ pub fn claim_output(
 
 /// Merge this run's index entries into the previous `index.json`: fresh entries replace old
 /// ones for the same container or the same GLB (whose file this run just rewrote), and no two
-/// entries ever point at one file. Sorted by kind, then id.
+/// entries ever point at one file. An old failure the run `covered` (its filter and ids took in
+/// the entry's container and id) but did not list again is dropped: the prefab is no longer a
+/// candidate. Sorted by kind, then id.
 #[must_use]
-pub fn merge_index(old: Option<&Value>, fresh: Vec<Value>) -> Vec<Value> {
+pub fn merge_index(
+    old: Option<&Value>,
+    fresh: Vec<Value>,
+    covered: &dyn Fn(&str, &str) -> bool,
+) -> Vec<Value> {
     let key = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     let fresh_containers: HashSet<String> =
         fresh.iter().filter_map(|e| key(e, "container")).collect();
@@ -87,7 +93,13 @@ pub fn merge_index(old: Option<&Value>, fresh: Vec<Value>) -> Vec<Value> {
         .into_iter()
         .flatten()
     {
-        if key(e, "container").is_none_or(|c| fresh_containers.contains(&c)) {
+        let Some(container) = key(e, "container") else {
+            continue;
+        };
+        if fresh_containers.contains(&container) {
+            continue;
+        }
+        if key(e, "glb").is_none() && covered(&container, &key(e, "id").unwrap_or_default()) {
             continue;
         }
         if let Some(glb) = key(e, "glb")

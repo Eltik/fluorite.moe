@@ -1022,7 +1022,12 @@ async fn cmd_export(
         .iter()
         .map(|e| serde_json::to_value(e).unwrap_or_default())
         .collect();
-    let entries = rig::entity::merge_index(old.as_ref(), fresh);
+    let filter = args.filter.to_ascii_lowercase();
+    let covered = |container: &str, id: &str| {
+        container.to_ascii_lowercase().contains(&filter)
+            && (args.ids.is_empty() || args.ids.iter().any(|want| id.contains(want.as_str())))
+    };
+    let entries = rig::entity::merge_index(old.as_ref(), fresh, &covered);
     let summary = serde_json::json!({
         "generator": "endfield-models export",
         "filter": args.filter,

@@ -684,7 +684,7 @@ mod review_fixes {
             json!({"kind": "operator", "id": "chr_0023_antal", "container": "characters/antal", "glb": "operator/chr_0023_antal.glb"}),
             json!({"kind": "weapon", "id": "wpn_1", "container": "w1", "glb": "weapon/wpn_1.glb"}),
         ];
-        let merged = merge_index(Some(&old), fresh);
+        let merged = merge_index(Some(&old), fresh, &|_, _| false);
         let glbs: Vec<&str> = merged.iter().filter_map(|e| e["glb"].as_str()).collect();
         let mut unique = glbs.clone();
         unique.dedup();
@@ -692,6 +692,20 @@ mod review_fixes {
         assert_eq!(unique.len(), glbs.len());
         let antal = merged.iter().find(|e| e["id"] == "chr_0023_antal").unwrap();
         assert_eq!(antal["container"], "characters/antal");
+    }
+
+    /// Failures of prefabs a run covered but no longer exports are dropped; others are kept.
+    #[test]
+    fn merged_index_drops_covered_old_failures() {
+        let old = json!({"entries": [
+            {"kind": "operator", "id": "shell", "container": "postmodels/characters/memoryshells/shell", "error": "no renderable meshes"},
+            {"kind": "operator", "id": "kept", "container": "postmodels/characters/kept", "glb": "operator/kept.glb"},
+            {"kind": "enemy", "id": "boss", "container": "postmodels/enemies/boss", "error": "no renderable meshes"},
+        ]});
+        let covered = |c: &str, _: &str| c.contains("postmodels/characters");
+        let merged = merge_index(Some(&old), vec![], &covered);
+        let ids: Vec<&str> = merged.iter().filter_map(|e| e["id"].as_str()).collect();
+        assert_eq!(ids, ["boss", "kept"]);
     }
 
     #[test]
