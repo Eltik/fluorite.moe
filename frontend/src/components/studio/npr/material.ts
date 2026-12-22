@@ -178,6 +178,16 @@ export function createNprMaterial(
 		kind === "cloth" &&
 		!diffRamp &&
 		PBR_EXCLUDES.every((name) => f(name, 0) === 0);
+	// Cloth with a specular ramp but no diffuse one, and no anisotropy: the
+	// two-tone fallback leaves it 12 to 15 L* light against Warfarin Studio
+	// (Pelica's tights, Yvonne's trousers), the PBR path's diffuse is within
+	// 3. Anisotropic cloth measures the other way round and keeps two tones.
+	const softUnramped =
+		kind === "cloth" &&
+		!diffRamp &&
+		!pbrCloth &&
+		on("_UseSpecRampMap") &&
+		!on("_UseAnisotropy");
 	const emissionMap =
 		kind === "cloth" && on("_UseEmission")
 			? (tex("_EmissionMap") ?? s.emissiveMap ?? null)
@@ -239,6 +249,7 @@ export function createNprMaterial(
 	if (highlight) defines.HIGHLIGHT = "";
 	if (lut && lutN) defines.SHADOW_LUT = "";
 	if (pbrCloth) defines.PBR_CLOTH = "";
+	if (softUnramped) defines.SOFT_UNRAMPED = "";
 	if (emissionMap) defines.EMISSION = "";
 	if (premulBlend && alphaPremul === 1) defines.PREMUL = "";
 	if (stockMask) defines.STOCKINGS = "";

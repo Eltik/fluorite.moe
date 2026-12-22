@@ -408,3 +408,52 @@ describe("hair without a ramp of its own", () => {
 		expect(material.defines.USE_DIFF_RAMP).toBeUndefined();
 	});
 });
+
+describe("cloth with a specular ramp and no diffuse one", () => {
+	test("takes the PBR path's diffuse", () => {
+		const material = build(gameMaterial({ _UseSpecRampMap: 1 }, []), "cloth");
+		expect(material.defines.SOFT_UNRAMPED).toBeDefined();
+		expect(material.defines.PBR_CLOTH).toBeUndefined();
+		expect(material.defines.USE_DIFF_RAMP).toBeUndefined();
+	});
+
+	test("so do plain stockings, which still darken toward the leg's edge", () => {
+		const material = build(
+			gameMaterial({ _UseSpecRampMap: 1, _SilkStockings: 1 }, []),
+			"cloth",
+		);
+		expect(material.defines.SOFT_UNRAMPED).toBeDefined();
+		expect(material.defines.STOCKINGS).toBeDefined();
+	});
+
+	test("anisotropic cloth keeps its two tones", () => {
+		const material = build(
+			gameMaterial({ _UseSpecRampMap: 1, _UseAnisotropy: 1 }, []),
+			"cloth",
+		);
+		expect(material.defines.SOFT_UNRAMPED).toBeUndefined();
+	});
+
+	test("a diffuse ramp, the PBR path, or another kind rule it out", () => {
+		const ramped = gameMaterial({ _UseSpecRampMap: 1, _UseDiffRampMap: 1 }, [
+			"_DiffRampMap",
+		]);
+		expect(build(ramped, "cloth").defines.SOFT_UNRAMPED).toBeUndefined();
+		const pbr = build(gameMaterial({}, []), "cloth");
+		expect(pbr.defines.PBR_CLOTH).toBeDefined();
+		expect(pbr.defines.SOFT_UNRAMPED).toBeUndefined();
+		const hair = build(gameMaterial({ _UseSpecRampMap: 1 }, []), "hair");
+		expect(hair.defines.SOFT_UNRAMPED).toBeUndefined();
+	});
+
+	test("the shader branch sits between the PBR path and the two-tone fallback", () => {
+		const pbr = NPR_FRAGMENT.indexOf("#elif defined(PBR_CLOTH)");
+		const soft = NPR_FRAGMENT.indexOf("#elif defined(SOFT_UNRAMPED)");
+		const flat = NPR_FRAGMENT.indexOf(
+			"color = mix(shadowCol, base.rgb, litK);",
+		);
+		expect(pbr).toBeGreaterThan(0);
+		expect(soft).toBeGreaterThan(pbr);
+		expect(flat).toBeGreaterThan(soft);
+	});
+});

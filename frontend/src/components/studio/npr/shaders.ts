@@ -668,6 +668,18 @@ void main() {
 	vec3 litCol = base.rgb * k;
 	vec3 c = mix(deepShadow(shadowC), shadowC, clamp(s + fill, 0.0, 1.0));
 	color = mix(c, litCol, litK);
+	#elif defined(SOFT_UNRAMPED)
+	// The PBR path's diffuse without its reflections.
+	vec4 g = uPbrConst;
+	#if defined(HAS_P_MAP) || defined(P_CONST)
+	g = P;
+	#endif
+	float s = smooth01((clamp(NdotL + uRangeBias, -1.0, 1.0) - 0.25) * 1.333333);
+	float vf = smooth01((dot(N, cameraAxis()) - 0.25) * 1.333333);
+	litK = min(s, min(g.b, sh));
+	vec3 shadowC = shadowCol * (1.0 - g.r);
+	vec3 c = mix(deepShadow(shadowC), shadowC, clamp(s + vf * g.b * sh, 0.0, 1.0));
+	color = mix(c, base.rgb * ALBEDO_SCALE * (1.0 - g.r), litK);
 	#else
 	litK = min(smoothstep(0.48, 0.52, x01), sh);
 	color = mix(shadowCol, base.rgb, litK);
