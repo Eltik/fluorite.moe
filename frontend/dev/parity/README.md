@@ -31,6 +31,7 @@ bun run parity                 # capture both sides, then diff
 | `--out` | `/tmp/studio-parity` | Output folder |
 | `--max-delta-e` | none | Exit 1 when the whole-figure mean ΔE is above this |
 | `--model` | none | A local `.glb` served to our page in place of the character's published model, to test an export before it ships |
+| `--scale` | `1` | Device pixels per CSS pixel on both sides (1 or 2; our canvas caps its own pixel ratio at 2). At 2 a small part such as an iris is scored on four times the pixels, in the same framing |
 | `--tweak` | none | A `.js` file run in our page before each shot, to try a change without rebuilding. Dev builds expose the character as `window.__studioModel` |
 
 A normal loop while working on the renderer: capture both once, then
@@ -65,7 +66,7 @@ menu data still come from the API the dev server points at.
 
 `<out>/<id>/`:
 
-- `theirs-white.png`, `theirs-black.png`, `ours-white.png`, `ours-black.png`: the raw shots, 1280×720.
+- `theirs-white.png`, `theirs-black.png`, `ours-white.png`, `ours-black.png`: the raw shots, 1280×720 (2560×1440 at `--scale 2`).
 - `aligned.png`: our shot laid over Warfarin's framing.
 - `heat.png`: Warfarin's shot in grey with the difference painted on it, yellow (ΔE 5) to red (ΔE 40 and up).
 - `side.png`: Warfarin, ours, heat map, left to right.

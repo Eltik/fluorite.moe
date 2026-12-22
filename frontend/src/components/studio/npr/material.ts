@@ -39,8 +39,6 @@ import {
 	shadowUniforms,
 } from "@/components/studio/npr/rig";
 import {
-	EYE_FRAGMENT_GLSL,
-	EYE_PARS_GLSL,
 	NPR_FRAGMENT,
 	NPR_VERTEX,
 	TONE_CURVE_GLSL,
@@ -374,62 +372,10 @@ export function createUnlitMaterial(
 	return material;
 }
 
-/**
- * How much of the iris material's highlight colour is added where the base
- * map's alpha marks the glow. Measured against Warfarin Studio with the
- * parity harness on chr_0035_liino.
- */
-export const EYE_HIGHLIGHT = 0.05;
-
-/**
- * Iris and brows: unlit, through the same tone curve. An iris also glows
- * where its base map's alpha says so (that alpha is a mask, so the shader
- * stops it acting as opacity) and carries
- * a matcap reflection, when the model was exported with those.
- */
+/** Iris and brows: unlit, through the same tone curve. */
 export function createEyeMaterial(source: Material): MeshBasicMaterial {
 	const material = createUnlitMaterial(source);
 	material.color.multiplyScalar(EYE_GAIN);
-	const extras = (source.userData ?? null) as MaterialExtras | null;
-	const highlight =
-		material.map && flagOf(extras, "_EyeHighLight")
-			? colorOf(extras, "_EyeHighLightColor")?.color
-			: undefined;
-	// Both read the base map's UV, so neither applies without one.
-	const matcap =
-		material.map && flagOf(extras, "_UseMatcap")
-			? dataTextureOf(source, "_MatcapTex")
-			: null;
-	if (!highlight && !matcap) return material;
-
-	const tint = colorOf(extras, "_MatcapColor");
-	const uniforms = {
-		uEyeHighlight: {
-			value: (highlight?.clone() ?? new Color(0, 0, 0)).multiplyScalar(
-				EYE_HIGHLIGHT,
-			),
-		},
-		uEyeMatcap: { value: matcap },
-		uEyeMatcapColor: {
-			value: (tint?.color.clone() ?? new Color(1, 1, 1)).multiplyScalar(
-				tint?.alpha ?? 1,
-			),
-		},
-	};
-	const defines = `${highlight ? "#define EYE_HIGHLIGHT\n" : ""}${matcap ? "#define EYE_MATCAP\n" : ""}`;
-	const unlit = material.onBeforeCompile;
-	material.onBeforeCompile = (shader, renderer) => {
-		unlit.call(material, shader, renderer);
-		Object.assign(shader.uniforms, uniforms);
-		shader.fragmentShader = shader.fragmentShader
-			.replace(
-				"#include <common>",
-				`${defines}#include <common>\n${EYE_PARS_GLSL}`,
-			)
-			.replace("#include <map_fragment>", EYE_FRAGMENT_GLSL);
-	};
-	material.customProgramCacheKey = () =>
-		`npr-eye${highlight ? "-highlight" : ""}${matcap ? "-matcap" : ""}`;
 	return material;
 }
 

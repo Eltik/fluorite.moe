@@ -20,6 +20,7 @@ describe("parseArgs", () => {
 			maxDeltaE: null,
 			tweak: null,
 			model: null,
+			scale: 1,
 		});
 	});
 
@@ -130,5 +131,32 @@ describe("stateMismatch", () => {
 		expect(stateMismatch(shot({ landed: 0.4 }), shot())).toMatch(
 			/Warfarin's side was asked for 0s and landed on 0.4s/,
 		);
+	});
+});
+
+describe("--scale", () => {
+	test("takes 1 or 2 and nothing else", () => {
+		expect(parseArgs(["--scale", "2"]).scale).toBe(2);
+		expect(() => parseArgs(["--scale", "1.5"])).toThrow(/--scale/);
+		expect(() => parseArgs(["--scale", "3"])).toThrow(/--scale/);
+		expect(() => parseArgs(["--scale", "0"])).toThrow(/--scale/);
+		expect(() => parseArgs(["diff", "--scale", "2"])).toThrow(/diff/);
+	});
+
+	test("shots at different scales are not compared", () => {
+		const shot = {
+			time: 0,
+			landed: null,
+			clip: null,
+			camera: null,
+			tweak: null,
+			capturedAt: "",
+		};
+		expect(stateMismatch({ ...shot, scale: 2 }, shot)).toMatch(/scale 2/);
+		expect(
+			stateMismatch({ ...shot, scale: 2 }, { ...shot, scale: 2 }),
+		).toBeNull();
+		// Shots from before the option count as scale 1.
+		expect(stateMismatch(shot, { ...shot, scale: 1 })).toBeNull();
 	});
 });

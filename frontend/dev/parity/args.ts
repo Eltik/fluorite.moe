@@ -16,6 +16,8 @@ export interface Options {
 	tweak: string | null;
 	/** A local GLB served to our page in place of the character's rigged model. */
 	model: string | null;
+	/** Device pixels per CSS pixel of both shots: 2 scores small parts on four times the pixels. */
+	scale: number;
 }
 
 const FLAGS = [
@@ -29,8 +31,12 @@ const FLAGS = [
 	"max-delta-e",
 	"tweak",
 	"model",
+	"scale",
 ] as const;
 type Flag = (typeof FLAGS)[number];
+
+// Our canvas caps its pixel ratio at 2, so a 3x shot of it would be upscaled.
+const SCALES: readonly number[] = [1, 2];
 
 const COMMANDS = ["run", "capture", "diff"] as const;
 
@@ -68,6 +74,12 @@ export function parseArgs(argv: string[]): Options {
 	if (only !== undefined && only !== "ours" && only !== "theirs") {
 		throw new Error("--only takes ours or theirs");
 	}
+	const scale = number("scale", flags.get("scale")) ?? 1;
+	if (!SCALES.includes(scale)) {
+		throw new Error(
+			`--scale takes ${SCALES.join(", ")}, got "${flags.get("scale")}"`,
+		);
+	}
 	const resolved = command ?? "run";
 	if (resolved === "capture" && flags.has("max-delta-e")) {
 		throw new Error("--max-delta-e has no meaning for capture");
@@ -77,6 +89,7 @@ export function parseArgs(argv: string[]): Options {
 			"only",
 			"tweak",
 			"model",
+			"scale",
 			"clip",
 			"t",
 			"ours",
@@ -101,6 +114,7 @@ export function parseArgs(argv: string[]): Options {
 		maxDeltaE: number("max-delta-e", flags.get("max-delta-e")),
 		tweak: flags.get("tweak") ?? null,
 		model: flags.get("model") ?? null,
+		scale,
 	};
 }
 
@@ -114,6 +128,8 @@ export interface ShotState {
 	tweak: string | null;
 	/** The local model file shot in place of the published one, if any. */
 	model?: string | null;
+	/** Device pixels per CSS pixel; absent on shots from before the option. */
+	scale?: number;
 	capturedAt: string;
 }
 
@@ -138,6 +154,9 @@ export function stateMismatch(
 	if (!ours) return "there are no shots of our side: run a capture";
 	if (Math.abs(theirs.time - ours.time) > TIME_TOLERANCE) {
 		return `Warfarin's side was shot at ${theirs.time}s and ours at ${ours.time}s`;
+	}
+	if ((theirs.scale ?? 1) !== (ours.scale ?? 1)) {
+		return `Warfarin's side was shot at scale ${theirs.scale ?? 1} and ours at ${ours.scale ?? 1}`;
 	}
 	for (const [name, s] of [
 		["Warfarin's", theirs],

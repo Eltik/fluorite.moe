@@ -247,9 +247,9 @@ ${TONE_CURVE_GLSL}
 
 #define HAIR_RAMP_ROW 0.25
 #define HAIR_RAMP_PEAK 0.72
-#define HAIR_BAND_SHIFT 0.18
-#define HAIR_BAND_POWER 400.0
-#define HAIR_BAND_FACING 0.7
+#define HAIR_BAND_SHIFT 0.14
+#define HAIR_BAND_POWER 1200.0
+#define HAIR_BAND_FACING 0.85
 #define HAIR_LINE_REPEAT 6.0
 #define HAIR_BAND_GAIN 2.5
 
@@ -681,6 +681,10 @@ void main() {
 		float line = texture2D(uHairLine, vec2(vUv.x * HAIR_LINE_REPEAT, 0.5)).r;
 		shine *= mix(1.0, line, uHairLineK);
 		#endif
+		#if defined(HAS_P_MAP) || defined(P_CONST)
+		// Specular times smoothness: where the hair takes a highlight at all.
+		shine *= P.g * P.a;
+		#endif
 		color += shine * HAIR_BAND_GAIN * smoothstep(0.0, 0.2, NdotL) * sh * uLightColor;
 	}
 	#endif
@@ -796,24 +800,4 @@ export const FLOOR_FRAGMENT_PATCH = /* glsl */ `
 	float w = clamp((diffuseColor.a + s.a) * uLineTint.a, 0.0, 1.0);
 	diffuseColor.rgb += line * uLineTint.rgb * w * s.a * uStageFactor;
 }
-`;
-
-export const EYE_PARS_GLSL = /* glsl */ `
-uniform vec3 uEyeHighlight;
-uniform sampler2D uEyeMatcap;
-uniform vec3 uEyeMatcapColor;
-`;
-
-export const EYE_FRAGMENT_GLSL = /* glsl */ `
-#include <map_fragment>
-#ifdef EYE_HIGHLIGHT
-	// This map's alpha is the glow mask; it must not cut or fade the iris.
-	diffuseColor.a = opacity;
-	diffuseColor.rgb += uEyeHighlight * texture2D(map, vMapUv).a;
-#endif
-#ifdef EYE_MATCAP
-	// Read by the iris's UV, not by its normals: an iris is a flat disc, whose
-	// normals would all pick the same point of the sphere image.
-	diffuseColor.rgb += texture2D(uEyeMatcap, vMapUv).rgb * uEyeMatcapColor;
-#endif
 `;

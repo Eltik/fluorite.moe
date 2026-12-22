@@ -160,7 +160,7 @@ export const RIG = {
  * light colour, so it scales the ambient and specular terms with the diffuse
  * one; it was fitted on the whole picture, not on the diffuse term alone.
  */
-export const KEY_GAIN = { cloth: 1.7, skin: 1.75, hair: 1.22 } as const;
+export const KEY_GAIN = { cloth: 1.7, skin: 1.75, hair: 1.3 } as const;
 export const WRAP_GAIN = 0.2;
 /** The same for the unlit iris and brow materials: a gain on their albedo. */
 export const EYE_GAIN = 2.3;

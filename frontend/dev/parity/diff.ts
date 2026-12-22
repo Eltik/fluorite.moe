@@ -515,7 +515,10 @@ export function compare(
 	oursWhite: Image,
 	oursBlack: Image,
 	parts?: Parts,
+	/** Device pixels per CSS pixel of the shots; the rim band is measured in CSS pixels. */
+	scale = 1,
 ): Comparison {
+	const rimDepth = RIM * scale;
 	const { width, height } = refWhite;
 	if (oursWhite.width !== width || oursWhite.height !== height) {
 		throw new Error("compare: the two sides differ in size");
@@ -539,7 +542,7 @@ export function compare(
 	const aligned = warp(oursWhite, alignment);
 	const oursAlpha = warpAlpha(rawAlpha, width, height, alignment);
 	const delta = deltaMap(refWhite, aligned, refAlpha, oursAlpha);
-	const depth = depthInside(refAlpha, width, height, RIM + 1);
+	const depth = depthInside(refAlpha, width, height, rimDepth + 1);
 
 	let top = height;
 	let bottom = -1;
@@ -592,7 +595,7 @@ export function compare(
 					Math.abs(refWhite.data[o + 1] - aligned.data[o + 1]) +
 					Math.abs(refWhite.data[o + 2] - aligned.data[o + 2])) /
 				3;
-			const rim = depth[i] > 0 && depth[i] <= RIM;
+			const rim = depth[i] > 0 && depth[i] <= rimDepth;
 			const part = partAt ? partAt[i] : -1;
 			const hit = [0, rim ? 1 : 2, 3 + band];
 			if (part >= 0) hit.push(fixed + part);

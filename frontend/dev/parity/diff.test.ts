@@ -214,6 +214,28 @@ describe("compare", () => {
 		expect(region(report, "rim").meanDeltaE).toBeGreaterThan(20);
 		expect(region(report, "rim").lightnessBias).toBeGreaterThan(15);
 		expect(region(report, "interior").meanDeltaE).toBe(0);
+		// At twice the pixel density the rim band is twice as deep, so an
+		// outline that is 5 and 6 px in still counts as rim.
+		const deep = depthInside(ref, W, H, 7);
+		const thick = (image: Image): Image => {
+			const data = image.data.slice();
+			for (let i = 0; i < deep.length; i++) {
+				if (deep[i] === 5 || deep[i] === 6) data.fill(20, i * 4, i * 4 + 3);
+			}
+			return { ...image, data };
+		};
+		const at1 = compare(thick(white), thick(black), white, black).report;
+		const at2 = compare(
+			thick(white),
+			thick(black),
+			white,
+			black,
+			undefined,
+			2,
+		).report;
+		expect(region(at1, "interior").meanDeltaE).toBeGreaterThan(0);
+		expect(region(at2, "interior").meanDeltaE).toBe(0);
+		expect(region(at2, "rim").meanDeltaE).toBeGreaterThan(0);
 	});
 
 	test("scores each part of ours separately and skips unseen ones", () => {

@@ -13,6 +13,8 @@
  *          --max-delta-e <n>   exit 1 when the whole-figure mean ΔE is above n
  *          --model <file.glb>  serve this local model to our page in place of the
  *                              published one, to test an export before it ships
+ *          --scale <1|2>       device pixels per CSS pixel on both sides; 2 scores
+ *                              small parts (eyes) on four times the pixels
  *          --tweak <file.js>   run this script in our page before each shot, to
  *                              try a change without rebuilding (dev builds expose
  *                              the character as window.__studioModel)
@@ -145,6 +147,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			camera,
 			tweak: o.tweak,
 			model: o.model,
+			scale: o.scale,
 			capturedAt: new Date().toISOString(),
 		});
 		console.log(
@@ -256,6 +259,7 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 		clip: null,
 		camera: null,
 		tweak: null,
+		scale: o.scale,
 		capturedAt: new Date().toISOString(),
 	});
 }
@@ -274,7 +278,7 @@ async function capture(o: Options): Promise<void> {
 			// A fresh profile per side: default settings, no saved preferences.
 			const context = await browser.newContext({
 				viewport: VIEWPORT,
-				deviceScaleFactor: 1,
+				deviceScaleFactor: o.scale,
 				colorScheme: "light",
 			});
 			// As an init script the style survives reloads (a dev server may
@@ -330,6 +334,20 @@ function diff(o: Options): number {
 			["ours", "black"],
 		] as const
 	).map(([side, backdrop]) => readPng(shotPath(o, side, backdrop)));
+	// A state file that says one scale over shots taken at another would
+	// pass the comparison above while measuring the rim at the wrong width.
+	const scale = theirs.scale ?? 1;
+	for (const [side, shot] of [
+		["Warfarin's", refWhite],
+		["our", oursWhite],
+	] as const) {
+		if (shot.width !== VIEWPORT.width * scale) {
+			console.error(
+				`FAIL: ${side} shots are ${shot.width} px wide, not ${VIEWPORT.width * scale} as scale ${scale} gives; nothing was scored`,
+			);
+			return 2;
+		}
+	}
 	const parts = existsSync(legendPath(o))
 		? {
 				image: readPng(shotPath(o, "ours", "parts")),
@@ -345,6 +363,7 @@ function diff(o: Options): number {
 		oursWhite,
 		oursBlack,
 		parts,
+		scale,
 	);
 	const heat = heatmap(refWhite, delta);
 	writePng(join(dir, "aligned.png"), aligned);

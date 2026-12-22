@@ -4,17 +4,15 @@ import {
 	DataTexture,
 	MeshStandardMaterial,
 	type Vector2,
-	type WebGLProgramParametersWithUniforms,
-	type WebGLRenderer,
 } from "three";
 import { colorOf, type MaterialExtras } from "@/components/studio/npr/extras";
 import {
 	createEyeMaterial,
 	createNprMaterial,
-	EYE_HIGHLIGHT,
 	PARALLAX_GLOW,
 	STOCKING_COVER,
 } from "@/components/studio/npr/material";
+import { EYE_GAIN } from "@/components/studio/npr/rig";
 
 /** A loaded game material: extras in userData, resolved data textures beside them. */
 function gameMaterial(
@@ -134,91 +132,19 @@ describe("createNprMaterial", () => {
 	});
 });
 
-/** The fragment shader an eye material hands to the renderer. */
-function compiled(material: ReturnType<typeof createEyeMaterial>) {
-	const shader = {
-		uniforms: {},
-		vertexShader: "#include <common>",
-		fragmentShader:
-			"#include <common>\n#include <map_fragment>\n#include <tonemapping_fragment>",
-	} as unknown as WebGLProgramParametersWithUniforms;
-	material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-	return shader;
-}
-
 describe("createEyeMaterial", () => {
-	const irisFloats = { _EyeHighLight: 1, _UseMatcap: 1 };
-	const irisColors = {
-		_EyeHighLightColor: [4, 3, 2, 1],
-		_MatcapColor: [0.2, 0.4, 0.8, 0.5],
-	};
-	const iris = (slots: string[], withMap = true) => {
-		const source = gameMaterial(irisFloats, slots, irisColors);
-		source.userData.shader = "HGRP/CharacterNPR_Eye";
-		if (withMap) source.map = new DataTexture(new Uint8Array(4), 1, 1);
-		return source;
-	};
-
-	test("an iris glows by its base alpha and carries its matcap", () => {
-		const source = iris(["_MatcapTex"]);
-		const material = createEyeMaterial(source);
-		const shader = compiled(material);
-		expect(shader.fragmentShader).toContain("#define EYE_HIGHLIGHT");
-		expect(shader.fragmentShader).toContain("#define EYE_MATCAP");
-		// The glow follows the base map lookup, declared uniforms and all, and
-		// the unlit hook underneath still ran.
-		const body = shader.fragmentShader;
-		expect(body.split("#include <map_fragment>").length).toBe(2);
-		expect(body.indexOf("uEyeHighlight * texture2D(map")).toBeGreaterThan(
-			body.indexOf("#include <map_fragment>"),
-		);
-		expect(body).toContain("uniform sampler2D uEyeMatcap;");
-		expect(body).toContain("diffuseColor.a = opacity;");
-		expect(body).toContain("nprToneMap(");
-		expect(body).not.toContain("#include <tonemapping_fragment>");
-		expect(shader.uniforms.uEyeMatcap.value).toBe(
-			source.userData.nprTextures._MatcapTex,
-		);
-		const glow = shader.uniforms.uEyeHighlight.value as Color;
-		expect(glow.r).toBeCloseTo(
-			linear(source, "_EyeHighLightColor").r * EYE_HIGHLIGHT,
-			6,
-		);
-		// The matcap colour's alpha is its strength.
-		const tint = shader.uniforms.uEyeMatcapColor.value as Color;
-		expect(tint.b).toBeCloseTo(linear(source, "_MatcapColor").b * 0.5, 6);
-		expect(material.customProgramCacheKey()).toBe("npr-eye-highlight-matcap");
-	});
-
-	test("an iris exported without the matcap keeps only the glow", () => {
-		const material = createEyeMaterial(iris([]));
-		const shader = compiled(material);
-		expect(shader.fragmentShader).toContain("#define EYE_HIGHLIGHT");
-		expect(shader.fragmentShader).not.toContain("#define EYE_MATCAP");
-	});
-
-	test("an iris with no base map gets neither, both read its UV", () => {
-		const material = createEyeMaterial(iris(["_MatcapTex"], false));
-		expect(compiled(material).fragmentShader).not.toContain("EYE_");
-		expect(material.customProgramCacheKey()).toBe("npr-eye");
-	});
-
-	test("an iris flagged for a glow but exported without its colour stays plain", () => {
-		const source = gameMaterial({ _EyeHighLight: 1 }, []);
+	test("an iris is its base map through the eye gain, with no glow or matcap", () => {
+		// Both were measured against Warfarin at double density and lost.
+		const source = gameMaterial({ _EyeHighLight: 1, _UseMatcap: 1 }, [
+			"_MatcapTex",
+		]);
 		source.map = new DataTexture(new Uint8Array(4), 1, 1);
+		source.color.setRGB(0.5, 0.25, 0.1);
 		const material = createEyeMaterial(source);
-		expect(compiled(material).fragmentShader).not.toContain("EYE_");
-	});
-
-	test("brows stay plain", () => {
-		const source = gameMaterial(
-			{ _EyeHighLight: 0, _UseMatcap: 0 },
-			[],
-			irisColors,
-		);
-		source.map = new DataTexture(new Uint8Array(4), 1, 1);
-		const material = createEyeMaterial(source);
-		expect(compiled(material).fragmentShader).not.toContain("EYE_");
+		expect(material.map).toBe(source.map);
+		expect(material.color.r).toBeCloseTo(0.5 * EYE_GAIN, 6);
+		expect(material.color.b).toBeCloseTo(0.1 * EYE_GAIN, 6);
+		expect(material.toneMapped).toBe(false);
 		expect(material.customProgramCacheKey()).toBe("npr-eye");
 	});
 });
