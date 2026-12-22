@@ -565,6 +565,7 @@ function Studio(): React.ReactElement {
 				return clear;
 			}
 			animation.pause();
+			animation.cut();
 			animation.seek(shotTime);
 		}
 		const gameCamera = stageRef.current?.gameView() === true;

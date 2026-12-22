@@ -151,6 +151,25 @@ describe("AnimationController", () => {
 		controller.dispose();
 	});
 
+	test("cut() ends a crossfade that a pause froze halfway", async () => {
+		const { controller, bone } = setup(true);
+		await controller.select("a_x_uiteam_idle_01");
+		controller.update(0.5);
+		await controller.select("a_x_battle_walk");
+		controller.update(0.05);
+		controller.pause();
+		controller.seek(1);
+		// Still blended with the idle, whose root rests at 0.
+		expect(bone.position.z).toBeGreaterThan(0.01);
+		expect(bone.position.z).toBeLessThan(0.49);
+		controller.cut();
+		expect(bone.position.z).toBeCloseTo(0.5);
+		// Nothing left to fade: more time changes nothing while paused.
+		controller.update(1);
+		expect(bone.position.z).toBeCloseTo(0.5);
+		controller.dispose();
+	});
+
 	test("root motion travels from rest by the clip's delta", async () => {
 		const { controller, bone } = setup(true);
 		await controller.select("a_x_uiteam_idle_01");

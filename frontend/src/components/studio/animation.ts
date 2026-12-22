@@ -445,6 +445,26 @@ export class AnimationController {
 		this.set({ playing: false });
 	}
 
+	/**
+	 * Ends any crossfade at once, so the current clip alone drives the pose.
+	 * A fade stops advancing while paused: a still taken then would hold a
+	 * blend of two clips that depends on when the pause landed.
+	 */
+	cut(): void {
+		for (const a of this.retiring) {
+			if (a === this.action) continue;
+			a.stop();
+			this.mixer.uncacheAction(a.getClip(), this.root);
+		}
+		this.retiring = [];
+		if (this.action) {
+			this.action.stopFading();
+			this.action.setEffectiveWeight(1);
+		}
+		this.mixer.update(0);
+		this.invalidate();
+	}
+
 	toggle(): void {
 		if (this.snapshot.playing) this.pause();
 		else this.play();
