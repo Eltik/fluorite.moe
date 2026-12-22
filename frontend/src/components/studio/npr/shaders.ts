@@ -87,6 +87,7 @@ uniform float uShadowSaturation;
 uniform float uSpecular;
 uniform float uRimEnable;
 uniform vec3 uSdfRimColor;
+uniform float uSkinSaturation;
 uniform float uSkinRimOffScale;
 uniform float uFaceRimOffScale;
 uniform sampler2D uHighlightMap;
@@ -568,6 +569,7 @@ void main() {
 	float fillK = base.a * mix(1.0, s, shadowFill);
 	vec3 shadowCol = shadowColor(base.rgb) * ALBEDO_SCALE * uEnvMul;
 	vec3 litCol = base.rgb * mix(vec3(1.0), uSdfRimColor, rimT) * ALBEDO_SCALE;
+	litCol = saturateColor(litCol, uSkinSaturation);
 	vec3 c = mix(deepShadow(shadowCol), shadowCol, clamp(fillK + ramp.a, 0.0, 1.0));
 	c = mix(c, litCol, litK);
 	color = rampTint(c, ramp.rgb);

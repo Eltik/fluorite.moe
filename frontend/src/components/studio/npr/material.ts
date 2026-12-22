@@ -66,6 +66,14 @@ const PBR_EXCLUDES = [
 ];
 
 /**
+ * Saturation of a face's lit skin. Faces come out paler than Warfarin
+ * Studio's by about 2 chroma on chr_0035_liino, chr_0005_chen and
+ * chr_0004_pelica alike; this is where the three meet it. Body skin is left
+ * alone: it is within half a chroma already.
+ */
+export const FACE_SATURATION = 1.22;
+
+/**
  * How bright the stocking's sheen is at a grazing angle, as a share of the
  * material's dry colour. Measured against Warfarin Studio with the parity
  * harness on chr_0035_liino.
@@ -249,6 +257,7 @@ export function createNprMaterial(
 			uShadowSaturation: { value: f("_ShadowColorSaturation", 1) },
 			uSpecular: { value: f("_Specular", 1) },
 			uRimEnable: { value: kind === "skin" ? 0 : 1 },
+			uSkinSaturation: { value: sdf || faceFlat ? FACE_SATURATION : 1 },
 			uSdfRimColor: {
 				value: colorOf(extras, "_SDFRimColor")?.color ?? new Color(1, 1, 1),
 			},

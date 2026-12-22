@@ -3,12 +3,16 @@ import {
 	type Color,
 	DataTexture,
 	MeshStandardMaterial,
+	Object3D,
 	type Vector2,
+	Vector3,
 } from "three";
 import { colorOf, type MaterialExtras } from "@/components/studio/npr/extras";
+import type { FaceFrame } from "@/components/studio/npr/face-frame";
 import {
 	createEyeMaterial,
 	createNprMaterial,
+	FACE_SATURATION,
 	PARALLAX_GLOW,
 	STOCKING_COVER,
 	STOCKING_SHEEN,
@@ -165,6 +169,39 @@ describe("createNprMaterial", () => {
 		expect(stocking.defines.PARALLAX).toBeUndefined();
 		const hair = build(gameMaterial({ _UseParallax: 1 }, [], colors), "hair");
 		expect(hair.defines.PARALLAX).toBeUndefined();
+	});
+});
+
+describe("face saturation", () => {
+	const face: FaceFrame = {
+		head: new Object3D(),
+		forward: new Vector3(0, 0, 1),
+		right: new Vector3(1, 0, 0),
+	};
+	const skin = (source: MeshStandardMaterial, frame: FaceFrame | null) =>
+		createNprMaterial(source, "skin", source.userData as MaterialExtras, frame);
+
+	test("a face's lit skin is saturated, with or without its SDF map", () => {
+		const mapped = gameMaterial({ _UseSDFLightmap: 1 }, ["_SDFLightmap"]);
+		expect(skin(mapped, face).uniforms.uSkinSaturation.value).toBe(
+			FACE_SATURATION,
+		);
+		const flat = gameMaterial({ _UseSDFLightmap: 1 }, []);
+		expect(skin(flat, face).uniforms.uSkinSaturation.value).toBe(
+			FACE_SATURATION,
+		);
+	});
+
+	test("body skin keeps its own saturation", () => {
+		const body = gameMaterial({}, []);
+		expect(skin(body, null).uniforms.uSkinSaturation.value).toBe(1);
+		expect(skin(body, face).uniforms.uSkinSaturation.value).toBe(1);
+	});
+
+	test("cloth and hair are not touched", () => {
+		expect(
+			build(gameMaterial({}, []), "cloth").uniforms.uSkinSaturation.value,
+		).toBe(1);
 	});
 });
 
