@@ -222,7 +222,8 @@ export function createNprMaterial(
 				),
 			},
 			uLightDir: rigUniforms.uLightDir,
-			uLightColor: rigUniforms.uLightColor,
+			uLightColor:
+				kind === "hair" ? rigUniforms.uHairLightColor : rigUniforms.uLightColor,
 			uSkinLightColor: rigUniforms.uSkinLightColor,
 			uShadowTint:
 				kind === "skin" ? rigUniforms.uSkinShadowTint : rigUniforms.uShadowTint,

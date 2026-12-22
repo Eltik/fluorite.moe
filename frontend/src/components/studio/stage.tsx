@@ -338,6 +338,7 @@ function NprSync({
 	model,
 	follow,
 	extraLights,
+	rimLights,
 	selfShadow,
 	groundShadow,
 	stageFactor,
@@ -345,6 +346,7 @@ function NprSync({
 	model: LoadedModel | null;
 	follow: boolean;
 	extraLights: boolean;
+	rimLights: boolean;
 	selfShadow: boolean;
 	groundShadow: boolean;
 	/** Dims the additional lights (0.5 on the dark stage). */
@@ -358,9 +360,9 @@ function NprSync({
 	const lights = React.useMemo(
 		() =>
 			model && extraLights && model.lights.length
-				? new AdditionalLights(model.content, model.lights)
+				? new AdditionalLights(model.content, model.lights, rimLights)
 				: null,
-		[model, extraLights],
+		[model, extraLights, rimLights],
 	);
 	const shadow = React.useMemo(
 		() => (model?.rigged && selfShadow ? new SelfShadow(model.content) : null),
@@ -1699,6 +1701,7 @@ export function Stage({
 			<ShadingSync dark={background.dark} preset={preset} />
 			<NprSync
 				extraLights={prefs.extraLights}
+				rimLights={prefs.rimLights}
 				follow={prefs.lightFollow}
 				groundShadow={prefs.groundShadow}
 				model={shown}

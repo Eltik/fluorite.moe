@@ -7,9 +7,13 @@
  *   bun run parity capture --only ours      # re-shoot our side only
  *   bun run parity diff                     # re-score the shots on disk
  *
- * Options: --id chr_0035_liino  --kind operators  --clip <stem>  --t 0
+ * Options: --id chr_0035_liino  --kind operators  --t 0
+ *          --clip <stem>       our clip, when it is not the menu's idle loop
  *          --ours http://localhost:3000  --out /tmp/studio-parity
  *          --max-delta-e <n>   exit 1 when the whole-figure mean ΔE is above n
+ *          --tweak <file.js>   run this script in our page before each shot, to
+ *                              try a change without rebuilding (dev builds expose
+ *                              the model as window.__studioModel)
  *
  * Needs Google Chrome installed (it is driven headless with the real GPU).
  */
@@ -28,12 +32,13 @@ interface Options {
 	command: "run" | "capture" | "diff";
 	id: string;
 	kind: string;
-	clip: string;
+	clip: string | null;
 	time: number;
 	ours: string;
 	out: string;
 	only: Side | null;
 	maxDeltaE: number | null;
+	tweak: string | null;
 }
 
 function parseArgs(argv: string[]): Options {
@@ -52,7 +57,6 @@ function parseArgs(argv: string[]): Options {
 		}
 	}
 	const id = flags.get("id") ?? "chr_0035_liino";
-	const name = id.replace(/^chr_\d+_/, "");
 	const only = flags.get("only");
 	if (only !== undefined && only !== "ours" && only !== "theirs") {
 		throw new Error("--only takes ours or theirs");
@@ -64,12 +68,13 @@ function parseArgs(argv: string[]): Options {
 		command,
 		id,
 		kind: flags.get("kind") ?? "operators",
-		clip: flags.get("clip") ?? `a_actor_${name}_ui_overview_loop_01`,
+		clip: flags.get("clip") ?? null,
 		time,
 		ours: (flags.get("ours") ?? "http://localhost:3000").replace(/\/$/, ""),
 		out: flags.get("out") ?? "/tmp/studio-parity",
 		only: only ?? null,
 		maxDeltaE: max === undefined ? null : Number(max),
+		tweak: flags.get("tweak") ?? null,
 	};
 }
 
@@ -80,6 +85,13 @@ const shotPath = (
 ): string => join(o.out, o.id, `${side}-${backdrop}.png`);
 
 const legendPath = (o: Options): string => join(o.out, o.id, "legend.json");
+const statePath = (o: Options): string => join(o.out, o.id, "ours-state.json");
+
+/**
+ * Below this silhouette overlap the two sides are not in the same pose or
+ * framing and the colour numbers mean nothing.
+ */
+const MIN_OVERLAP = 0.9;
 
 /** Where the Studio keeps its display preferences. */
 const PREFS_KEY = "fluorite.studio";
@@ -102,13 +114,14 @@ async function shoot(page: Page, path: string): Promise<void> {
 }
 
 async function captureOurs(page: Page, o: Options): Promise<void> {
+	const tweak = o.tweak ? readFileSync(o.tweak, "utf8") : null;
 	// The last pass is the Parts surface view: one flat colour per material.
 	for (const pass of [...BACKDROPS, "parts"] as const) {
 		const query = new URLSearchParams({
-			clip: o.clip,
 			shot: String(o.time),
 			bg: pass === "parts" ? "white" : pass,
 		});
+		if (o.clip) query.set("clip", o.clip);
 		if (pass === "parts") {
 			await page.evaluate(
 				(key) => localStorage.setItem(key, '{"surface":"material"}'),
@@ -120,14 +133,27 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 		await page.waitForSelector('html[data-studio-shot="ready"]', {
 			timeout: 120_000,
 		});
+		if (tweak && pass !== "parts") await page.evaluate(tweak);
 		// Textures decode and shaders compile for a few frames after the pose lands.
 		await page.waitForTimeout(1500);
 		await shoot(page, shotPath(o, "ours", pass));
 		if (pass === "parts") {
-			const legend = await page.evaluate(
-				() => document.documentElement.dataset.studioShotLegend ?? "{}",
+			const shot = await page.evaluate(() => ({
+				...document.documentElement.dataset,
+			}));
+			writeFileSync(legendPath(o), `${shot.studioShotLegend ?? "{}"}\n`);
+			writeFileSync(
+				statePath(o),
+				`${JSON.stringify({ clip: shot.studioShotClip, camera: shot.studioShotCamera })}\n`,
 			);
-			writeFileSync(legendPath(o), `${legend}\n`);
+			console.log(
+				`ours: clip ${shot.studioShotClip || "(none)"}, ${shot.studioShotCamera} camera`,
+			);
+			if (shot.studioShotCamera !== "game") {
+				console.warn(
+					"ours: this character has no game camera, so the framing is our default",
+				);
+			}
 		}
 	}
 }
@@ -295,7 +321,9 @@ function diff(o: Options): number {
 		`${JSON.stringify(
 			{
 				id: o.id,
-				clip: o.clip,
+				ours: existsSync(statePath(o))
+					? JSON.parse(readFileSync(statePath(o), "utf8"))
+					: null,
 				time: o.time,
 				viewport: VIEWPORT,
 				capturedAt: new Date().toISOString(),
@@ -307,7 +335,7 @@ function diff(o: Options): number {
 	);
 	const a = report.alignment;
 	console.log(
-		`\n${o.id}  ${o.clip} @ ${o.time}s\nalignment: scale ${a.scale}, shift (${a.tx}, ${a.ty}) px, silhouette overlap ${a.iou}\n`,
+		`\n${o.id} @ ${o.time}s\nalignment: scale ${a.scale}, shift (${a.tx}, ${a.ty}) px, silhouette overlap ${a.iou}\n`,
 	);
 	console.table(
 		Object.fromEntries(
@@ -324,6 +352,12 @@ function diff(o: Options): number {
 		),
 	);
 	console.log(`\nreport and images: ${dir}`);
+	if (a.iou < MIN_OVERLAP) {
+		console.error(
+			`FAIL: the silhouettes overlap by ${a.iou}, under ${MIN_OVERLAP}: the two sides are not in the same pose or framing, so the numbers above are not a comparison`,
+		);
+		return 2;
+	}
 	const all = report.regions[0].meanDeltaE;
 	if (o.maxDeltaE !== null && all > o.maxDeltaE) {
 		console.error(`FAIL: mean ΔE ${all} is above ${o.maxDeltaE}`);

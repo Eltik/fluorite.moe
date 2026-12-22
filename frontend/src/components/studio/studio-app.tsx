@@ -91,6 +91,7 @@ import { toastManager } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { clipLabel, clipStem, defaultClip } from "@/lib/clips";
+import { stateClip } from "@/lib/menu";
 import { pageTitle } from "@/lib/route-meta";
 import { updateSettings, useSettings } from "@/lib/settings";
 import {
@@ -496,7 +497,17 @@ function Studio(): React.ReactElement {
 	React.useEffect(() => {
 		setClipSettled(false);
 		if (!animation) return;
-		const wanted = search.clip;
+		// A still is taken of the menu's idle loop unless a clip is named.
+		const idle =
+			shotTime !== null && animation.menu
+				? stateClip(animation.menu, animation.menu.default)
+				: null;
+		const wanted =
+			search.clip && animation.entry(search.clip)
+				? search.clip
+				: idle
+					? clipStem(idle)
+					: undefined;
 		if (wanted && animation.entry(wanted)) {
 			void animation.select(wanted).then((ok) => {
 				if (!ok && animation.state.failed === wanted) reportClipFailure(wanted);
@@ -525,7 +536,7 @@ function Studio(): React.ReactElement {
 		if (shotTime === null || !animation || !shown || !clipSettled) return;
 		animation.pause();
 		animation.seek(shotTime);
-		stageRef.current?.gameView();
+		const gameCamera = stageRef.current?.gameView() === true;
 		let frames = 3;
 		let raf = window.requestAnimationFrame(function wait() {
 			frames -= 1;
@@ -540,13 +551,18 @@ function Studio(): React.ReactElement {
 						]),
 					),
 				);
-				document.documentElement.dataset.studioShot = "ready";
+				const data = document.documentElement.dataset;
+				data.studioShotClip = animation.state.clip ?? "";
+				data.studioShotCamera = gameCamera ? "game" : "fallback";
+				data.studioShot = "ready";
 			}
 		});
 		return () => {
 			window.cancelAnimationFrame(raf);
 			delete document.documentElement.dataset.studioShot;
 			delete document.documentElement.dataset.studioShotLegend;
+			delete document.documentElement.dataset.studioShotClip;
+			delete document.documentElement.dataset.studioShotCamera;
 		};
 	}, [shotTime, animation, shown, clipSettled]);
 

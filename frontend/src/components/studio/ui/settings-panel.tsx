@@ -141,9 +141,16 @@ export function SettingsPanel({
 				<Row
 					checked={prefs.extraLights}
 					disabled={prefs.shading !== "toon"}
-					hint="The character's own fill and rim lights"
+					hint="The character's own fill lights"
 					label="Extra lights"
 					onChange={(extraLights) => setPrefs({ extraLights })}
+				/>
+				<Row
+					checked={prefs.extraLights && prefs.rimLights}
+					disabled={prefs.shading !== "toon" || !prefs.extraLights}
+					hint="The character's own rim lights"
+					label="Rim lights"
+					onChange={(rimLights) => setPrefs({ rimLights })}
 				/>
 				<Row
 					checked={prefs.selfShadow}

@@ -149,10 +149,22 @@ export const RIG = {
 	outlineScale: 0.006,
 } as const;
 
+/**
+ * Gains on the key light per kind of surface, and on the wrap lights. They
+ * are measured, not derived: the values that bring each kind's lightness in
+ * line with Warfarin Studio under the parity harness (`dev/parity`), fitted
+ * on chr_0035_liino and checked on chr_0004_pelica. Without them cloth and
+ * skin render 10 to 16 L* too dark while the wrap lights, which sit a hand's
+ * width from the face, overlight it to compensate.
+ */
+export const KEY_GAIN = { cloth: 1.6, skin: 1.75, hair: 1.15 } as const;
+export const WRAP_GAIN = 0.2;
+
 export interface RigUniforms {
 	uLightDir: IUniform<Vector3>;
 	uLightColor: IUniform<Color>;
 	uSkinLightColor: IUniform<Color>;
+	uHairLightColor: IUniform<Color>;
 	uShadowTint: IUniform<Color>;
 	uSkinShadowTint: IUniform<Color>;
 	uRangeBias: IUniform<number>;
@@ -169,6 +181,7 @@ export const rigUniforms: RigUniforms = {
 	uLightDir: { value: new Vector3(0, 0.53, 0.85) },
 	uLightColor: { value: new Color(1, 1, 1) },
 	uSkinLightColor: { value: new Color(1, 1, 1) },
+	uHairLightColor: { value: new Color(1, 1, 1) },
 	uShadowTint: { value: new Color(1, 1, 1) },
 	uSkinShadowTint: { value: new Color(1, 1, 1) },
 	uRangeBias: { value: DEFAULT_VOLUME.rangeBias },
@@ -225,11 +238,29 @@ export const shadowUniforms: ShadowUniforms = {
 	uShadowOn: { value: 0 },
 };
 
+/** The key light's colour for cloth, skin and hair under a volume. */
+export function keyLightColors(volume: CharacterVolume): {
+	cloth: Rgb;
+	skin: Rgb;
+	hair: Rgb;
+} {
+	const scaled = (color: Rgb, gain: number): Rgb => {
+		const k = volume.multiplier * gain;
+		return [color[0] * k, color[1] * k, color[2] * k];
+	};
+	return {
+		cloth: scaled(volume.lightColor, KEY_GAIN.cloth),
+		skin: scaled(volume.skinLightColor, KEY_GAIN.skin),
+		hair: scaled(volume.lightColor, KEY_GAIN.hair),
+	};
+}
+
 export function applyVolume(volume: CharacterVolume): void {
 	const u = rigUniforms;
-	const m = volume.multiplier;
-	u.uLightColor.value.setRGB(...volume.lightColor).multiplyScalar(m);
-	u.uSkinLightColor.value.setRGB(...volume.skinLightColor).multiplyScalar(m);
+	const key = keyLightColors(volume);
+	u.uLightColor.value.setRGB(...key.cloth);
+	u.uSkinLightColor.value.setRGB(...key.skin);
+	u.uHairLightColor.value.setRGB(...key.hair);
 	u.uShadowTint.value.setRGB(...volume.shadowTint);
 	u.uSkinShadowTint.value.setRGB(...volume.skinShadowTint);
 	u.uRangeBias.value = volume.rangeBias;
