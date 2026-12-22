@@ -159,6 +159,8 @@ export const RIG = {
  */
 export const KEY_GAIN = { cloth: 1.6, skin: 1.75, hair: 1.15 } as const;
 export const WRAP_GAIN = 0.2;
+/** The same for the unlit iris and brow materials: a gain on their albedo. */
+export const EYE_GAIN = 2.3;
 
 export interface RigUniforms {
 	uLightDir: IUniform<Vector3>;

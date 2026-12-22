@@ -25,14 +25,20 @@ bun run parity                 # capture both sides, then diff
 | --- | --- | --- |
 | `--id` | `chr_0035_liino` | Character id, the same on both sites |
 | `--kind` | `operators` | Our Studio kind |
-| `--clip` | `a_actor_<name>_ui_overview_loop_01` | Our clip stem for the overview idle |
+| `--clip` | the menu's idle loop | Our clip stem, when another clip is wanted |
 | `--t` | `0` | Clip time in seconds, both sides |
 | `--ours` | `http://localhost:3000` | Our frontend |
 | `--out` | `/tmp/studio-parity` | Output folder |
 | `--max-delta-e` | none | Exit 1 when the whole-figure mean ΔE is above this |
+| `--tweak` | none | A `.js` file run in our page before each shot, to try a change without rebuilding. Dev builds expose the character as `window.__studioModel` |
 
 A normal loop while working on the renderer: capture both once, then
 `bun run parity capture --only ours && bun run parity diff` after each change.
+
+`diff` exits 2 when the two silhouettes overlap by less than 0.9. The two
+sides are then not in the same pose or framing and the numbers are not a
+comparison. `chr_0004_pelica` is such a case today: Warfarin's idle holds a
+different pose at 0 s.
 
 ## What it writes
 
@@ -42,6 +48,8 @@ A normal loop while working on the renderer: capture both once, then
 - `aligned.png`: our shot laid over Warfarin's framing.
 - `heat.png`: Warfarin's shot in grey with the difference painted on it, yellow (ΔE 5) to red (ΔE 40 and up).
 - `side.png`: Warfarin, ours, heat map, left to right.
+- `ours-state.json`: the clip our side played and whether it used the game's
+  camera or fell back to our default framing.
 - `report.json`: the numbers below.
 
 ## Reading the numbers
@@ -69,9 +77,10 @@ is the change under test.
 
 ## How it works
 
-- Our side uses the Studio's `?shot=<seconds>` mode: it pauses the clip at that
-  time, hides the interface, moves the camera to the game's own menu camera and
-  sets `data-studio-shot="ready"` on `<html>` once the frame has been drawn.
+- Our side uses the Studio's `?shot=<seconds>` mode: it plays the menu's idle
+  loop (or `?clip=`), pauses it at that time, hides the interface, moves the
+  camera to the game's own menu camera and sets `data-studio-shot="ready"` on
+  `<html>` once the frame has been drawn.
 - Warfarin's side is driven through its interface: dismiss the notices, wait
   for the entrance clip to hand over to the idle loop, pause, seek, pick the
   backdrop.
@@ -85,7 +94,8 @@ is the change under test.
 - Warfarin renames a control (`OK`, `Pause`, `Seek`, `Backgrounds`, `White`,
   `Black`): `captureTheirs` in `cli.ts` times out on that step. Fix the label
   there.
-- A character with no overview idle on our side: pass `--clip`.
+- A character with no menu data on our side has no idle loop and no game
+  camera: pass `--clip`, and expect the overlap check to fail on framing.
 - Glow or translucent effects change with the backdrop, so the matte counts
   them as background and they are not scored.
 - Headless Chrome without a GPU falls back to software rendering, which is slow

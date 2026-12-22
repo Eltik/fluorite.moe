@@ -115,13 +115,15 @@ function outlineMaterial(source: Material, extras: MaterialExtras): Material {
 
 /**
  * Builds the hull for a skinned NPR mesh, or null when no material wants
- * one. Multi-material meshes get a hull material per group; groups whose
+ * one. `sources` are the mesh's materials as loaded: the ones on the mesh
+ * may already be shading variants, which no longer carry the game's flags.
+ * Multi-material meshes get a hull material per group; groups whose
  * material opts out are drawn fully transparent via `visible: false`.
  */
-export function createNprOutline(mesh: SkinnedMesh): SkinnedMesh | null {
-	const sources = Array.isArray(mesh.material)
-		? mesh.material
-		: [mesh.material];
+export function createNprOutline(
+	mesh: SkinnedMesh,
+	sources: Material[],
+): SkinnedMesh | null {
 	const materials = sources.map((m) => {
 		const extras = extrasOf(m);
 		return extras && wantsOutline(m, extras)

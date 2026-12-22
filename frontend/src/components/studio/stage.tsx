@@ -741,6 +741,11 @@ function ModelMount({
 			return;
 		}
 		let cancelled = false;
+		if (import.meta.env.DEV) {
+			// Dev-only: lets the console and the parity harness reach the model.
+			(window as unknown as { __studioModel?: unknown }).__studioModel =
+				model.content;
+		}
 		applyShading(model.content, lookRef.current);
 		(gl as WebGLRenderer)
 			.compileAsync(model.content, camera, scene)

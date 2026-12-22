@@ -374,10 +374,6 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 	// Replacing the materials with wireframe only when there is no overlay.
 	const wireframe = look.wireframe && !overlay;
 	const outlines = look.outlines;
-	if (import.meta.env.DEV) {
-		// Dev-only: lets the console inspect the shaded model.
-		(window as unknown as { __studioModel?: Object3D }).__studioModel = root;
-	}
 	const legend = surface === "material" ? materialLegend(root) : null;
 	for (const mesh of meshesOf(root)) {
 		let data = mesh.userData.studioShading;
@@ -414,7 +410,7 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 		if (wantOutline && data.outline === undefined) {
 			data.outline = data.npr
 				? (mesh as SkinnedMesh).isSkinnedMesh
-					? createNprOutline(mesh as SkinnedMesh)
+					? createNprOutline(mesh as SkinnedMesh, sources)
 					: null
 				: makeFallbackOutline(mesh);
 			if (data.outline) mesh.add(data.outline);

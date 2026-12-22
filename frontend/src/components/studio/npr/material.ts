@@ -34,6 +34,7 @@ import {
 } from "@/components/studio/npr/face-frame";
 import {
 	addLightUniforms,
+	EYE_GAIN,
 	rigUniforms,
 	shadowUniforms,
 } from "@/components/studio/npr/rig";
@@ -312,7 +313,9 @@ export function createUnlitMaterial(
 
 /** Iris and brows: unlit, through the same tone curve. */
 export function createEyeMaterial(source: Material): MeshBasicMaterial {
-	return createUnlitMaterial(source);
+	const material = createUnlitMaterial(source);
+	material.color.multiplyScalar(EYE_GAIN);
+	return material;
 }
 
 export function isNprMaterial(material: Material): material is ShaderMaterial {
