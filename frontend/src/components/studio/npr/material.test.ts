@@ -172,6 +172,29 @@ describe("createNprMaterial", () => {
 	});
 });
 
+describe("stylized PBR path", () => {
+	const pbr = (flags: Record<string, number>, slots: string[] = []) =>
+		"PBR_CLOTH" in build(gameMaterial(flags, slots), "cloth").defines;
+
+	test("cloth without a diffuse ramp is lit as PBR", () => {
+		expect(pbr({})).toBe(true);
+	});
+
+	test("a clear coat keeps its PBR base", () => {
+		expect(pbr({ _ClearCoat: 1 })).toBe(true);
+	});
+
+	test("a diffuse ramp, or a feature the path does not model, rules it out", () => {
+		expect(pbr({ _UseDiffRampMap: 1 }, ["_DiffRampMap"])).toBe(false);
+		expect(pbr({ _ClearCoat: 1, _UseDiffRampMap: 1 }, ["_DiffRampMap"])).toBe(
+			false,
+		);
+		for (const flag of ["_UseAnisotropy", "_Pantyhose", "_UseCharacterFur"]) {
+			expect(pbr({ [flag]: 1 })).toBe(false);
+		}
+	});
+});
+
 describe("face saturation", () => {
 	const face: FaceFrame = {
 		head: new Object3D(),

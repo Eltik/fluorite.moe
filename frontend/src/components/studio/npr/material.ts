@@ -49,11 +49,14 @@ import {
 	placeholderTexture,
 } from "@/components/studio/npr/textures";
 
-/** Any of these non-zero keeps cloth off the stylized PBR path. */
+/**
+ * Any of these non-zero keeps cloth off the stylized PBR path. A clear coat
+ * is not one of them: it is a layer over a PBR base, and without the base
+ * the metal under it (a sheath's fittings, a pommel) renders as bare albedo.
+ */
 const PBR_EXCLUDES = [
 	"_SilkStockings",
 	"_Pantyhose",
-	"_ClearCoat",
 	"_UseAnisotropy",
 	"_UseSpecRampMap",
 	"_EnableRealisticLighting",
