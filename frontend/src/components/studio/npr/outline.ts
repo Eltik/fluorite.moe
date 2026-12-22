@@ -73,7 +73,69 @@ export function bakedOutlineNormals(
 		out[i * 3 + 1] = ok ? oy / len : ny;
 		out[i * 3 + 2] = ok ? oz / len : nz;
 	}
+	closeSeams(geometry, out);
 	return out;
+}
+
+/** Coincident vertices whose outline normals differ by more than ~10°. */
+const SEAM_AGREEMENT = 0.985;
+
+function positionKeys(pos: BufferAttribute): string[] {
+	const keys = new Array<string>(pos.count);
+	for (let i = 0; i < pos.count; i++) {
+		keys[i] =
+			`${Math.round(pos.getX(i) * 1e5)},${Math.round(pos.getY(i) * 1e5)},${Math.round(pos.getZ(i) * 1e5)}`;
+	}
+	return keys;
+}
+
+/**
+ * Vertices that share a position must extrude the same way or the hull
+ * cracks. The baked normals usually agree there, but not always: the
+ * exporter rebuilds tangents from UVs and their handedness can differ from
+ * the game's across a mirrored seam, and a vertex baked as (0, 0) falls back
+ * to its own hard-edge normal. Where a group disagrees it takes the average
+ * of its mesh normals instead.
+ */
+function closeSeams(geometry: BufferGeometry, out: Float32Array): void {
+	const pos = geometry.attributes.position as BufferAttribute | undefined;
+	const nrm = geometry.attributes.normal as BufferAttribute | undefined;
+	if (!pos || !nrm) return;
+	const groups = new Map<string, number[]>();
+	positionKeys(pos).forEach((key, i) => {
+		const group = groups.get(key);
+		if (group) group.push(i);
+		else groups.set(key, [i]);
+	});
+	for (const group of groups.values()) {
+		if (group.length < 2) continue;
+		const first = group[0] * 3;
+		const agree = group.every((i) => {
+			const at = i * 3;
+			return (
+				out[at] * out[first] +
+					out[at + 1] * out[first + 1] +
+					out[at + 2] * out[first + 2] >=
+				SEAM_AGREEMENT
+			);
+		});
+		if (agree) continue;
+		let x = 0;
+		let y = 0;
+		let z = 0;
+		for (const i of group) {
+			x += nrm.getX(i);
+			y += nrm.getY(i);
+			z += nrm.getZ(i);
+		}
+		const len = Math.hypot(x, y, z);
+		if (len <= 1e-6) continue;
+		for (const i of group) {
+			out[i * 3] = x / len;
+			out[i * 3 + 1] = y / len;
+			out[i * 3 + 2] = z / len;
+		}
+	}
 }
 
 /**

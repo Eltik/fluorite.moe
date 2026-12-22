@@ -175,6 +175,12 @@ describe("wrappedAround", () => {
 		);
 	});
 
+	test("a jump back from the middle of a clip is a restart, not a loop", () => {
+		expect(wrappedAround({ at: 2.5, total: 6 }, { at: 0.1, total: 6 })).toBe(
+			false,
+		);
+	});
+
 	test("time moving forward, or a first reading, is not a wrap", () => {
 		expect(wrappedAround({ at: 1, total: 6 }, { at: 1.25, total: 6 })).toBe(
 			false,

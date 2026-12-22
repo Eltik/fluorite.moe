@@ -111,6 +111,46 @@ describe("baked outline normals", () => {
 		expect(out[8]).toBeCloseTo(0.8, 6);
 	});
 
+	test("coincident vertices that decode apart share their averaged mesh normal", () => {
+		const mesh = skinnedTriangle(gameMaterial(flags));
+		const geometry = mesh.geometry;
+		// Vertices 0 and 1 sit on one point, as across a mirrored UV seam:
+		// same baked value, opposite handedness, so they decode to opposite
+		// sides of the tangent.
+		geometry.setAttribute(
+			"position",
+			new Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 1, 0], 3),
+		);
+		geometry.setAttribute(
+			"tangent",
+			new Float32BufferAttribute([1, 0, 0, 1, 1, 0, 0, -1, 1, 0, 0, 1], 4),
+		);
+		geometry.setAttribute(
+			BAKED_NORMAL,
+			new Float32BufferAttribute([0, 0.6, 0, 0.6, 0, 0.6], 2),
+		);
+		const out = bakedOutlineNormals(geometry) as Float32Array;
+		expect(Array.from(out.slice(0, 3))).toEqual([0, 0, 1]);
+		expect(Array.from(out.slice(3, 6))).toEqual([0, 0, 1]);
+		// The lone vertex keeps what the game baked.
+		expect(out[7]).toBeCloseTo(0.6, 6);
+		expect(out[8]).toBeCloseTo(0.8, 6);
+	});
+
+	test("coincident vertices that decode alike keep the baked normal", () => {
+		const mesh = withBaked(
+			skinnedTriangle(gameMaterial(flags)),
+			[0.6, 0, 0.6, 0, 0, 0],
+		);
+		mesh.geometry.setAttribute(
+			"position",
+			new Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 1, 0], 3),
+		);
+		const out = bakedOutlineNormals(mesh.geometry) as Float32Array;
+		expect(out[0]).toBeCloseTo(0.6, 6);
+		expect(out[3]).toBeCloseTo(0.6, 6);
+	});
+
 	test("the hull extrudes along them when the material asks for averaged normals", () => {
 		const source = gameMaterial(flags);
 		const mesh = withBaked(skinnedTriangle(source), [0.6, 0, 0.6, 0, 0.6, 0]);

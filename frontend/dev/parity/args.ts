@@ -148,18 +148,25 @@ export interface TransportTime {
 	total: number;
 }
 
+/** How close to its end a clip must have been for a jump back to count as a loop, in seconds. */
+export const WRAP_TAIL = 0.6;
+
 /**
  * Whether the transport bar just wrapped around inside one clip. Only a
  * looping clip does that, and the idle is the only one that loops: the page
  * may play more than one clip before it (a different length is a new clip,
- * not a wrap).
+ * not a wrap). The time must have been near the clip's end, so an entrance
+ * restarted midway, or seeked back, is not taken for a loop.
  */
 export function wrappedAround(
 	before: TransportTime | null,
 	now: TransportTime,
 ): boolean {
 	return (
-		before !== null && now.total === before.total && now.at < before.at - 0.2
+		before !== null &&
+		now.total === before.total &&
+		before.at > before.total - WRAP_TAIL &&
+		now.at < before.at - 0.2
 	);
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	isStudioKind,
+	propsStateFor,
 	SHOT_FRAMES,
 	SHOT_PROPS_TIMEOUT_MS,
 	STUDIO_KINDS,
@@ -54,5 +55,21 @@ describe("shotFramesLeft", () => {
 
 	test("goes without them once the wait has run out", () => {
 		expect(shotFramesLeft(1, false, SHOT_PROPS_TIMEOUT_MS)).toBe(0);
+	});
+});
+
+describe("propsStateFor", () => {
+	const model = {};
+
+	test("reports the state of the model on show", () => {
+		expect(propsStateFor({ model, state: "ready" }, model)).toBe("ready");
+		expect(propsStateFor({ model, state: "failed" }, model)).toBe("failed");
+	});
+
+	test("a status left by another model means this one has yet to load", () => {
+		expect(propsStateFor({ model: {}, state: "ready" }, model)).toBe("loading");
+		expect(propsStateFor({ model: null, state: "ready" }, model)).toBe(
+			"loading",
+		);
 	});
 });

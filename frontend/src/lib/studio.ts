@@ -63,6 +63,26 @@ export function shotSeconds(value: string | undefined): number | null {
 	return Number.isFinite(t) && t >= 0 ? t : null;
 }
 
+export type PropsState = "loading" | "ready" | "failed";
+
+/** Where a model's weapon and props stand, and which model that is about. */
+export interface PropsStatus {
+	model: object | null;
+	state: PropsState;
+}
+
+/**
+ * The props state for the model on show. A status about another model (the
+ * one before a switch, or none yet) says nothing: its props still have to
+ * start loading.
+ */
+export function propsStateFor(
+	status: PropsStatus,
+	model: object | null,
+): PropsState {
+	return status.model === model ? status.state : "loading";
+}
+
 /** Frames drawn after a still's pose is set before it counts as ready. */
 export const SHOT_FRAMES = 3;
 /** How long a still waits for the weapon and props before going without. */

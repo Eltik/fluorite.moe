@@ -155,8 +155,8 @@ export const RIG = {
  * line with Warfarin Studio under the parity harness (`dev/parity`), fitted
  * on chr_0035_liino, chr_0005_chen and chr_0004_pelica together: Liino alone
  * asks for a little less on cloth and hair, the other two for more. Without
- * them cloth and skin render 10 to 16 L* too dark while the wrap lights, which sit a hand's
- * width from the face, overlight it to compensate. The gain rides on the
+ * them cloth and skin render 10 to 16 L* too dark while the wrap lights,
+ * which sit a hand's width from the face, overlight it to compensate. The gain rides on the
  * light colour, so it scales the ambient and specular terms with the diffuse
  * one; it was fitted on the whole picture, not on the diffuse term alone.
  */

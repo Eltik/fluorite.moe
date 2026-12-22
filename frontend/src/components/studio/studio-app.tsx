@@ -559,6 +559,7 @@ function Studio(): React.ReactElement {
 			delete data.studioShotLegend;
 			delete data.studioShotClip;
 			delete data.studioShotCamera;
+			delete data.studioShotProps;
 		};
 		if (animation) {
 			if (clipSettled === "pending") return;
@@ -576,7 +577,7 @@ function Studio(): React.ReactElement {
 		let raf = window.requestAnimationFrame(function wait() {
 			frames = shotFramesLeft(
 				frames,
-				stageRef.current?.propsSettled() !== false,
+				stageRef.current?.propsState() !== "loading",
 				performance.now() - started,
 			);
 			if (frames > 0) {
@@ -586,6 +587,8 @@ function Studio(): React.ReactElement {
 			data.studioShotLegend = JSON.stringify(shotLegend(shown.content));
 			data.studioShotClip = animation?.state.clip ?? "";
 			data.studioShotCamera = gameCamera ? "game" : "fallback";
+			// Anything but "ready" is a model shot without its weapon or props.
+			data.studioShotProps = stageRef.current?.propsState() ?? "ready";
 			data.studioShot = "ready";
 		});
 		return () => {

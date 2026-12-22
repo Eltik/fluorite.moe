@@ -130,6 +130,11 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 		if (shot.studioShot !== "ready") {
 			throw new Error("ours: the Studio could not load the clip for the shot");
 		}
+		if (shot.studioShotProps && shot.studioShotProps !== "ready") {
+			throw new Error(
+				`ours: the weapon and props did not load (${shot.studioShotProps}), the shot would be of a model without them`,
+			);
+		}
 		if (o.model && served === 0) {
 			throw new Error(
 				"ours: the page never asked for the model --model replaces",
@@ -208,7 +213,7 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 	}
 	if (!idle) {
 		throw new Error(
-			`Warfarin: still on the ${now.total}s opening clip after two minutes`,
+			`Warfarin: no clip looped within two minutes (last seen ${now.at}s of ${now.total}s): the idle may be longer than that, or the page is paused`,
 		);
 	}
 	if (o.time > now.total + TIME_TOLERANCE) {
