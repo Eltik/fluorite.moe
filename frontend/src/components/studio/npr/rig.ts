@@ -146,7 +146,7 @@ export const RIG = {
 	rimColor: 0.25,
 	rimWidth: 0.3,
 	specStrength: 0.5,
-	outlineScale: 0.006,
+	outlineScale: 0.004,
 } as const;
 
 /**
