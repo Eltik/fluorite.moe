@@ -34,6 +34,11 @@ pub struct UpdateState {
     /// later runs do not download the same client again; cleared by a successful run.
     #[serde(default)]
     pub memorypack_attempted: String,
+    /// Chunks extracted with locked blocks left out, and how many. Their digest is recorded
+    /// as usual, so a chunk the game changes is extracted again; `update --retry-locked`
+    /// extracts these again without a change.
+    #[serde(default)]
+    pub locked: BTreeMap<String, u64>,
 }
 
 /// Produce a stable launcher-only identity for a game configuration.

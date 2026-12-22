@@ -221,3 +221,16 @@ fn catalog_digest_depends_on_bytes_and_length() {
     );
     assert!(update::catalog_digest(b"").ends_with("-0"));
 }
+
+#[test]
+fn state_without_locked_chunks_loads() {
+    let state: UpdateState =
+        serde_json::from_str(r#"{"fingerprint":"a","version":"1","res_version":"r"}"#).unwrap();
+    assert!(state.locked.is_empty());
+    let state = UpdateState {
+        locked: BTreeMap::from([("x.chk".into(), 3)]),
+        ..Default::default()
+    };
+    let back: UpdateState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+    assert_eq!(back.locked["x.chk"], 3);
+}

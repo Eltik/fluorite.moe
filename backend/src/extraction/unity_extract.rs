@@ -10,6 +10,8 @@ pub struct ChkContents {
     pub sf_data: Vec<Vec<u8>>,
     /// Resource streams keyed by entry path (e.g., "CAB-<hash>.resS").
     pub resources: HashMap<String, Vec<u8>>,
+    /// Blocks of the chunk that are locked and were left out.
+    pub locked_blocks: usize,
 }
 
 /// Extract all SerializedFile + resource stream data from a .chk file.
@@ -21,7 +23,7 @@ pub fn extract_chk_contents(data: &[u8]) -> Option<ChkContents> {
     if !vfs_decrypt::is_valid_header(data) {
         return None;
     }
-    let assets = unityfs_header::process_chk_file(data).ok()?;
+    let (assets, locked_blocks) = unityfs_header::process_chk_file_counting(data).ok()?;
 
     let mut resources: HashMap<String, Vec<u8>> = HashMap::new();
     let mut sf_data: Vec<Vec<u8>> = Vec::new();
@@ -47,7 +49,11 @@ pub fn extract_chk_contents(data: &[u8]) -> Option<ChkContents> {
         }
     }
 
-    Some(ChkContents { sf_data, resources })
+    Some(ChkContents {
+        sf_data,
+        resources,
+        locked_blocks,
+    })
 }
 
 fn is_resource_stream(name: &str) -> bool {

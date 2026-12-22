@@ -143,6 +143,9 @@ enum Commands {
         /// Do not regenerate the MemoryPack schema when the client binary changed
         #[arg(long)]
         no_schema: bool,
+        /// Also extract again the chunks the last runs extracted with locked blocks left out
+        #[arg(long)]
+        retry_locked: bool,
     },
     /// Publish the roots that live in an S3-compatible bucket into it
     ///
@@ -282,6 +285,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             no_voice,
             progress,
             no_schema,
+            retry_locked,
         } => {
             cmd_update(
                 &client,
@@ -295,6 +299,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     skip_dirs: skip_dir_hashes(&skip_dir, no_voice),
                     progress,
                     no_schema,
+                    retry_locked,
                 },
             )
             .await
@@ -642,7 +647,7 @@ fn process_chk_contents(
     data: &[u8],
     options: &ChkExtractOptions<'_>,
     stats: &mut ExtractStats,
-) -> Result<(), ChkFailure> {
+) -> Result<usize, ChkFailure> {
     let Some(chk) = extract_chk_contents(data) else {
         println!("    Not a valid VFS container, skipping");
         return Err(ChkFailure::NotContainer);
@@ -729,7 +734,7 @@ fn process_chk_contents(
         println!("    no SerializedFile could be parsed");
         return Err(ChkFailure::NoSerializedFile);
     }
-    Ok(())
+    Ok(chk.locked_blocks)
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -888,6 +893,8 @@ struct UpdateOptions {
     progress: bool,
     /// Skip regenerating the MemoryPack schema.
     no_schema: bool,
+    /// Extract the chunks in `UpdateState::locked` again.
+    retry_locked: bool,
 }
 
 /// Inputs shared by every phase of one `update` run.
@@ -931,6 +938,7 @@ async fn cmd_update(
         skip_dirs,
         progress,
         no_schema,
+        retry_locked,
     } = options;
     let started = Instant::now();
     let Some(_lock) = lock_state(state_path)? else {
@@ -942,7 +950,8 @@ async fn cmd_update(
     emit_progress(progress, "resolve", 0, 0, "checking launcher");
     let config = resolve_game_config(client, &pipeline::default_resolve_params()).await?;
     let fingerprint = update::fingerprint(&config);
-    let up_to_date = state.fingerprint == fingerprint;
+    let up_to_date =
+        state.fingerprint == fingerprint && !(retry_locked && !state.locked.is_empty());
     // `--check` reports whether upstream changed; `--force` only affects a real run.
     if up_to_date && (check || !force) {
         println!(
@@ -984,8 +993,9 @@ async fn cmd_update(
         meshes: !no_meshes,
     };
 
-    let plan = plan_chunks(&resolved.cd, &state, force, modes);
+    let plan = plan_chunks(&resolved.cd, &state, force, retry_locked, modes);
     state.chk.retain(|name, _| plan.existing.contains(name));
+    state.locked.retain(|name, _| plan.existing.contains(name));
     // The legacy sort below needs the flat PNGs on the disk, so a run that has some to
     // sort keeps every file until the end.
     let publish_per_chunk = plan.sort.is_empty();
@@ -1054,6 +1064,7 @@ async fn cmd_update(
         "tex_extracted": chk.tex_extracted, "tex_failed": chk.tex_failed, "mesh_exported": chk.mesh_exported, "mesh_failed": chk.mesh_failed,
         "lua_decrypted": blc.lua_decrypted, "memorypack_decoded": blc.memorypack_decoded, "memorypack_failed": blc.memorypack_failed,
         "schema_version": schema_version, "schema_regenerated": schema.regenerated,
+        "chk_locked": state.locked.len(), "locked_blocks": state.locked.values().sum::<u64>(),
         "duration_secs": started.elapsed().as_secs_f64()});
     if let Some(report) = &publish {
         line["published"] = serde_json::json!(report.uploaded);
@@ -1099,6 +1110,7 @@ fn plan_chunks(
     cd: &ZipCentralDirectory,
     state: &UpdateState,
     force: bool,
+    retry_locked: bool,
     modes: ExtractModes,
 ) -> ChunkPlan {
     let mut existing = HashSet::new();
@@ -1112,7 +1124,9 @@ fn plan_chunks(
             existing.insert(name.clone());
             if modes.textures && !force && state.chk.get(&name) == Some(&base) {
                 sort.push((name, digest));
-            } else if update::is_dirty(&state.chk, &name, &digest, force) {
+            } else if update::is_dirty(&state.chk, &name, &digest, force)
+                || (retry_locked && state.locked.contains_key(&name))
+            {
                 // PNGs from an unchanged chunk in the current layout can be kept as-is.
                 let keep_textures = !force
                     && state.chk.get(&name).is_some_and(|old| {
@@ -1216,8 +1230,14 @@ async fn extract_dirty_chunks(
             )
         });
         match result {
-            Ok(()) => {
+            Ok(locked) => {
                 state.chk.insert(name.clone(), digest);
+                if locked > 0 {
+                    println!("    {locked} locked block(s) left out");
+                    state.locked.insert(name.clone(), locked as u64);
+                } else {
+                    state.locked.remove(&name);
+                }
                 // Checkpoint per chk so an interrupted run resumes instead of starting over.
                 update::save_state(ctx.state_path, state)?;
                 counts.ok += 1;

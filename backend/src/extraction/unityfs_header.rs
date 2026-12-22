@@ -298,7 +298,19 @@ pub struct ExtractedAsset {
 pub fn process_chk_file(
     chk_data: &[u8],
 ) -> Result<Vec<ExtractedAsset>, Box<dyn std::error::Error>> {
+    Ok(process_chk_file_counting(chk_data)?.0)
+}
+
+/// [`process_chk_file`], also returning how many locked blocks were left out (see
+/// `VfsStorageBlock::is_locked`).
+pub fn process_chk_file_counting(
+    chk_data: &[u8],
+) -> Result<(Vec<ExtractedAsset>, usize), Box<dyn std::error::Error>> {
     let containers = super::vfs_decrypt::process_all_vfs(chk_data)?;
+    let locked = containers
+        .iter()
+        .map(|c| c.vfs.blocks.iter().filter(|b| b.is_locked()).count())
+        .sum();
     let mut assets = Vec::new();
 
     for result in &containers {
@@ -335,5 +347,5 @@ pub fn process_chk_file(
         }
     }
 
-    Ok(assets)
+    Ok((assets, locked))
 }
