@@ -39,6 +39,8 @@ import {
 	shadowUniforms,
 } from "@/components/studio/npr/rig";
 import {
+	EYE_FRAGMENT_GLSL,
+	EYE_PARS_GLSL,
 	NPR_FRAGMENT,
 	NPR_VERTEX,
 	TONE_CURVE_GLSL,
@@ -73,6 +75,12 @@ const PBR_EXCLUDES = [
 export const STOCKING_SHEEN = 0.08;
 /** How far the fabric hides the skin seen square on; same measurement. */
 export const STOCKING_COVER = 1;
+
+/**
+ * How strongly a parallax material's inner colour lifts its surface.
+ * Measured against Warfarin Studio with the parity harness on chr_0035_liino.
+ */
+export const PARALLAX_GLOW = 0.02;
 
 export interface NprUserData {
 	npr: true;
@@ -151,6 +159,13 @@ export function createNprMaterial(
 			: null;
 	const hairLine = hairShift && on("_UseLineMap") ? tex("_LineMap") : null;
 
+	// The moving layer under a glossy shell (its flow texture is a VFX asset
+	// the exporter leaves out); its colour still lifts the surface.
+	const parallax =
+		pbrCloth && on("_UseParallax")
+			? (colorOf(extras, "_ParallaxColor")?.color ?? null)
+			: null;
+
 	// Unity alpha-blended surfaces with premultiplied output.
 	const premulBlend =
 		f("_SurfaceType", 0) === 1 &&
@@ -183,6 +198,7 @@ export function createNprMaterial(
 	if (emissionMap) defines.EMISSION = "";
 	if (premulBlend && alphaPremul === 1) defines.PREMUL = "";
 	if (stockMask) defines.STOCKINGS = "";
+	if (parallax) defines.PARALLAX = "";
 	if (hairShift) defines.HAIR_BAND = "";
 	if (hairLine) defines.HAIR_LINE = "";
 
@@ -240,6 +256,11 @@ export function createNprMaterial(
 			...(faceUniforms ?? createFaceUniforms()),
 			uAlphaPremul: { value: alphaPremul },
 			uEmissionMap: { value: emissionMap ?? fill },
+			uParallaxGlow: {
+				value: (parallax?.clone() ?? new Color(0, 0, 0)).multiplyScalar(
+					PARALLAX_GLOW,
+				),
+			},
 			uEmissionColor: {
 				value: (emission?.color ?? new Color(0, 0, 0)).multiplyScalar(
 					f("_EmissionBrightness", 1),
@@ -353,10 +374,62 @@ export function createUnlitMaterial(
 	return material;
 }
 
-/** Iris and brows: unlit, through the same tone curve. */
+/**
+ * How much of the iris material's highlight colour is added where the base
+ * map's alpha marks the glow. Measured against Warfarin Studio with the
+ * parity harness on chr_0035_liino.
+ */
+export const EYE_HIGHLIGHT = 0.05;
+
+/**
+ * Iris and brows: unlit, through the same tone curve. An iris also glows
+ * where its base map's alpha says so (that alpha is a mask, so the shader
+ * stops it acting as opacity) and carries
+ * a matcap reflection, when the model was exported with those.
+ */
 export function createEyeMaterial(source: Material): MeshBasicMaterial {
 	const material = createUnlitMaterial(source);
 	material.color.multiplyScalar(EYE_GAIN);
+	const extras = (source.userData ?? null) as MaterialExtras | null;
+	const highlight =
+		material.map && flagOf(extras, "_EyeHighLight")
+			? colorOf(extras, "_EyeHighLightColor")?.color
+			: undefined;
+	// Both read the base map's UV, so neither applies without one.
+	const matcap =
+		material.map && flagOf(extras, "_UseMatcap")
+			? dataTextureOf(source, "_MatcapTex")
+			: null;
+	if (!highlight && !matcap) return material;
+
+	const tint = colorOf(extras, "_MatcapColor");
+	const uniforms = {
+		uEyeHighlight: {
+			value: (highlight?.clone() ?? new Color(0, 0, 0)).multiplyScalar(
+				EYE_HIGHLIGHT,
+			),
+		},
+		uEyeMatcap: { value: matcap },
+		uEyeMatcapColor: {
+			value: (tint?.color.clone() ?? new Color(1, 1, 1)).multiplyScalar(
+				tint?.alpha ?? 1,
+			),
+		},
+	};
+	const defines = `${highlight ? "#define EYE_HIGHLIGHT\n" : ""}${matcap ? "#define EYE_MATCAP\n" : ""}`;
+	const unlit = material.onBeforeCompile;
+	material.onBeforeCompile = (shader, renderer) => {
+		unlit.call(material, shader, renderer);
+		Object.assign(shader.uniforms, uniforms);
+		shader.fragmentShader = shader.fragmentShader
+			.replace(
+				"#include <common>",
+				`${defines}#include <common>\n${EYE_PARS_GLSL}`,
+			)
+			.replace("#include <map_fragment>", EYE_FRAGMENT_GLSL);
+	};
+	material.customProgramCacheKey = () =>
+		`npr-eye${highlight ? "-highlight" : ""}${matcap ? "-matcap" : ""}`;
 	return material;
 }
 

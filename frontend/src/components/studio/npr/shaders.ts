@@ -92,6 +92,7 @@ uniform vec3 uHeadPos;
 uniform float uAlphaPremul;
 uniform sampler2D uEmissionMap;
 uniform vec3 uEmissionColor;
+uniform vec3 uParallaxGlow;
 // Shared light rig (see rig.ts).
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
@@ -246,10 +247,11 @@ ${TONE_CURVE_GLSL}
 
 #define HAIR_RAMP_ROW 0.25
 #define HAIR_RAMP_PEAK 0.72
-#define HAIR_BAND_AT 0.97
-#define HAIR_BAND_SHARPNESS 6.0
+#define HAIR_BAND_SHIFT 0.18
+#define HAIR_BAND_POWER 400.0
+#define HAIR_BAND_FACING 0.7
 #define HAIR_LINE_REPEAT 6.0
-#define HAIR_BAND_GAIN 0.5
+#define HAIR_BAND_GAIN 2.5
 
 float lum(vec3 c) { return dot(c, vec3(0.212673, 0.715152, 0.072175)); }
 
@@ -633,6 +635,9 @@ void main() {
 	#ifdef EMISSION
 	color += texture2D(uEmissionMap, vUv).rgb * uEmissionColor * aK;
 	#endif
+	#ifdef PARALLAX
+	color += uParallaxGlow * light * aK;
+	#endif
 	vec3 R = reflect(-V, N);
 	color += fakeEnvironment(R, rough, L) * environmentBrdf(f0, rough, nv)
 		* clamp(AMBIENT, 0.5, 1.5) * uEnvShadowMul * shadowEnv * uShadowTint;
@@ -655,24 +660,23 @@ void main() {
 	#endif
 	#ifdef HAIR_BAND
 	{
-		// The shine reads the spec ramp with the hair's own specular normal
-		// (tangent space, in the split normal map) instead of the mesh normal.
+		// Strands run along the UV's v axis (the line map streaks that way), so
+		// the shine is a band across them: bright where the strand direction,
+		// tilted by the hair's own specular normal, is square to the half vector.
 		vec3 dp1 = dFdx(vPosW);
 		vec3 dp2 = dFdy(vPosW);
 		vec2 duv1 = dFdx(vUv);
 		vec2 duv2 = dFdy(vUv);
-		vec3 dp2perp = cross(dp2, N);
-		vec3 dp1perp = cross(N, dp1);
-		vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
-		vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-		float inv = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+		vec3 strand = cross(dp2, N) * duv1.y + cross(N, dp1) * duv2.y;
+		// Pointed down, so a mirrored UV island or a back face tilts the same way.
+		strand *= (strand.y > 0.0 ? -1.0 : 1.0) * inversesqrt(max(dot(strand, strand), 1e-12));
 		vec2 nxy = texture2D(uHairShift, vUv).rg * 2.0 - 1.0;
-		vec3 Ns = normalize(T * inv * nxy.x + B * inv * nxy.y
-			+ N * sqrt(max(1.0 - dot(nxy, nxy), 0.0)));
-		// The ramp's bright column is wide; the band is the narrow part of
-		// N·H around HAIR_BAND_AT stretched across it.
-		float u = clamp((dot(Ns, H) - HAIR_BAND_AT) * HAIR_BAND_SHARPNESS + HAIR_RAMP_PEAK, 0.0, 1.0);
-		vec3 shine = texture2D(uSpecRamp, vec2(u, HAIR_RAMP_ROW)).rgb;
+		vec3 Ts = strand + N * (HAIR_BAND_SHIFT + nxy.y);
+		Ts *= inversesqrt(max(dot(Ts, Ts), 1e-12));
+		float th = dot(Ts, H);
+		float band = pow(max(1.0 - th * th, 0.0), HAIR_BAND_POWER)
+			* smoothstep(HAIR_BAND_FACING, 1.0, NdotH);
+		vec3 shine = texture2D(uSpecRamp, vec2(HAIR_RAMP_PEAK, HAIR_RAMP_ROW)).rgb * band;
 		#ifdef HAIR_LINE
 		float line = texture2D(uHairLine, vec2(vUv.x * HAIR_LINE_REPEAT, 0.5)).r;
 		shine *= mix(1.0, line, uHairLineK);
@@ -792,4 +796,24 @@ export const FLOOR_FRAGMENT_PATCH = /* glsl */ `
 	float w = clamp((diffuseColor.a + s.a) * uLineTint.a, 0.0, 1.0);
 	diffuseColor.rgb += line * uLineTint.rgb * w * s.a * uStageFactor;
 }
+`;
+
+export const EYE_PARS_GLSL = /* glsl */ `
+uniform vec3 uEyeHighlight;
+uniform sampler2D uEyeMatcap;
+uniform vec3 uEyeMatcapColor;
+`;
+
+export const EYE_FRAGMENT_GLSL = /* glsl */ `
+#include <map_fragment>
+#ifdef EYE_HIGHLIGHT
+	// This map's alpha is the glow mask; it must not cut or fade the iris.
+	diffuseColor.a = opacity;
+	diffuseColor.rgb += uEyeHighlight * texture2D(map, vMapUv).a;
+#endif
+#ifdef EYE_MATCAP
+	// Read by the iris's UV, not by its normals: an iris is a flat disc, whose
+	// normals would all pick the same point of the sphere image.
+	diffuseColor.rgb += texture2D(uEyeMatcap, vMapUv).rgb * uEyeMatcapColor;
+#endif
 `;
