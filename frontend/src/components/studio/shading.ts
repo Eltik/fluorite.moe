@@ -350,9 +350,14 @@ export function materialLegend(root: Object3D): Map<string, string> {
 	return materialIds(names);
 }
 
-/** The Parts surface view's key: identification colour → material name(s). */
+/**
+ * The Parts surface view's key: identification colour → material name(s).
+ * It is the legend the view was painted with: a weapon or prop attached
+ * since then brings its own material names, which would shift every colour.
+ */
 export function shotLegend(root: Object3D): Record<string, string> {
-	return legendByColor(materialLegend(root));
+	const painted = root.userData.studioLegend as Map<string, string> | undefined;
+	return legendByColor(painted ?? materialLegend(root));
 }
 
 function idOf(source: Material, legend: Map<string, string>): Material {
@@ -380,6 +385,8 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 	const wireframe = look.wireframe && !overlay;
 	const outlines = look.outlines;
 	const legend = surface === "material" ? materialLegend(root) : null;
+	if (legend) root.userData.studioLegend = legend;
+	else delete root.userData.studioLegend;
 	for (const mesh of meshesOf(root)) {
 		let data = mesh.userData.studioShading;
 		if (!data) {

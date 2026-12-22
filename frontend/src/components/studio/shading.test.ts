@@ -107,4 +107,21 @@ describe("applyShading", () => {
 			[idHex(1)]: "cloth",
 		});
 	});
+
+	test("a weapon attached after the Parts view was painted does not shift its key", () => {
+		const { root } = character(["cloth", "body"]);
+		applyShading(root, look({ surface: "material" }));
+		const weapon = character(["a_weapon"]);
+		root.add(weapon.root);
+		expect(shotLegend(root)).toEqual({
+			[idHex(0)]: "body",
+			[idHex(1)]: "cloth",
+		});
+		// Painting again takes the weapon in.
+		applyShading(root, look({ surface: "material" }));
+		expect(shotLegend(root)[idHex(0)]).toBe("a_weapon");
+		// Leaving the view drops the stored key.
+		applyShading(root, look());
+		expect(root.userData.studioLegend).toBeUndefined();
+	});
 });
