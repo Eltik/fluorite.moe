@@ -21,7 +21,9 @@ vec3 nprToneMap(vec3 c) {
 		/ max(ap1 * (2.936045 * ap1 + 0.887122) + 0.806889, 1e-4), 1.0);
 	const vec3 lumAp1 = vec3(0.272229, 0.674082, 0.053689);
 	float l = dot(lumAp1, fit);
-	fit = l + 0.93 * (fit - l);
+	// The filmic curve's own desaturation is 0.93; 0.95 is where mean chroma
+	// meets Warfarin Studio's on the parity harness.
+	fit = l + 0.95 * (fit - l);
 	vec3 srgb = vec3(
 		dot(vec3(1.705052, -0.621791, -0.083259), fit),
 		dot(vec3(-0.130257, 1.140803, -0.010548), fit),
