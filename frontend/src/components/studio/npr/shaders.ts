@@ -35,10 +35,13 @@ vec3 nprToneMap(vec3 c) {
 `;
 
 const BASE_SAMPLE_GLSL = /* glsl */ `
+// Small prints (a strap's lettering) sit a few dozen texels tall and smear
+// at the mip the screen footprint picks; this keeps them legible.
+#define MAP_LOD_BIAS -0.75
 vec4 sampleBase(vec2 uv) {
 	vec4 base = vec4(uBaseColor, uOpacity);
 	#ifdef HAS_MAP
-	base *= texture2D(uMap, uv);
+	base *= texture2D(uMap, uv, MAP_LOD_BIAS);
 	#endif
 	return base;
 }

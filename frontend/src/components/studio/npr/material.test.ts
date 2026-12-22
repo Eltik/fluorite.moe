@@ -89,6 +89,15 @@ describe("createNprMaterial", () => {
 		expect(NPR_FRAGMENT).toContain("mix(STOCK_SHADOW_FLOOR, 1.0, sh)");
 	});
 
+	test("the base map is read a little sharper than the screen footprint asks", () => {
+		const bias = Number(
+			/#define MAP_LOD_BIAS (-?[\d.]+)/.exec(NPR_FRAGMENT)?.[1],
+		);
+		expect(bias).toBeLessThan(0);
+		expect(bias).toBeGreaterThanOrEqual(-1);
+		expect(NPR_FRAGMENT).toContain("texture2D(uMap, uv, MAP_LOD_BIAS)");
+	});
+
 	test("leaves stockings alone on a model exported without the mask", () => {
 		const material = build(gameMaterial({ _SilkStockings: 1 }, []), "cloth");
 		expect(material.defines.STOCKINGS).toBeUndefined();
