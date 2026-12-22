@@ -156,12 +156,11 @@ export const RIG = {
  * hair were fitted on chr_0035_liino, chr_0005_chen and chr_0004_pelica;
  * cloth on those three and twelve more operators, where 1.78 (the three's
  * own optimum) left cloth 1.8 L* dark across the twelve and 1.96 overshot.
- * Without
- * them cloth and skin render 10 to 16 L* too dark while the wrap lights,
- * which sit a hand's width from the face, overlight it to compensate. The
- * gain rides on the light colour, so it scales the ambient and specular
- * terms with the diffuse one; it was fitted on the whole picture, not on the
- * diffuse term alone.
+ * Without them cloth and skin render 10 to 16 L* too dark while the wrap
+ * lights, which sit a hand's width from the face, overlight it to
+ * compensate. The gain rides on the light colour, so it scales the ambient
+ * and specular terms with the diffuse one; it was fitted on the whole
+ * picture, not on the diffuse term alone.
  */
 export const KEY_GAIN = { cloth: 1.86, skin: 1.75, hair: 1.36 } as const;
 export const WRAP_GAIN = 0.2;

@@ -78,6 +78,14 @@ const PBR_EXCLUDES = [
 export const FACE_SATURATION = 1.22;
 
 /**
+ * Light on body skin, over the face's. Bodies come out darker than Warfarin
+ * Studio's while faces do not: by 1.4 L* across twelve operators and 1.8 to
+ * 2.4 on chr_0035_liino, chr_0005_chen and chr_0004_pelica. Measured, like
+ * the key light gains.
+ */
+export const BODY_LIGHT = 1.05;
+
+/**
  * How bright the stocking's sheen is at a grazing angle, as a share of the
  * material's dry colour. Measured against Warfarin Studio with the parity
  * harness on chr_0035_liino, whose stockings have the specular intensity
@@ -289,6 +297,7 @@ export function createNprMaterial(
 			uSpecular: { value: f("_Specular", 1) },
 			uRimEnable: { value: kind === "skin" ? 0 : 1 },
 			uSkinSaturation: { value: sdf || faceFlat ? FACE_SATURATION : 1 },
+			uSkinLight: { value: sdf || faceFlat ? 1 : BODY_LIGHT },
 			uSdfRimColor: {
 				value: colorOf(extras, "_SDFRimColor")?.color ?? new Color(1, 1, 1),
 			},

@@ -10,6 +10,7 @@ import {
 import { colorOf, type MaterialExtras } from "@/components/studio/npr/extras";
 import type { FaceFrame } from "@/components/studio/npr/face-frame";
 import {
+	BODY_LIGHT,
 	createEyeMaterial,
 	createNprMaterial,
 	FACE_SATURATION,
@@ -267,6 +268,16 @@ describe("face saturation", () => {
 		const body = gameMaterial({}, []);
 		expect(skin(body, null).uniforms.uSkinSaturation.value).toBe(1);
 		expect(skin(body, face).uniforms.uSkinSaturation.value).toBe(1);
+	});
+
+	test("body skin takes a little more light than the face", () => {
+		const body = gameMaterial({}, []);
+		expect(skin(body, null).uniforms.uSkinLight.value).toBe(BODY_LIGHT);
+		const sdfFace = gameMaterial({ _UseSDFLightmap: 1 }, ["_SDFLightmap"]);
+		expect(skin(sdfFace, face).uniforms.uSkinLight.value).toBe(1);
+		const flatFace = gameMaterial({ _UseSDFLightmap: 1 }, []);
+		expect(skin(flatFace, face).uniforms.uSkinLight.value).toBe(1);
+		expect(NPR_FRAGMENT).toContain("light *= uSkinLight;");
 	});
 
 	test("cloth and hair are not touched", () => {

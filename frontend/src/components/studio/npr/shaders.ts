@@ -110,6 +110,7 @@ uniform float uSpecular;
 uniform float uRimEnable;
 uniform vec3 uSdfRimColor;
 uniform float uSkinSaturation;
+uniform float uSkinLight;
 uniform float uSkinRimOffScale;
 uniform float uFaceRimOffScale;
 uniform sampler2D uHighlightMap;
@@ -602,6 +603,7 @@ void main() {
 	color = rampTint(c, ramp.rgb);
 	light = mix(uShadowTint, vec3(1.0), litK) * SKIN_AMBIENT * AMBIENT * uSkinLightColor
 		+ mix(vec3(lum(uSkinLightColor)), uSkinLightColor, litK);
+	light *= uSkinLight;
 	wrapAlbedo = color;
 	color *= light;
 	#ifdef HIGHLIGHT
