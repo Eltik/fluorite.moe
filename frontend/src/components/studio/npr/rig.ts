@@ -155,7 +155,9 @@ export const RIG = {
  * line with Warfarin Studio under the parity harness (`dev/parity`), fitted
  * on chr_0035_liino and checked on chr_0004_pelica. Without them cloth and
  * skin render 10 to 16 L* too dark while the wrap lights, which sit a hand's
- * width from the face, overlight it to compensate.
+ * width from the face, overlight it to compensate. The gain rides on the
+ * light colour, so it scales the ambient and specular terms with the diffuse
+ * one; it was fitted on the whole picture, not on the diffuse term alone.
  */
 export const KEY_GAIN = { cloth: 1.6, skin: 1.75, hair: 1.15 } as const;
 export const WRAP_GAIN = 0.2;

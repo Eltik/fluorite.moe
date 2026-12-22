@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test";
+import { parseArgs, type ShotState, stateMismatch } from "./args";
+
+describe("parseArgs", () => {
+	test("defaults to a full run of Liino's idle loop", () => {
+		expect(parseArgs([])).toEqual({
+			command: "run",
+			id: "chr_0035_liino",
+			kind: "operators",
+			clip: null,
+			time: 0,
+			ours: "http://localhost:3000",
+			out: "/tmp/studio-parity",
+			only: null,
+			maxDeltaE: null,
+			tweak: null,
+		});
+	});
+
+	test("reads commands and options", () => {
+		const o = parseArgs([
+			"capture",
+			"--only",
+			"ours",
+			"--t",
+			"1.5",
+			"--ours",
+			"http://localhost:3187/",
+			"--id",
+			"chr_0004_pelica",
+		]);
+		expect(o.command).toBe("capture");
+		expect(o.only).toBe("ours");
+		expect(o.time).toBe(1.5);
+		expect(o.ours).toBe("http://localhost:3187");
+		expect(o.id).toBe("chr_0004_pelica");
+		expect(parseArgs(["--max-delta-e", "3"]).maxDeltaE).toBe(3);
+	});
+
+	test("rejects misspelt options instead of running at defaults", () => {
+		expect(() => parseArgs(["--time", "2"])).toThrow(/unknown option --time/);
+		expect(() => parseArgs(["--max-deltae", "3"])).toThrow(/unknown option/);
+		expect(() => parseArgs(["shoot"])).toThrow(/unknown argument/);
+		expect(() => parseArgs(["capture", "diff"])).toThrow(/two commands/);
+	});
+
+	test("rejects a missing value, even when another option follows", () => {
+		expect(() => parseArgs(["--clip", "--t", "2"])).toThrow(/--clip needs/);
+		expect(() => parseArgs(["--id"])).toThrow(/--id needs/);
+	});
+
+	test("rejects numbers that are not numbers", () => {
+		expect(() => parseArgs(["--max-delta-e", "abc"])).toThrow(/number/);
+		expect(() => parseArgs(["--t", "-1"])).toThrow(/number/);
+		expect(() => parseArgs(["--t", " "])).toThrow(/number/);
+		expect(() => parseArgs(["--only", "both"])).toThrow(/ours or theirs/);
+	});
+
+	test("rejects options the command would ignore", () => {
+		expect(() => parseArgs(["capture", "--max-delta-e", "3"])).toThrow(
+			/no meaning for capture/,
+		);
+		expect(() => parseArgs(["diff", "--t", "2"])).toThrow(
+			/no meaning for diff/,
+		);
+		expect(() => parseArgs(["diff", "--only", "ours"])).toThrow(/diff/);
+		expect(parseArgs(["diff", "--out", "/x", "--id", "a"]).out).toBe("/x");
+	});
+});
+
+describe("stateMismatch", () => {
+	const shot = (over: Partial<ShotState> = {}): ShotState => ({
+		time: 0,
+		landed: 0,
+		clip: null,
+		camera: null,
+		tweak: null,
+		capturedAt: "2026-12-22T00:00:00.000Z",
+		...over,
+	});
+
+	test("accepts two sides shot at the same time", () => {
+		expect(stateMismatch(shot(), shot({ landed: null }))).toBeNull();
+		expect(
+			stateMismatch(
+				shot({ time: 1, landed: 1 }),
+				shot({ time: 1.05, landed: null }),
+			),
+		).toBeNull();
+	});
+
+	test("refuses a missing side", () => {
+		expect(stateMismatch(null, shot())).toMatch(/Warfarin/);
+		expect(stateMismatch(shot(), null)).toMatch(/our side/);
+	});
+
+	test("refuses sides shot at different times", () => {
+		expect(stateMismatch(shot(), shot({ time: 2, landed: 2 }))).toMatch(
+			/0s and ours at 2s/,
+		);
+	});
+
+	test("refuses a side whose seek landed elsewhere", () => {
+		expect(stateMismatch(shot({ landed: 0.4 }), shot())).toMatch(
+			/Warfarin's side was asked for 0s and landed on 0.4s/,
+		);
+	});
+});

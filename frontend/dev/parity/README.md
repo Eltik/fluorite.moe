@@ -35,10 +35,25 @@ bun run parity                 # capture both sides, then diff
 A normal loop while working on the renderer: capture both once, then
 `bun run parity capture --only ours && bun run parity diff` after each change.
 
-`diff` exits 2 when the two silhouettes overlap by less than 0.9. The two
-sides are then not in the same pose or framing and the numbers are not a
-comparison. `chr_0004_pelica` is such a case today: Warfarin's idle holds a
-different pose at 0 s.
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Scored, and within `--max-delta-e` if one was given |
+| 1 | Scored, mean ΔE above `--max-delta-e` |
+| 2 | The two sides are not comparable, so there is no score to trust |
+| 3 | A bad argument, or the capture or the diff itself failed |
+
+Exit 2 covers three cases. The shots on disk were taken at different clip
+times (each capture records its time in `<side>-state.json`, and `diff`
+refuses a mismatch or a missing side). Warfarin's seek landed on another
+time than asked. Or the two silhouettes overlap by less than 0.9, which
+means a different pose or framing; `chr_0004_pelica` is such a case today,
+because Warfarin's idle holds a different pose at 0 s.
+
+Arguments are strict: an unknown option, a missing value or a non-number
+stops the run. `diff` takes only `--id`, `--out` and `--max-delta-e`, since
+it scores what is on disk.
 
 ## What it writes
 
@@ -48,8 +63,12 @@ different pose at 0 s.
 - `aligned.png`: our shot laid over Warfarin's framing.
 - `heat.png`: Warfarin's shot in grey with the difference painted on it, yellow (ΔE 5) to red (ΔE 40 and up).
 - `side.png`: Warfarin, ours, heat map, left to right.
-- `ours-state.json`: the clip our side played and whether it used the game's
-  camera or fell back to our default framing.
+- `ours-parts.png` and `legend.json`: our side with one flat colour per
+  material, and which colour is which material.
+- `ours-state.json`, `theirs-state.json`: what each side's shots show: the
+  clip time asked for, the time the page reported, when it was shot, and for
+  ours the clip, the camera (the game's or our fallback framing) and any
+  `--tweak` applied.
 - `report.json`: the numbers below.
 
 ## Reading the numbers
@@ -96,6 +115,13 @@ is the change under test.
   there.
 - A character with no menu data on our side has no idle loop and no game
   camera: pass `--clip`, and expect the overlap check to fail on framing.
+- A model without clips (a weapon) is shot as it stands. A clip that fails to
+  load ends the capture at once with exit 3.
+- If either side looks the same on white and on black, its backdrop did not
+  change and the diff stops with an error.
+- A model with more than 210 materials reuses part colours; the materials that
+  share one are scored together and named together (`a + b`).
+- The one-pixel border between two materials is not counted in either.
 - Glow or translucent effects change with the backdrop, so the matte counts
   them as background and they are not scored.
 - Headless Chrome without a GPU falls back to software rendering, which is slow

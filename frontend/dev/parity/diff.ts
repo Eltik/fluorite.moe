@@ -24,6 +24,8 @@ export interface Alignment {
 
 export interface RegionReport {
 	name: string;
+	/** The whole figure and its rim and interior, a horizontal band, or a part of ours. */
+	kind: "figure" | "band" | "part";
 	/** Pixels both silhouettes cover in this region. */
 	pixels: number;
 	/** Mean CIE76 colour difference; ~2.3 is a just-noticeable difference. */
@@ -80,8 +82,10 @@ export function shrinkMask(
 		for (let x = 0; x < w; x++) {
 			let sum = 0;
 			for (let dy = 0; dy < factor; dy++) {
-				const row = (y * factor + dy) * width + x * factor;
-				for (let dx = 0; dx < factor; dx++) sum += alpha[row + dx];
+				const sy = Math.min(y * factor + dy, height - 1);
+				for (let dx = 0; dx < factor; dx++) {
+					sum += alpha[sy * width + Math.min(x * factor + dx, width - 1)];
+				}
 			}
 			mask[y * w + x] = sum >= ALPHA_SOLID * factor * factor ? 1 : 0;
 		}
@@ -257,6 +261,15 @@ export function align(
 	return at;
 }
 
+/**
+ * Whether a source coordinate lands on a pixel of the picture. Every warp
+ * below uses this one rule, so a pixel is inside for all of them or for none.
+ */
+function inside(f: number, size: number): boolean {
+	const r = Math.round(f);
+	return r >= 0 && r < size;
+}
+
 /** `image` laid into the reference frame with bilinear sampling; outside is transparent. */
 export function warp(image: Image, a: Alignment): Image {
 	const { width, height } = image;
@@ -264,18 +277,22 @@ export function warp(image: Image, a: Alignment): Image {
 	const inv = 1 / a.scale;
 	for (let y = 0; y < height; y++) {
 		const fy = (y - a.ty) * inv;
-		const y0 = Math.floor(fy);
-		if (y0 < 0 || y0 >= height - 1) continue;
-		const wy = fy - y0;
+		if (!inside(fy, height)) continue;
+		const cy = Math.min(Math.max(fy, 0), height - 1);
+		const y0 = Math.min(Math.floor(cy), height - 1);
+		const y1 = Math.min(y0 + 1, height - 1);
+		const wy = cy - y0;
 		for (let x = 0; x < width; x++) {
 			const fx = (x - a.tx) * inv;
-			const x0 = Math.floor(fx);
-			if (x0 < 0 || x0 >= width - 1) continue;
-			const wx = fx - x0;
+			if (!inside(fx, width)) continue;
+			const cx = Math.min(Math.max(fx, 0), width - 1);
+			const x0 = Math.min(Math.floor(cx), width - 1);
+			const x1 = Math.min(x0 + 1, width - 1);
+			const wx = cx - x0;
 			const i00 = (y0 * width + x0) * 4;
-			const i10 = i00 + 4;
-			const i01 = i00 + width * 4;
-			const i11 = i01 + 4;
+			const i10 = (y0 * width + x1) * 4;
+			const i01 = (y1 * width + x0) * 4;
+			const i11 = (y1 * width + x1) * 4;
 			const o = (y * width + x) * 4;
 			for (let c = 0; c < 4; c++) {
 				const top = image.data[i00 + c] * (1 - wx) + image.data[i10 + c] * wx;
@@ -298,8 +315,9 @@ export function warpAlpha(
 	const out = new Uint8Array(width * height);
 	const inv = 1 / a.scale;
 	for (let y = 0; y < height; y++) {
-		const sy = Math.round((y - a.ty) * inv);
-		if (sy < 0 || sy >= height) continue;
+		const fy = (y - a.ty) * inv;
+		if (!inside(fy, height)) continue;
+		const sy = Math.round(fy);
 		for (let x = 0; x < width; x++) {
 			const sx = Math.round((x - a.tx) * inv);
 			if (sx >= 0 && sx < width) out[y * width + x] = alpha[sy * width + sx];
@@ -316,8 +334,9 @@ export interface Parts {
 }
 
 /**
- * Which legend entry each pixel shows, or -1: blended edge pixels match no
- * colour closely enough and are left out.
+ * Which legend entry each pixel shows, or -1. Pixels on the border between
+ * two parts are left out: antialiasing blends them, and a blend can land on
+ * a third part's colour.
  */
 export function partIndices(parts: Parts, tolerance = 10): Int16Array {
 	const colors = Object.keys(parts.legend).map((hex) => [
@@ -341,6 +360,24 @@ export function partIndices(parts: Parts, tolerance = 10): Int16Array {
 			}
 		}
 	}
+	const border = new Uint8Array(out.length);
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const i = y * width + x;
+			const k = out[i];
+			if (k < 0) continue;
+			const differs = (j: number) => out[j] >= 0 && out[j] !== k;
+			if (
+				(x > 0 && differs(i - 1)) ||
+				(x < width - 1 && differs(i + 1)) ||
+				(y > 0 && differs(i - width)) ||
+				(y < height - 1 && differs(i + width))
+			) {
+				border[i] = 1;
+			}
+		}
+	}
+	for (let i = 0; i < out.length; i++) if (border[i]) out[i] = -1;
 	return out;
 }
 
@@ -354,8 +391,9 @@ export function warpIndices(
 	const out = new Int16Array(width * height).fill(-1);
 	const inv = 1 / a.scale;
 	for (let y = 0; y < height; y++) {
-		const sy = Math.round((y - a.ty) * inv);
-		if (sy < 0 || sy >= height) continue;
+		const fy = (y - a.ty) * inv;
+		if (!inside(fy, height)) continue;
+		const sy = Math.round(fy);
 		for (let x = 0; x < width; x++) {
 			const sx = Math.round((x - a.tx) * inv);
 			if (sx >= 0 && sx < width) out[y * width + x] = indices[sy * width + sx];
@@ -444,6 +482,16 @@ export function depthInside(
 	return depth;
 }
 
+/** A subject filling more of the frame than this means the backdrop never changed. */
+export const MAX_COVERAGE = 0.9;
+
+/** Share of the frame the silhouette covers. */
+export function coverage(alpha: Uint8Array): number {
+	let solid = 0;
+	for (let i = 0; i < alpha.length; i++) if (alpha[i] >= ALPHA_SOLID) solid++;
+	return alpha.length ? solid / alpha.length : 0;
+}
+
 /** How many horizontal bands the silhouette is cut into, top to bottom. */
 export const BANDS = 5;
 /** Pixels in from the silhouette counted as its rim (where the outline is drawn). */
@@ -472,8 +520,21 @@ export function compare(
 	if (oursWhite.width !== width || oursWhite.height !== height) {
 		throw new Error("compare: the two sides differ in size");
 	}
+	if (parts && (parts.image.width !== width || parts.image.height !== height)) {
+		throw new Error("compare: the parts picture differs in size");
+	}
 	const refAlpha = matte(refWhite, refBlack);
 	const rawAlpha = matte(oursWhite, oursBlack);
+	for (const [side, alpha] of [
+		["reference", refAlpha],
+		["our", rawAlpha],
+	] as const) {
+		if (coverage(alpha) > MAX_COVERAGE) {
+			throw new Error(
+				`compare: the ${side} side looks the same on white and on black, so its backdrop did not change and there is no silhouette`,
+			);
+		}
+	}
 	const alignment = align(refAlpha, rawAlpha, width, height);
 	const aligned = warp(oursWhite, alignment);
 	const oursAlpha = warpAlpha(rawAlpha, width, height, alignment);
@@ -554,6 +615,11 @@ export function compare(
 		const n = Math.max(r.n, 1);
 		return {
 			name,
+			kind: (k < 3
+				? "figure"
+				: k < fixed
+					? "band"
+					: "part") as RegionReport["kind"],
 			pixels: r.n,
 			meanDeltaE: round(r.de / n),
 			visiblyDifferent: round(r.visible / n),

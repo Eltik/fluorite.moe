@@ -939,7 +939,7 @@ fn clips_for_other_skeletons_are_detected() {
 }
 
 mod npr {
-    use crate::extraction::rig::convert::{tangents, uses_outline_normal};
+    use crate::extraction::rig::convert::{drawn_materials, tangents, uses_outline_normal};
     use crate::extraction::rig::export::is_shadow_proxy;
     use crate::extraction::rig::lights::{euler_to_quat, normalize_tint, volume};
     use crate::extraction::rig::material::{
@@ -991,6 +991,23 @@ mod npr {
     }
 
     #[test]
+    fn only_materials_that_draw_are_considered() {
+        // Submesh 1 is empty, so its material never draws; the last submesh also draws
+        // with the materials beyond the submesh count.
+        let materials = [Some(10), Some(11), Some(12), Some(13)];
+        assert_eq!(
+            drawn_materials(&materials, &[false, true, false]),
+            [10, 12, 13]
+        );
+        // A missing slot falls back to the last material.
+        assert_eq!(drawn_materials(&[Some(1)], &[false, false]), [1, 1]);
+        assert_eq!(drawn_materials(&[None, Some(2)], &[false, false]), [2, 2]);
+        // An empty last submesh draws nothing extra.
+        assert_eq!(drawn_materials(&materials, &[false, true]), [10]);
+        assert!(drawn_materials::<u8>(&[], &[false]).is_empty());
+    }
+
+    #[test]
     fn stocking_stroke_and_clear_coat_masks_are_embedded_as_data() {
         for slot in ["_SilkStockingsMask", "_StrokeMap", "_ClearCoatMask"] {
             assert!(NPR_DATA_SLOTS.contains(&slot), "{slot}");
@@ -999,7 +1016,7 @@ mod npr {
     }
 
     /// A quad in the XY plane facing +Z with u along +X and v along +Y: the tangent is +X,
-    /// and since `B = -w · (N × T)` has to point along +Y (where v grows), w is -1.
+    /// and the bitangent `w · (N × T)` has to point along -Y (where v falls), so w is -1.
     #[test]
     fn tangents_follow_the_uv_layout() {
         let positions = [

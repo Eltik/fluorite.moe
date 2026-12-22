@@ -3,6 +3,7 @@ import {
 	ID_COLOR_COUNT,
 	idColor,
 	idHex,
+	legendByColor,
 	materialIds,
 } from "@/components/studio/material-ids";
 
@@ -18,7 +19,7 @@ describe("material ids", () => {
 					Math.abs(g - colors[j][1]),
 					Math.abs(b - colors[j][2]),
 				);
-				expect(d).toBeGreaterThanOrEqual(64);
+				expect(d).toBeGreaterThanOrEqual(44);
 			}
 		}
 	});
@@ -34,5 +35,27 @@ describe("material ids", () => {
 		expect(a.get("body")).toBe(idHex(0));
 		expect(a.get("hair")).toBe(idHex(2));
 		expect(a.get("body")).toMatch(/^#[0-9a-f]{6}$/);
+	});
+
+	test("survives a bad index", () => {
+		expect(idColor(-1)).toEqual(idColor(1));
+		expect(idColor(Number.NaN)).toEqual(idColor(0));
+	});
+
+	test("holds enough colours for a character and its props", () => {
+		expect(ID_COLOR_COUNT).toBeGreaterThanOrEqual(200);
+	});
+
+	test("keys the legend by colour, naming unnamed and colliding materials", () => {
+		const names = Array.from({ length: ID_COLOR_COUNT + 1 }, (_, i) =>
+			i === 0 ? "" : `m${String(i).padStart(4, "0")}`,
+		);
+		const legend = legendByColor(materialIds(names));
+		expect(Object.keys(legend)).toHaveLength(ID_COLOR_COUNT);
+		// "" sorts first and the last name wraps onto its colour.
+		expect(legend[idHex(0)]).toBe(
+			`(unnamed) + m${String(ID_COLOR_COUNT).padStart(4, "0")}`,
+		);
+		expect(legend[idHex(1)]).toBe("m0001");
 	});
 });

@@ -1,28 +1,29 @@
 /**
- * Flat identification colours for the Materials surface view: every material
- * of a model gets its own colour, far enough from the others to be told apart
+ * Flat identification colours for the Parts surface view: every material of
+ * a model gets its own colour, far enough from the others to be told apart
  * in a screenshot (the parity harness reads them back to score per material).
  */
 
-const LEVELS = [32, 96, 160, 224];
+const LEVELS = [20, 64, 108, 152, 196, 240];
 
-/** The `index`-th identification colour, sRGB 0–255. Greys are skipped. */
-export function idColor(index: number): [number, number, number] {
-	let k = 0;
-	for (let seen = -1; ; k++) {
-		const r = k % 4;
-		const g = (k >> 2) % 4;
-		const b = (k >> 4) % 4;
-		if (r === g && g === b) continue;
-		seen += 1;
-		if (seen === index % ID_COLOR_COUNT) {
-			return [LEVELS[r], LEVELS[g], LEVELS[b]];
+/** Every colour on the level grid except the greys, which a backdrop could match. */
+const COLORS: [number, number, number][] = [];
+for (const b of LEVELS) {
+	for (const g of LEVELS) {
+		for (const r of LEVELS) {
+			if (r !== g || g !== b) COLORS.push([r, g, b]);
 		}
 	}
 }
 
 /** Distinct colours available; a model with more materials reuses them. */
-export const ID_COLOR_COUNT = 60;
+export const ID_COLOR_COUNT = COLORS.length;
+
+/** The `index`-th identification colour, sRGB 0–255. */
+export function idColor(index: number): [number, number, number] {
+	const i = Number.isFinite(index) ? Math.abs(Math.trunc(index)) : 0;
+	return COLORS[i % ID_COLOR_COUNT];
+}
 
 export function idHex(index: number): string {
 	return `#${idColor(index)
@@ -34,4 +35,19 @@ export function idHex(index: number): string {
 export function materialIds(names: Iterable<string>): Map<string, string> {
 	const sorted = [...new Set(names)].sort();
 	return new Map(sorted.map((name, i) => [name, idHex(i)]));
+}
+
+/**
+ * The same legend keyed by colour. Materials that share a colour (past
+ * `ID_COLOR_COUNT` of them) are listed together, so none goes missing.
+ */
+export function legendByColor(
+	ids: Map<string, string>,
+): Record<string, string> {
+	const out: Record<string, string> = {};
+	for (const [name, hex] of ids) {
+		const label = name || "(unnamed)";
+		out[hex] = out[hex] ? `${out[hex]} + ${label}` : label;
+	}
+	return out;
 }

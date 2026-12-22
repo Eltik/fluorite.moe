@@ -36,7 +36,7 @@ import {
 	makeOverlay,
 	wireOverlayMaterial,
 } from "@/components/studio/helpers";
-import { materialIds } from "@/components/studio/material-ids";
+import { legendByColor, materialIds } from "@/components/studio/material-ids";
 import { extrasOf, isEyeShader, nprKind } from "@/components/studio/npr/extras";
 import {
 	computeFaceFrame,
@@ -348,6 +348,11 @@ export function materialLegend(root: Object3D): Map<string, string> {
 		}
 	}
 	return materialIds(names);
+}
+
+/** The Parts surface view's key: identification colour → material name(s). */
+export function shotLegend(root: Object3D): Record<string, string> {
+	return legendByColor(materialLegend(root));
 }
 
 function idOf(source: Material, legend: Map<string, string>): Material {

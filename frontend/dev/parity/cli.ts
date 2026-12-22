@@ -1,6 +1,6 @@
 /**
  * Studio parity harness: photographs one character on our Studio and on
- * Warfarin Studio in the same state (overview idle, paused at one clip time,
+ * Warfarin Studio in the same state (menu idle loop, paused at one clip time,
  * interface hidden, white then black backdrop) and scores the difference.
  *
  *   bun run parity                          # capture both sides, then diff
@@ -13,7 +13,11 @@
  *          --max-delta-e <n>   exit 1 when the whole-figure mean ΔE is above n
  *          --tweak <file.js>   run this script in our page before each shot, to
  *                              try a change without rebuilding (dev builds expose
- *                              the model as window.__studioModel)
+ *                              the character as window.__studioModel)
+ *
+ * Exit codes: 0 fine, 1 over the --max-delta-e budget, 2 the two sides are not
+ * comparable (different clip time, pose or framing), 3 the capture or the diff
+ * itself failed.
  *
  * Needs Google Chrome installed (it is driven headless with the real GPU).
  */
@@ -21,63 +25,19 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { PNG } from "pngjs";
+import {
+	type Options,
+	parseArgs,
+	type ShotState,
+	type Side,
+	stateMismatch,
+	TIME_TOLERANCE,
+} from "./args";
 import { compare, heatmap, type Image, sideBySide } from "./diff";
 
 const VIEWPORT = { width: 1280, height: 720 };
 const BACKDROPS = ["white", "black"] as const;
 type Backdrop = (typeof BACKDROPS)[number];
-type Side = "ours" | "theirs";
-
-interface Options {
-	command: "run" | "capture" | "diff";
-	id: string;
-	kind: string;
-	clip: string | null;
-	time: number;
-	ours: string;
-	out: string;
-	only: Side | null;
-	maxDeltaE: number | null;
-	tweak: string | null;
-}
-
-function parseArgs(argv: string[]): Options {
-	const flags = new Map<string, string>();
-	let command: Options["command"] = "run";
-	for (let i = 0; i < argv.length; i++) {
-		const arg = argv[i];
-		if (arg.startsWith("--")) {
-			const value = argv[++i];
-			if (value === undefined) throw new Error(`${arg} needs a value`);
-			flags.set(arg.slice(2), value);
-		} else if (arg === "run" || arg === "capture" || arg === "diff") {
-			command = arg;
-		} else {
-			throw new Error(`unknown argument ${arg}`);
-		}
-	}
-	const id = flags.get("id") ?? "chr_0035_liino";
-	const only = flags.get("only");
-	if (only !== undefined && only !== "ours" && only !== "theirs") {
-		throw new Error("--only takes ours or theirs");
-	}
-	const time = Number(flags.get("t") ?? 0);
-	if (!Number.isFinite(time) || time < 0) throw new Error("--t is a time ≥ 0");
-	const max = flags.get("max-delta-e");
-	return {
-		command,
-		id,
-		kind: flags.get("kind") ?? "operators",
-		clip: flags.get("clip") ?? null,
-		time,
-		ours: (flags.get("ours") ?? "http://localhost:3000").replace(/\/$/, ""),
-		out: flags.get("out") ?? "/tmp/studio-parity",
-		only: only ?? null,
-		maxDeltaE: max === undefined ? null : Number(max),
-		tweak: flags.get("tweak") ?? null,
-	};
-}
-
 const shotPath = (
 	o: Options,
 	side: Side,
@@ -85,7 +45,19 @@ const shotPath = (
 ): string => join(o.out, o.id, `${side}-${backdrop}.png`);
 
 const legendPath = (o: Options): string => join(o.out, o.id, "legend.json");
-const statePath = (o: Options): string => join(o.out, o.id, "ours-state.json");
+const statePath = (o: Options, side: Side): string =>
+	join(o.out, o.id, `${side}-state.json`);
+
+function readState(o: Options, side: Side): ShotState | null {
+	const path = statePath(o, side);
+	return existsSync(path)
+		? (JSON.parse(readFileSync(path, "utf8")) as ShotState)
+		: null;
+}
+
+function writeState(o: Options, side: Side, state: ShotState): void {
+	writeFileSync(statePath(o, side), `${JSON.stringify(state, null, "\t")}\n`);
+}
 
 /**
  * Below this silhouette overlap the two sides are not in the same pose or
@@ -129,31 +101,35 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			);
 		}
 		await page.goto(`${o.ours}/studio/${o.kind}/${o.id}?${query}`);
-		await page.addStyleTag({ content: HIDE_INTERFACE });
-		await page.waitForSelector('html[data-studio-shot="ready"]', {
-			timeout: 120_000,
-		});
+		await page.waitForSelector("html[data-studio-shot]", { timeout: 120_000 });
+		const shot = await page.evaluate(() => ({
+			...document.documentElement.dataset,
+		}));
+		if (shot.studioShot !== "ready") {
+			throw new Error("ours: the Studio could not load the clip for the shot");
+		}
 		if (tweak && pass !== "parts") await page.evaluate(tweak);
 		// Textures decode and shaders compile for a few frames after the pose lands.
 		await page.waitForTimeout(1500);
 		await shoot(page, shotPath(o, "ours", pass));
-		if (pass === "parts") {
-			const shot = await page.evaluate(() => ({
-				...document.documentElement.dataset,
-			}));
-			writeFileSync(legendPath(o), `${shot.studioShotLegend ?? "{}"}\n`);
-			writeFileSync(
-				statePath(o),
-				`${JSON.stringify({ clip: shot.studioShotClip, camera: shot.studioShotCamera })}\n`,
+		if (pass !== "parts") continue;
+		writeFileSync(legendPath(o), `${shot.studioShotLegend ?? "{}"}\n`);
+		const camera = shot.studioShotCamera === "game" ? "game" : "fallback";
+		writeState(o, "ours", {
+			time: o.time,
+			landed: null,
+			clip: shot.studioShotClip || null,
+			camera,
+			tweak: o.tweak,
+			capturedAt: new Date().toISOString(),
+		});
+		console.log(
+			`ours: clip ${shot.studioShotClip || "(none)"}, ${camera} camera`,
+		);
+		if (camera !== "game") {
+			console.warn(
+				"ours: this character has no game camera, so the framing is our default",
 			);
-			console.log(
-				`ours: clip ${shot.studioShotClip || "(none)"}, ${shot.studioShotCamera} camera`,
-			);
-			if (shot.studioShotCamera !== "game") {
-				console.warn(
-					"ours: this character has no game camera, so the framing is our default",
-				);
-			}
 		}
 	}
 }
@@ -179,10 +155,12 @@ async function transportTimes(
 
 async function captureTheirs(page: Page, o: Options): Promise<void> {
 	await page.goto(`https://studio.warfarin.wiki/char?id=${o.id}`);
-	await page.addStyleTag({ content: HIDE_INTERFACE });
-	// Welcome and changelog notices, one after the other.
+	// Welcome and changelog notices, one after the other, when there are any.
 	const ok = page.getByRole("button", { name: "OK", exact: true });
-	await ok.first().waitFor({ timeout: 60_000 });
+	await ok
+		.first()
+		.waitFor({ timeout: 20_000 })
+		.catch(() => {});
 	for (let i = 0; i < 5 && (await ok.count()) > 0; i++) {
 		await ok.first().click();
 		await page.waitForTimeout(600);
@@ -209,6 +187,11 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 			`Warfarin: still on the ${now.total}s opening clip after two minutes`,
 		);
 	}
+	if (o.time > now.total + TIME_TOLERANCE) {
+		throw new Error(
+			`Warfarin: the idle loop is ${now.total}s long, --t ${o.time} is past its end`,
+		);
+	}
 	await page.getByRole("button", { name: "Pause", exact: true }).click();
 	await page.evaluate(
 		({ time, total }) => {
@@ -231,8 +214,8 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 	);
 	await page.waitForTimeout(500);
 	const landed = await transportTimes(page);
-	if (!landed || Math.abs(landed.at - o.time) > 0.06) {
-		console.warn(
+	if (!landed || Math.abs(landed.at - o.time) > TIME_TOLERANCE) {
+		throw new Error(
 			`Warfarin: asked for ${o.time}s, the transport bar shows ${landed?.at}s`,
 		);
 	}
@@ -243,6 +226,14 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 		await page.waitForTimeout(800);
 		await shoot(page, shotPath(o, "theirs", backdrop));
 	}
+	writeState(o, "theirs", {
+		time: o.time,
+		landed: landed.at,
+		clip: null,
+		camera: null,
+		tweak: null,
+		capturedAt: new Date().toISOString(),
+	});
 }
 
 async function capture(o: Options): Promise<void> {
@@ -250,6 +241,7 @@ async function capture(o: Options): Promise<void> {
 	const browser = await chromium.launch({
 		channel: "chrome",
 		headless: true,
+		// The ANGLE flag picks the GPU backend on macOS and is ignored elsewhere.
 		args: ["--use-angle=metal", "--enable-gpu", "--ignore-gpu-blocklist"],
 	});
 	try {
@@ -261,6 +253,17 @@ async function capture(o: Options): Promise<void> {
 				deviceScaleFactor: 1,
 				colorScheme: "light",
 			});
+			// As an init script the style survives reloads (a dev server may
+			// reload the page once while it optimises dependencies).
+			await context.addInitScript((css) => {
+				const add = () => {
+					const style = document.createElement("style");
+					style.textContent = css;
+					document.head.append(style);
+				};
+				if (document.head) add();
+				else document.addEventListener("DOMContentLoaded", add);
+			}, HIDE_INTERFACE);
 			const page = await context.newPage();
 			console.log(`capturing ${side}…`);
 			await (side === "ours" ? captureOurs(page, o) : captureTheirs(page, o));
@@ -288,6 +291,13 @@ function writePng(path: string, image: Image): void {
 
 function diff(o: Options): number {
 	const dir = join(o.out, o.id);
+	const theirs = readState(o, "theirs");
+	const ours = readState(o, "ours");
+	const mismatch = stateMismatch(theirs, ours);
+	if (mismatch || !theirs || !ours) {
+		console.error(`FAIL: ${mismatch}; nothing was scored`);
+		return 2;
+	}
 	const [refWhite, refBlack, oursWhite, oursBlack] = (
 		[
 			["theirs", "white"],
@@ -319,38 +329,29 @@ function diff(o: Options): number {
 	writeFileSync(
 		join(dir, "report.json"),
 		`${JSON.stringify(
-			{
-				id: o.id,
-				ours: existsSync(statePath(o))
-					? JSON.parse(readFileSync(statePath(o), "utf8"))
-					: null,
-				time: o.time,
-				viewport: VIEWPORT,
-				capturedAt: new Date().toISOString(),
-				...report,
-			},
+			{ id: o.id, viewport: VIEWPORT, theirs, ours, ...report },
 			null,
 			"\t",
 		)}\n`,
 	);
 	const a = report.alignment;
 	console.log(
-		`\n${o.id} @ ${o.time}s\nalignment: scale ${a.scale}, shift (${a.tx}, ${a.ty}) px, silhouette overlap ${a.iou}\n`,
+		`\n${o.id} @ ${ours.time}s${ours.tweak ? `, tweak ${ours.tweak}` : ""}\nalignment: scale ${a.scale}, shift (${a.tx}, ${a.ty}) px, silhouette overlap ${a.iou}\n`,
 	);
-	console.table(
-		Object.fromEntries(
-			report.regions.map((r) => [
-				r.name,
-				{
-					pixels: r.pixels,
-					"mean ΔE": r.meanDeltaE,
-					"ΔE>10": `${(r.visiblyDifferent * 100).toFixed(1)}%`,
-					"lightness (ours−theirs)": r.lightnessBias,
-					"chroma (ours−theirs)": r.chromaBias,
-				},
-			]),
-		),
-	);
+	const rows: Record<string, Record<string, string | number>> = {};
+	for (const r of report.regions) {
+		// A material may be named like a fixed region.
+		const key =
+			r.kind === "part" && r.name in rows ? `${r.name} (part)` : r.name;
+		rows[key] = {
+			pixels: r.pixels,
+			"mean ΔE": r.meanDeltaE,
+			"ΔE>10": `${(r.visiblyDifferent * 100).toFixed(1)}%`,
+			"lightness (ours−theirs)": r.lightnessBias,
+			"chroma (ours−theirs)": r.chromaBias,
+		};
+	}
+	console.table(rows);
 	console.log(`\nreport and images: ${dir}`);
 	if (a.iou < MIN_OVERLAP) {
 		console.error(
@@ -366,6 +367,21 @@ function diff(o: Options): number {
 	return 0;
 }
 
-const options = parseArgs(process.argv.slice(2));
-if (options.command !== "diff") await capture(options);
-process.exit(options.command === "capture" ? 0 : diff(options));
+async function main(): Promise<number> {
+	let options: Options;
+	try {
+		options = parseArgs(process.argv.slice(2));
+	} catch (error) {
+		console.error((error as Error).message);
+		return 3;
+	}
+	try {
+		if (options.command !== "diff") await capture(options);
+		return options.command === "capture" ? 0 : diff(options);
+	} catch (error) {
+		console.error(`FAIL: ${(error as Error).message}`);
+		return 3;
+	}
+}
+
+process.exit(await main());

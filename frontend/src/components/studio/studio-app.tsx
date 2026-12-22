@@ -48,7 +48,7 @@ import {
 	usePrefs,
 } from "@/components/studio/prefs";
 import { BACKGROUNDS, resolveBackground } from "@/components/studio/presets";
-import { materialLegend } from "@/components/studio/shading";
+import { shotLegend } from "@/components/studio/shading";
 import { Stage, type StageHandle } from "@/components/studio/stage";
 import {
 	AnimationsBrowser,
@@ -212,7 +212,9 @@ function Studio(): React.ReactElement {
 	}, []);
 	const shotTime = shotSeconds(search.shot);
 	const [uiHidden, setUiHidden] = React.useState(shotTime !== null);
-	const [clipSettled, setClipSettled] = React.useState(false);
+	const [clipSettled, setClipSettled] = React.useState<
+		"pending" | "ready" | "failed"
+	>("pending");
 	const [locked, setLocked] = React.useState(false);
 	const [helpOpen, setHelpOpen] = React.useState(false);
 	const [contextLost, setContextLost] = React.useState(false);
@@ -495,8 +497,13 @@ function Studio(): React.ReactElement {
 	// selecting clips.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
 	React.useEffect(() => {
-		setClipSettled(false);
+		setClipSettled("pending");
 		if (!animation) return;
+		// A model switch must not let the old controller's clip settle the new one.
+		let current = true;
+		const settle = (ok: boolean) => {
+			if (current) setClipSettled(ok ? "ready" : "failed");
+		};
 		// A still is taken of the menu's idle loop unless a clip is named.
 		const idle =
 			shotTime !== null && animation.menu
@@ -511,58 +518,71 @@ function Studio(): React.ReactElement {
 		if (wanted && animation.entry(wanted)) {
 			void animation.select(wanted).then((ok) => {
 				if (!ok && animation.state.failed === wanted) reportClipFailure(wanted);
-				setClipSettled(ok);
+				settle(ok);
 			});
-			return;
+		} else {
+			void animation.playDefaultMoment().then((ok) => {
+				if (ok) {
+					settle(true);
+					return;
+				}
+				const fallback = defaultClip(animation.entries);
+				const stem = fallback ? clipStem(fallback.file) : null;
+				if (!stem) {
+					settle(false);
+					return;
+				}
+				void animation.select(stem).then((done) => {
+					if (!done && animation.state.failed === stem) {
+						reportClipFailure(stem);
+					}
+					settle(done);
+				});
+			});
 		}
-		void animation.playDefaultMoment().then((ok) => {
-			if (ok) {
-				setClipSettled(true);
-				return;
-			}
-			const fallback = defaultClip(animation.entries);
-			const stem = fallback ? clipStem(fallback.file) : null;
-			if (!stem) return;
-			void animation.select(stem).then((done) => {
-				if (!done && animation.state.failed === stem) reportClipFailure(stem);
-				setClipSettled(done);
-			});
-		});
+		return () => {
+			current = false;
+		};
 	}, [animation]);
 
-	// `?shot=<seconds>`: a still of the first clip at that time, from the
-	// game's camera. The document is flagged once the frame has been drawn.
+	// `?shot=<seconds>`: a still of the menu's idle loop (or `?clip=`) at that
+	// time, from the game's camera; a model without clips is shot as it stands.
+	// The document is flagged `ready` once the frame has been drawn, or
+	// `failed` when the clip could not be loaded.
 	React.useEffect(() => {
-		if (shotTime === null || !animation || !shown || !clipSettled) return;
-		animation.pause();
-		animation.seek(shotTime);
+		if (shotTime === null || !shown) return;
+		const data = document.documentElement.dataset;
+		const clear = () => {
+			delete data.studioShot;
+			delete data.studioShotLegend;
+			delete data.studioShotClip;
+			delete data.studioShotCamera;
+		};
+		if (animation) {
+			if (clipSettled === "pending") return;
+			if (clipSettled === "failed") {
+				data.studioShot = "failed";
+				return clear;
+			}
+			animation.pause();
+			animation.seek(shotTime);
+		}
 		const gameCamera = stageRef.current?.gameView() === true;
 		let frames = 3;
 		let raf = window.requestAnimationFrame(function wait() {
 			frames -= 1;
-			if (frames > 0) raf = window.requestAnimationFrame(wait);
-			else {
-				// Colour → material name, for reading the Parts surface view back.
-				document.documentElement.dataset.studioShotLegend = JSON.stringify(
-					Object.fromEntries(
-						[...materialLegend(shown.content)].map(([name, hex]) => [
-							hex,
-							name,
-						]),
-					),
-				);
-				const data = document.documentElement.dataset;
-				data.studioShotClip = animation.state.clip ?? "";
-				data.studioShotCamera = gameCamera ? "game" : "fallback";
-				data.studioShot = "ready";
+			if (frames > 0) {
+				raf = window.requestAnimationFrame(wait);
+				return;
 			}
+			data.studioShotLegend = JSON.stringify(shotLegend(shown.content));
+			data.studioShotClip = animation?.state.clip ?? "";
+			data.studioShotCamera = gameCamera ? "game" : "fallback";
+			data.studioShot = "ready";
 		});
 		return () => {
 			window.cancelAnimationFrame(raf);
-			delete document.documentElement.dataset.studioShot;
-			delete document.documentElement.dataset.studioShotLegend;
-			delete document.documentElement.dataset.studioShotClip;
-			delete document.documentElement.dataset.studioShotCamera;
+			clear();
 		};
 	}, [shotTime, animation, shown, clipSettled]);
 

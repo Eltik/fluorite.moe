@@ -1,0 +1,138 @@
+/** Command-line arguments of the parity harness, free of I/O so they can be tested. */
+
+export type Side = "ours" | "theirs";
+
+export interface Options {
+	command: "run" | "capture" | "diff";
+	id: string;
+	kind: string;
+	/** Our clip stem; null plays the menu's idle loop. */
+	clip: string | null;
+	time: number;
+	ours: string;
+	out: string;
+	only: Side | null;
+	maxDeltaE: number | null;
+	tweak: string | null;
+}
+
+const FLAGS = [
+	"id",
+	"kind",
+	"clip",
+	"t",
+	"ours",
+	"out",
+	"only",
+	"max-delta-e",
+	"tweak",
+] as const;
+type Flag = (typeof FLAGS)[number];
+
+const COMMANDS = ["run", "capture", "diff"] as const;
+
+function number(flag: string, value: string | undefined): number | null {
+	if (value === undefined) return null;
+	const n = Number(value);
+	if (value.trim() === "" || !Number.isFinite(n) || n < 0) {
+		throw new Error(`--${flag} takes a number ≥ 0, got "${value}"`);
+	}
+	return n;
+}
+
+/** Throws on anything it does not understand, so a typo never runs at defaults. */
+export function parseArgs(argv: string[]): Options {
+	const flags = new Map<Flag, string>();
+	let command: Options["command"] | null = null;
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg.startsWith("--")) {
+			const name = arg.slice(2) as Flag;
+			if (!FLAGS.includes(name)) throw new Error(`unknown option ${arg}`);
+			const value = argv[++i];
+			if (value === undefined || value.startsWith("--")) {
+				throw new Error(`${arg} needs a value`);
+			}
+			flags.set(name, value);
+		} else if ((COMMANDS as readonly string[]).includes(arg)) {
+			if (command) throw new Error(`two commands: ${command} and ${arg}`);
+			command = arg as Options["command"];
+		} else {
+			throw new Error(`unknown argument ${arg}`);
+		}
+	}
+	const only = flags.get("only");
+	if (only !== undefined && only !== "ours" && only !== "theirs") {
+		throw new Error("--only takes ours or theirs");
+	}
+	const resolved = command ?? "run";
+	if (resolved === "capture" && flags.has("max-delta-e")) {
+		throw new Error("--max-delta-e has no meaning for capture");
+	}
+	if (resolved === "diff") {
+		for (const name of [
+			"only",
+			"tweak",
+			"clip",
+			"t",
+			"ours",
+			"kind",
+		] as const) {
+			if (flags.has(name)) {
+				throw new Error(
+					`--${name} has no meaning for diff: it scores the shots on disk`,
+				);
+			}
+		}
+	}
+	return {
+		command: resolved,
+		id: flags.get("id") ?? "chr_0035_liino",
+		kind: flags.get("kind") ?? "operators",
+		clip: flags.get("clip") ?? null,
+		time: number("t", flags.get("t")) ?? 0,
+		ours: (flags.get("ours") ?? "http://localhost:3000").replace(/\/$/, ""),
+		out: flags.get("out") ?? "/tmp/studio-parity",
+		only: only ?? null,
+		maxDeltaE: number("max-delta-e", flags.get("max-delta-e")),
+		tweak: flags.get("tweak") ?? null,
+	};
+}
+
+/** What one side's shots on disk were taken of. */
+export interface ShotState {
+	time: number;
+	/** The clip time the page reported after seeking, when it shows one. */
+	landed: number | null;
+	clip: string | null;
+	camera: "game" | "fallback" | null;
+	tweak: string | null;
+	capturedAt: string;
+}
+
+/** Clip times this far apart still count as the same frame (seconds). */
+export const TIME_TOLERANCE = 0.06;
+
+/**
+ * Why two sides' shots cannot be compared, or null when they can: they must
+ * both exist and show the same clip time.
+ */
+export function stateMismatch(
+	theirs: ShotState | null,
+	ours: ShotState | null,
+): string | null {
+	if (!theirs) return "there are no shots of Warfarin's side: run a capture";
+	if (!ours) return "there are no shots of our side: run a capture";
+	if (Math.abs(theirs.time - ours.time) > TIME_TOLERANCE) {
+		return `Warfarin's side was shot at ${theirs.time}s and ours at ${ours.time}s`;
+	}
+	for (const [name, s] of [
+		["Warfarin's", theirs],
+		["our", ours],
+	] as const) {
+		if (s.landed !== null && Math.abs(s.landed - s.time) > TIME_TOLERANCE) {
+			return `${name} side was asked for ${s.time}s and landed on ${s.landed}s`;
+		}
+	}
+	return null;
+}

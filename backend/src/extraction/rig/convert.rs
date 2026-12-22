@@ -146,13 +146,37 @@ pub fn normalize_influences(joints: &mut [u16; 4], weights: &mut [f32; 4], fallb
     }
 }
 
+/// The materials a renderer really draws with: one per non-empty submesh (the last material
+/// standing in for a missing slot) and, when the last submesh draws, every material beyond
+/// the submesh count. `empty[i]` says whether submesh `i` has no triangles.
+#[must_use]
+pub fn drawn_materials<T: Copy>(materials: &[Option<T>], empty: &[bool]) -> Vec<T> {
+    let mut drawn = Vec::new();
+    for (i, &is_empty) in empty.iter().enumerate() {
+        if is_empty {
+            continue;
+        }
+        let slot = materials
+            .get(i)
+            .copied()
+            .flatten()
+            .or_else(|| materials.last().copied().flatten());
+        drawn.extend(slot);
+        if i + 1 == empty.len() {
+            drawn.extend(materials.iter().skip(empty.len()).copied().flatten());
+        }
+    }
+    drawn
+}
+
 /// Per-vertex glTF tangents derived from the UV layout, for meshes whose tangent frame is
 /// packed away with the normal. `positions`, `normals` and `uvs` are already in glTF space
 /// (X negated, V flipped); triangle winding does not matter.
 ///
-/// The handedness in `w` follows the game's bitangent, `B = -w · (N × T)` in this space:
-/// against the tangents warfarin ships for Liino the direction agrees to a median of 0.5°
-/// and the sign on 87% of the brow's vertices, 92% of the face's and over 99% elsewhere.
+/// The handedness in `w` is glTF's: `w · (N × T)` is the bitangent and points where the
+/// (flipped) V coordinate decreases. Against the tangents warfarin ships for Liino the direction agrees to a median
+/// of 0.5° and the sign on 87% of the brow's vertices, 92% of the face's and over 99%
+/// elsewhere; the misses sit on mirrored UV seams, where the two sides cancel.
 #[must_use]
 pub fn tangents(
     positions: &[[f32; 3]],

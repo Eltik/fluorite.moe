@@ -684,6 +684,8 @@ impl<'a> Exporter<'a> {
         // is empty: rebuild it from the UV layout for normal maps and tangent-space outlines.
         if decoded.tangents.is_none()
             && let (Some(ns), Some(uv0)) = (&gltf_normals, &uv0)
+            && ns.len() == positions.len()
+            && uv0.len() == positions.len()
         {
             let triangles: Vec<u32> = decoded.submeshes.iter().flatten().copied().collect();
             let ts = convert::tangents(&positions, ns, uv0, &triangles);
@@ -747,7 +749,14 @@ impl<'a> Exporter<'a> {
         // The smoothed outline normal (tangent-space x and y, as stored) for the materials
         // that read it; the V-flipped TEXCOORD_1 stays for everything else that samples uv1.
         if let Some(uv1) = decoded.uvs.get(1) {
-            let refs: Vec<ObjRef> = r.materials.iter().copied().flatten().collect();
+            let refs = convert::drawn_materials(
+                &r.materials,
+                &decoded
+                    .submeshes
+                    .iter()
+                    .map(Vec::is_empty)
+                    .collect::<Vec<_>>(),
+            );
             let outlined = refs.into_iter().any(|m| {
                 let i = material::material_index(self, Some(m), &decoded.name);
                 convert::uses_outline_normal(self.builder.materials[i].pointer("/extras/floats"))

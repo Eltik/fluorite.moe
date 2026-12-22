@@ -8,6 +8,7 @@ import {
 	lab,
 	matte,
 	partIndices,
+	shrinkMask,
 	warp,
 } from "./diff";
 
@@ -97,10 +98,10 @@ describe("align", () => {
 		const place = { scale: 0.8, dx: 40, dy: 18 };
 		const ours = matte(...pair(skin, place));
 		const a = align(ref, ours, W, H);
-		expect(a.scale).toBeCloseTo(1.25, 1);
-		expect(a.tx).toBeCloseTo(-place.dx * 1.25, -1);
-		expect(a.ty).toBeCloseTo(-place.dy * 1.25, -1);
-		expect(a.iou).toBeGreaterThan(0.93);
+		expect(Math.abs(a.scale - 1.25)).toBeLessThan(0.01);
+		expect(Math.abs(a.tx + place.dx * 1.25)).toBeLessThanOrEqual(2);
+		expect(Math.abs(a.ty + place.dy * 1.25)).toBeLessThanOrEqual(2);
+		expect(a.iou).toBeGreaterThan(0.96);
 	});
 
 	test("reports no overlap when one side is empty", () => {
@@ -230,9 +231,59 @@ describe("compare", () => {
 		expect(region(report, "head").meanDeltaE).toBeGreaterThan(40);
 		expect(region(report, "body").meanDeltaE).toBe(0);
 		expect(report.regions.some((r) => r.name === "tail")).toBe(false);
-		expect(region(report, "head").pixels + region(report, "body").pixels).toBe(
-			region(report, "all").pixels,
-		);
+		// Only the one-pixel border between the two parts is left unassigned.
+		const assigned =
+			region(report, "head").pixels + region(report, "body").pixels;
+		const all = region(report, "all").pixels;
+		expect(assigned).toBeLessThan(all);
+		expect(assigned).toBeGreaterThan(all * 0.97);
+		expect(region(report, "head").kind).toBe("part");
+		expect(region(report, "all").kind).toBe("figure");
+	});
+
+	test("follows the alignment when ours is framed differently", () => {
+		const [white, black] = pair(skin);
+		const place = { scale: 0.8, dx: 40, dy: 18 };
+		const blueHead = (u: number, v: number): Rgb =>
+			v < 0.3 ? [40, 60, 220] : skin(u, v);
+		const [ow, ob] = pair(blueHead, place);
+		const parts = {
+			image: figure(
+				WHITE,
+				(_u, v) => (v < 0.3 ? [224, 32, 32] : [32, 224, 32]),
+				place,
+			),
+			legend: { "#e02020": "head", "#20e020": "body" },
+		};
+		const { report } = compare(white, black, ow, ob, parts);
+		// The parts picture is in our framing; laid into the reference's, the
+		// head part still covers the blue head and nothing of the body.
+		expect(region(report, "head").meanDeltaE).toBeGreaterThan(35);
+		expect(region(report, "body").meanDeltaE).toBeLessThan(4);
+	});
+
+	test("scores a figure cut off by the frame like any other", () => {
+		// Shifted down so the frame's bottom edge crops the body.
+		const place = { dy: 60 };
+		const [white, black] = pair(skin, place);
+		const { report } = compare(white, black, white, black);
+		expect(region(report, "all").meanDeltaE).toBe(0);
+		expect(region(report, "rim").meanDeltaE).toBe(0);
+	});
+
+	test("refuses shots whose backdrop never changed", () => {
+		const [white, black] = pair(skin);
+		expect(() => compare(white, white, white, black)).toThrow(/backdrop/);
+		expect(() => compare(white, black, black, black)).toThrow(/backdrop/);
+	});
+
+	test("refuses a parts picture of another size", () => {
+		const [white, black] = pair(skin);
+		const parts = {
+			image: { width: 2, height: 2, data: new Uint8Array(16) },
+			legend: {},
+		};
+		expect(() => compare(white, black, white, black, parts)).toThrow(/size/);
 	});
 });
 
@@ -247,5 +298,31 @@ describe("partIndices", () => {
 		};
 		const got = partIndices({ image, legend: { "#e02020": "head" } });
 		expect([...got]).toEqual([0, -1, 0]);
+	});
+
+	test("leaves out the border between two parts", () => {
+		const px = (c: Rgb) => [...c, 255];
+		const image = {
+			width: 4,
+			height: 1,
+			data: new Uint8Array([
+				...px([224, 32, 32]),
+				...px([224, 32, 32]),
+				...px([32, 224, 32]),
+				...px([32, 224, 32]),
+			]),
+		};
+		const got = partIndices({
+			image,
+			legend: { "#e02020": "head", "#20e020": "body" },
+		});
+		expect([...got]).toEqual([0, -1, -1, 1]);
+	});
+});
+
+describe("shrinkMask", () => {
+	test("handles a picture smaller than the factor", () => {
+		const tiny = new Uint8Array(3 * 3).fill(255);
+		expect(shrinkMask(tiny, 3, 3, 8).mask).toEqual(new Uint8Array([1]));
 	});
 });
