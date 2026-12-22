@@ -133,6 +133,11 @@ export interface StageHandle {
 	 * from the current direction and orbits around it. False if not found.
 	 */
 	focusOn: (meshId: string) => boolean;
+	/**
+	 * The game's character-screen camera exactly (position, target and lens,
+	 * without the fit to the viewport). False if the model has none.
+	 */
+	gameView: () => boolean;
 	screenshot: (filename: string, transparent?: boolean) => Promise<void>;
 }
 
@@ -1310,6 +1315,34 @@ function HandleBridge({
 				);
 				invalidate();
 				return ok;
+			},
+			gameView: () => {
+				const c = controls.current;
+				const game = shown?.charscreen?.camera;
+				if (!c || !shown || !game) return false;
+				// The camera is authored in model space; the model sits wherever
+				// the stage centred it.
+				shown.content.updateWorldMatrix(true, false);
+				const position = new Vector3(...game.position).applyMatrix4(
+					shown.content.matrixWorld,
+				);
+				const target = new Vector3(...game.target).applyMatrix4(
+					shown.content.matrixWorld,
+				);
+				const cam = c.camera as PerspectiveCamera;
+				cam.fov = game.fov;
+				cam.updateProjectionMatrix();
+				void c.setLookAt(
+					position.x,
+					position.y,
+					position.z,
+					target.x,
+					target.y,
+					target.z,
+					false,
+				);
+				invalidate();
+				return true;
 			},
 			resetView: () => {
 				const c = controls.current;

@@ -97,6 +97,7 @@ import {
 	STUDIO_KIND_SINGULAR,
 	type StudioKind,
 	type StudioSearch,
+	shotSeconds,
 } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 
@@ -207,7 +208,9 @@ function Studio(): React.ReactElement {
 	const setPickerTab = React.useCallback((k: StudioKind) => {
 		setPrefs({ pickerKind: k });
 	}, []);
-	const [uiHidden, setUiHidden] = React.useState(false);
+	const shotTime = shotSeconds(search.shot);
+	const [uiHidden, setUiHidden] = React.useState(shotTime !== null);
+	const [clipSettled, setClipSettled] = React.useState(false);
 	const [locked, setLocked] = React.useState(false);
 	const [helpOpen, setHelpOpen] = React.useState(false);
 	const [contextLost, setContextLost] = React.useState(false);
@@ -490,24 +493,49 @@ function Studio(): React.ReactElement {
 	// selecting clips.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
 	React.useEffect(() => {
+		setClipSettled(false);
 		if (!animation) return;
 		const wanted = search.clip;
 		if (wanted && animation.entry(wanted)) {
 			void animation.select(wanted).then((ok) => {
 				if (!ok && animation.state.failed === wanted) reportClipFailure(wanted);
+				setClipSettled(ok);
 			});
 			return;
 		}
 		void animation.playDefaultMoment().then((ok) => {
-			if (ok) return;
+			if (ok) {
+				setClipSettled(true);
+				return;
+			}
 			const fallback = defaultClip(animation.entries);
 			const stem = fallback ? clipStem(fallback.file) : null;
 			if (!stem) return;
 			void animation.select(stem).then((done) => {
 				if (!done && animation.state.failed === stem) reportClipFailure(stem);
+				setClipSettled(done);
 			});
 		});
 	}, [animation]);
+
+	// `?shot=<seconds>`: a still of the first clip at that time, from the
+	// game's camera. The document is flagged once the frame has been drawn.
+	React.useEffect(() => {
+		if (shotTime === null || !animation || !shown || !clipSettled) return;
+		animation.pause();
+		animation.seek(shotTime);
+		stageRef.current?.gameView();
+		let frames = 3;
+		let raf = window.requestAnimationFrame(function wait() {
+			frames -= 1;
+			if (frames > 0) raf = window.requestAnimationFrame(wait);
+			else document.documentElement.dataset.studioShot = "ready";
+		});
+		return () => {
+			window.cancelAnimationFrame(raf);
+			delete document.documentElement.dataset.studioShot;
+		};
+	}, [shotTime, animation, shown, clipSettled]);
 
 	const selectClip = React.useCallback(
 		(stem: string) => {
@@ -748,7 +776,7 @@ function Studio(): React.ReactElement {
 			{contextLost && <ContextLostCard />}
 
 			{/* Restores the interface after H. */}
-			{uiHidden && (
+			{uiHidden && shotTime === null && (
 				<button
 					aria-label="Show interface (H)"
 					className="absolute end-3 top-3 z-30 flex size-8 items-center justify-center rounded-lg bg-popover/40 text-foreground/70 opacity-30 backdrop-blur transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"

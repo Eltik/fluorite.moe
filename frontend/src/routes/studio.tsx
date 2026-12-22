@@ -12,6 +12,9 @@ const StudioApp = React.lazy(loadStudio);
 const parseSearch = searchParams({
 	bg: str(32),
 	clip: str(200),
+	// Still frame for the parity harness: pause the clip at this many seconds, hide the
+	// interface and use the game's own camera.
+	shot: str(16),
 	// Dev-only shader testing against arbitrary GLBs; ignored in production.
 	glb: str(2000),
 	volume: str(2000),

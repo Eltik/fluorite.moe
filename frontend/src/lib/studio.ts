@@ -38,6 +38,8 @@ export interface StudioSearch {
 	bg?: string;
 	/** Animation clip name to select once the model is loaded. */
 	clip?: string;
+	/** Clip time in seconds for a still frame from the game's camera, interface hidden. */
+	shot?: string;
 	/** Dev builds only: load this rigged GLB URL instead of the catalog model. */
 	glb?: string;
 	/** Dev builds only: JSON with a `CharacterVolume` (or `{ volume }`). */
@@ -52,4 +54,11 @@ export function studioLink(kind: StudioKind, id: string) {
 		to: "/studio/$kind/$id",
 		params: { kind, id },
 	} as const;
+}
+
+/** `?shot=` as a clip time in seconds; null when absent or not a time. */
+export function shotSeconds(value: string | undefined): number | null {
+	if (value === undefined || value.trim() === "") return null;
+	const t = Number(value);
+	return Number.isFinite(t) && t >= 0 ? t : null;
 }

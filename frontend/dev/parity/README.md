@@ -1,0 +1,88 @@
+# Studio parity harness
+
+Photographs one character on our Studio and on Warfarin Studio in the same
+state, lines the two pictures up and reports how far apart they are, per region.
+It is the acceptance test for renderer work: change the shader, run it, read the
+number.
+
+## Run it
+
+Needs Google Chrome installed and our frontend running.
+
+```sh
+cd frontend
+bun run dev                    # in another terminal, port 3000
+bun run parity                 # capture both sides, then diff
+```
+
+| Command | What it does |
+| --- | --- |
+| `bun run parity` | Capture both sides, then diff |
+| `bun run parity capture --only ours` | Re-shoot our side only (Warfarin's shots are reused) |
+| `bun run parity diff` | Re-score the shots already on disk |
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--id` | `chr_0035_liino` | Character id, the same on both sites |
+| `--kind` | `operators` | Our Studio kind |
+| `--clip` | `a_actor_<name>_ui_overview_loop_01` | Our clip stem for the overview idle |
+| `--t` | `0` | Clip time in seconds, both sides |
+| `--ours` | `http://localhost:3000` | Our frontend |
+| `--out` | `/tmp/studio-parity` | Output folder |
+| `--max-delta-e` | none | Exit 1 when the whole-figure mean ΔE is above this |
+
+A normal loop while working on the renderer: capture both once, then
+`bun run parity capture --only ours && bun run parity diff` after each change.
+
+## What it writes
+
+`<out>/<id>/`:
+
+- `theirs-white.png`, `theirs-black.png`, `ours-white.png`, `ours-black.png`: the raw shots, 1280×720.
+- `aligned.png`: our shot laid over Warfarin's framing.
+- `heat.png`: Warfarin's shot in grey with the difference painted on it, yellow (ΔE 5) to red (ΔE 40 and up).
+- `side.png`: Warfarin, ours, heat map, left to right.
+- `report.json`: the numbers below.
+
+## Reading the numbers
+
+- **alignment**: the scale and shift that lay our silhouette over theirs, and
+  how much the two silhouettes overlap (1 is identical). A scale away from 1 or
+  an overlap under about 0.95 means the two sides are not in the same pose or
+  camera, and the colour numbers mean nothing until that is fixed.
+- **mean ΔE**: average colour difference (CIE76) over pixels both silhouettes
+  cover. About 2.3 is the smallest difference an eye picks up; under 3 across
+  the figure is the parity target.
+- **ΔE>10**: share of pixels that are plainly a different colour.
+- **lightness / chroma (ours − theirs)**: the direction of the error. Negative
+  lightness means we render darker, negative chroma means we render greyer.
+- **rim**: the outer 3 px of the silhouette, where the outline is drawn.
+  **interior**: everything else. **band 1/5 … 5/5**: horizontal slices of the
+  figure, top to bottom.
+
+Two captures of the same build agree to within 0.01 ΔE, so any larger movement
+is the change under test.
+
+## How it works
+
+- Our side uses the Studio's `?shot=<seconds>` mode: it pauses the clip at that
+  time, hides the interface, moves the camera to the game's own menu camera and
+  sets `data-studio-shot="ready"` on `<html>` once the frame has been drawn.
+- Warfarin's side is driven through its interface: dismiss the notices, wait
+  for the entrance clip to hand over to the idle loop, pause, seek, pick the
+  backdrop.
+- Each side is shot on white and on black. Pixels that do not change between
+  the two are the character, which gives a silhouette without knowing anything
+  about either renderer (`matte` in `diff.ts`).
+- `diff.ts` has no I/O and is covered by `diff.test.ts` (`bun test dev/parity`).
+
+## Where it breaks
+
+- Warfarin renames a control (`OK`, `Pause`, `Seek`, `Backgrounds`, `White`,
+  `Black`): `captureTheirs` in `cli.ts` times out on that step. Fix the label
+  there.
+- A character with no overview idle on our side: pass `--clip`.
+- Glow or translucent effects change with the backdrop, so the matte counts
+  them as background and they are not scored.
+- Headless Chrome without a GPU falls back to software rendering, which is slow
+  and can shade differently. The launch flags ask for the real GPU on macOS.
