@@ -37,6 +37,8 @@ import {
 	type Side,
 	stateMismatch,
 	TIME_TOLERANCE,
+	type TransportTime,
+	wrappedAround,
 } from "./args";
 import { compare, heatmap, type Image, sideBySide } from "./diff";
 
@@ -162,9 +164,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 }
 
 /** `m:ss.s / m:ss.s` on Warfarin's transport bar, in seconds. */
-async function transportTimes(
-	page: Page,
-): Promise<{ at: number; total: number } | null> {
+async function transportTimes(page: Page): Promise<TransportTime | null> {
 	const text = await page.evaluate(() => {
 		for (const el of document.querySelectorAll("span")) {
 			const t = el.textContent ?? "";
@@ -192,22 +192,19 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 		await ok.first().click();
 		await page.waitForTimeout(600);
 	}
-	// The page opens on the overview's entrance and falls into its idle loop.
-	// The idle is reached once the clip length changes from the entrance's, or,
-	// for a character with no entrance, once the clip wraps around.
+	// The page opens on the overview's entrance, sometimes more than one
+	// clip of it, and falls into its idle loop: the first clip to wrap around.
 	const deadline = Date.now() + 120_000;
-	let entrance: number | null = null;
-	let last = -1;
-	let now = { at: 0, total: 0 };
+	let before: TransportTime | null = null;
+	let now: TransportTime = { at: 0, total: 0 };
 	let idle = false;
 	while (!idle && Date.now() < deadline) {
 		await page.waitForTimeout(250);
 		const read = await transportTimes(page);
 		if (!read || read.total === 0) continue;
 		now = read;
-		if (entrance === null) entrance = read.total;
-		idle = read.total !== entrance || read.at < last - 0.2;
-		last = read.at;
+		idle = wrappedAround(before, read);
+		before = read;
 	}
 	if (!idle) {
 		throw new Error(

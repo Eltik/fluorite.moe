@@ -4,6 +4,7 @@ import {
 	parseArgs,
 	type ShotState,
 	stateMismatch,
+	wrappedAround,
 } from "./args";
 
 describe("parseArgs", () => {
@@ -158,5 +159,32 @@ describe("--scale", () => {
 		).toBeNull();
 		// Shots from before the option count as scale 1.
 		expect(stateMismatch(shot, { ...shot, scale: 1 })).toBeNull();
+	});
+});
+
+describe("wrappedAround", () => {
+	test("a looping clip wraps: same length, time back near the start", () => {
+		expect(wrappedAround({ at: 5.9, total: 6 }, { at: 0.1, total: 6 })).toBe(
+			true,
+		);
+	});
+
+	test("a new clip is not a wrap, even though its time starts over", () => {
+		expect(wrappedAround({ at: 2.4, total: 2.5 }, { at: 0.1, total: 6 })).toBe(
+			false,
+		);
+	});
+
+	test("time moving forward, or a first reading, is not a wrap", () => {
+		expect(wrappedAround({ at: 1, total: 6 }, { at: 1.25, total: 6 })).toBe(
+			false,
+		);
+		expect(wrappedAround(null, { at: 0.1, total: 6 })).toBe(false);
+	});
+
+	test("a jitter backwards inside the tolerance is not a wrap", () => {
+		expect(wrappedAround({ at: 1, total: 6 }, { at: 0.9, total: 6 })).toBe(
+			false,
+		);
 	});
 });

@@ -142,6 +142,27 @@ export function isModelRequest(url: string, id: string): boolean {
 /** Clip times this far apart still count as the same frame (seconds). */
 export const TIME_TOLERANCE = 0.06;
 
+/** A reading of Warfarin's transport bar: clip time and clip length, in seconds. */
+export interface TransportTime {
+	at: number;
+	total: number;
+}
+
+/**
+ * Whether the transport bar just wrapped around inside one clip. Only a
+ * looping clip does that, and the idle is the only one that loops: the page
+ * may play more than one clip before it (a different length is a new clip,
+ * not a wrap).
+ */
+export function wrappedAround(
+	before: TransportTime | null,
+	now: TransportTime,
+): boolean {
+	return (
+		before !== null && now.total === before.total && now.at < before.at - 0.2
+	);
+}
+
 /**
  * Why two sides' shots cannot be compared, or null when they can: they must
  * both exist and show the same clip time.

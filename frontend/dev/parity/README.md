@@ -50,8 +50,7 @@ Exit 2 covers three cases. The shots on disk were taken at different clip
 times (each capture records its time in `<side>-state.json`, and `diff`
 refuses a mismatch or a missing side). Warfarin's seek landed on another
 time than asked. Or the two silhouettes overlap by less than 0.9, which
-means a different pose or framing; `chr_0004_pelica` is such a case today,
-because Warfarin's idle holds a different pose at 0 s.
+means a different pose or framing.
 
 Arguments are strict: an unknown option, a missing value or a non-number
 stops the run. `diff` takes only `--id`, `--out` and `--max-delta-e`, since
@@ -108,8 +107,10 @@ is the change under test.
   camera to the game's own menu camera and sets `data-studio-shot="ready"` on
   `<html>` once the frame has been drawn.
 - Warfarin's side is driven through its interface: dismiss the notices, wait
-  for the entrance clip to hand over to the idle loop, pause, seek, pick the
-  backdrop.
+  for the idle loop, pause, seek, pick the backdrop. The idle is the first
+  clip whose time wraps around: the page may play more than one entrance
+  clip before it (`chr_0004_pelica`, `chr_0005_chen`), so a change of clip
+  length alone does not mean the idle has started.
 - Each side is shot on white and on black. Pixels that do not change between
   the two are the character, which gives a silhouette without knowing anything
   about either renderer (`matte` in `diff.ts`).
