@@ -21,6 +21,7 @@ import {
 } from "@/components/studio/npr/material";
 import { EYE_GAIN } from "@/components/studio/npr/rig";
 import { NPR_FRAGMENT, NPR_VERTEX } from "@/components/studio/npr/shaders";
+import { fallbackRamp } from "@/components/studio/npr/textures";
 
 /** A loaded game material: extras in userData, resolved data textures beside them. */
 function gameMaterial(
@@ -349,5 +350,18 @@ describe("fur", () => {
 		expect(build(undyed, "cloth").defines.FUR_DYE).toBeUndefined();
 		const cloth = gameMaterial({ _FurDyeEnable: 1 }, ["_FurDyeMap"]);
 		expect(build(cloth, "cloth").defines.FUR_DYE).toBeUndefined();
+	});
+});
+
+describe("hair without a ramp of its own", () => {
+	test("takes the common hair ramp", () => {
+		const material = build(gameMaterial({}, []), "hair");
+		expect(material.defines.USE_DIFF_RAMP).toBeDefined();
+		expect(material.uniforms.uDiffRamp.value).toBe(fallbackRamp("hair"));
+	});
+
+	test("cloth without one stays unramped", () => {
+		const material = build(gameMaterial({ _UseSpecRampMap: 1 }, []), "cloth");
+		expect(material.defines.USE_DIFF_RAMP).toBeUndefined();
 	});
 });

@@ -134,10 +134,14 @@ export function createNprMaterial(
 	const tex = (slot: string) => dataTextureOf(source, slot);
 	const map: Texture | null = s.map ?? null;
 
+	// Hair is ramp-shaded even when the material names no ramp of its own
+	// (Sweetpie's): it takes the common hair ramp.
 	const diffRamp = on("_UseDiffRampMap")
 		? (tex("_DiffRampMap") ??
 			(hasSlot(extras, "_DiffRampMap") ? fallbackRamp(kind) : null))
-		: null;
+		: kind === "hair"
+			? fallbackRamp(kind)
+			: null;
 	const specRamp = on("_UseSpecRampMap")
 		? (tex("_SpecRampMap") ??
 			(kind === "hair" && hasSlot(extras, "_SpecRampMap")
