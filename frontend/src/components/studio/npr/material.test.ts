@@ -278,6 +278,12 @@ describe("face saturation", () => {
 		const flatFace = gameMaterial({ _UseSDFLightmap: 1 }, []);
 		expect(skin(flatFace, face).uniforms.uSkinLight.value).toBe(1);
 		expect(NPR_FRAGMENT).toContain("light *= uSkinLight;");
+		expect(build(gameMaterial({}, []), "cloth").uniforms.uSkinLight.value).toBe(
+			1,
+		);
+		expect(build(gameMaterial({}, []), "hair").uniforms.uSkinLight.value).toBe(
+			1,
+		);
 	});
 
 	test("cloth and hair are not touched", () => {
@@ -333,6 +339,20 @@ describe("fur", () => {
 		expect(NPR_VERTEX).toContain("vUv2 = uv1;");
 	});
 
+	test("the mask's declarations sit under the same switch as its use", () => {
+		const guarded = (shader: string, line: string) => {
+			const at = shader.indexOf(line);
+			expect(at).toBeGreaterThan(0);
+			const open = shader.lastIndexOf("#if", at);
+			expect(shader.lastIndexOf("#endif", at)).toBeLessThan(open);
+			expect(shader.slice(open, at)).toContain("EXTRA_ALPHA");
+		};
+		guarded(NPR_VERTEX, "attribute vec2 uv1;");
+		guarded(NPR_VERTEX, "vUv2 = uv1;");
+		guarded(NPR_FRAGMENT, "uniform sampler2D uExtraAlpha;");
+		guarded(NPR_FRAGMENT, "base.a *= texture2D(uExtraAlpha, vUv2).r;");
+	});
+
 	test("a mask on a material that does not alpha test is ignored", () => {
 		const source = gameMaterial({ _EnableAlphaTest: 0 }, ["_ExtraAlphaMask"]);
 		source.alphaTest = 0.5;
@@ -369,6 +389,18 @@ describe("hair without a ramp of its own", () => {
 		const material = build(gameMaterial({}, []), "hair");
 		expect(material.defines.USE_DIFF_RAMP).toBeDefined();
 		expect(material.uniforms.uDiffRamp.value).toBe(fallbackRamp("hair"));
+	});
+
+	test("takes it too when the switch is on but no ramp is assigned", () => {
+		const material = build(gameMaterial({ _UseDiffRampMap: 1 }, []), "hair");
+		expect(material.uniforms.uDiffRamp.value).toBe(fallbackRamp("hair"));
+	});
+
+	test("keeps its own ramp when it has one", () => {
+		const source = gameMaterial({ _UseDiffRampMap: 1 }, ["_DiffRampMap"]);
+		expect(build(source, "hair").uniforms.uDiffRamp.value).toBe(
+			source.userData.nprTextures._DiffRampMap,
+		);
 	});
 
 	test("cloth without one stays unramped", () => {

@@ -20,6 +20,7 @@ import {
 	extrasOf,
 	flagOf,
 	floatOf,
+	isFurCard,
 	type MaterialExtras,
 } from "@/components/studio/npr/extras";
 import { rigUniforms } from "@/components/studio/npr/rig";
@@ -191,12 +192,19 @@ export function ensureSmoothNormals(
 	geometry.setAttribute(SMOOTH_NORMAL, new Float32BufferAttribute(out, 3));
 }
 
-/** Whether a material asks for an outline hull. */
+/**
+ * Whether a material asks for an outline hull. Fur cards never get one: the
+ * hull tests the base map alone and would draw the cards as whole quads.
+ */
 export function wantsOutline(
 	source: Material,
 	extras: MaterialExtras,
 ): boolean {
-	return flagOf(extras, "_EnableOutline") && !source.transparent;
+	return (
+		flagOf(extras, "_EnableOutline") &&
+		!source.transparent &&
+		!isFurCard(source, extras)
+	);
 }
 
 function outlineMaterial(source: Material, extras: MaterialExtras): Material {

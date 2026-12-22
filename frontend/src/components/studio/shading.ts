@@ -267,7 +267,16 @@ function buildToonVariant(
 						? computeFaceFrame(mesh as SkinnedMesh)
 						: null;
 			}
-			return createNprMaterial(source, kind, extras, data.face ?? null);
+			const material = createNprMaterial(
+				source,
+				kind,
+				extras,
+				data.face ?? null,
+			);
+			// The fur card mask is laid out on the second UV set; without one
+			// every fragment would read the same texel.
+			if (!mesh.geometry.attributes.uv1) delete material.defines.EXTRA_ALPHA;
+			return material;
 		}
 		if (extras && isEyeShader(extras.shader)) return createEyeMaterial(source);
 		return toonOf(source);

@@ -9,10 +9,12 @@ import {
 	SkinnedMesh,
 	Uint16BufferAttribute,
 } from "three";
+import type { MaterialExtras } from "@/components/studio/npr/extras";
 import {
 	BAKED_NORMAL,
 	bakedOutlineNormals,
 	createNprOutline,
+	wantsOutline,
 } from "@/components/studio/npr/outline";
 import { NPR_FRAGMENT } from "@/components/studio/npr/shaders";
 
@@ -91,6 +93,28 @@ function withBaked(
 	);
 	return mesh;
 }
+
+describe("wantsOutline", () => {
+	const card = (floats: Record<string, number>) => {
+		const material = gameMaterial({ _EnableOutline: 1, ...floats });
+		material.alphaTest = 0.5;
+		material.userData.textures = {
+			_ExtraAlphaMask: { name: "mask", texture: 0 },
+		};
+		return material;
+	};
+
+	test("a fur card gets no hull: it would draw the cards as whole quads", () => {
+		const source = card({ _EnableAlphaTest: 1 });
+		expect(wantsOutline(source, source.userData as MaterialExtras)).toBe(false);
+		expect(createNprOutline(skinnedTriangle(source), [source])).toBeNull();
+	});
+
+	test("the same mask on a material that does not alpha test keeps its hull", () => {
+		const source = card({ _EnableAlphaTest: 0 });
+		expect(wantsOutline(source, source.userData as MaterialExtras)).toBe(true);
+	});
+});
 
 describe("baked outline normals", () => {
 	const flags = { _EnableOutline: 1, _OutlineAverageNormal: 1 };

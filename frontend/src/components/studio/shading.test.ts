@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
 	Bone,
 	BufferGeometry,
+	DataTexture,
 	Float32BufferAttribute,
 	Group,
 	type Mesh,
 	MeshBasicMaterial,
 	MeshStandardMaterial,
+	type ShaderMaterial,
 	Skeleton,
 	SkinnedMesh,
 	Uint16BufferAttribute,
@@ -150,5 +152,42 @@ describe("applyShading", () => {
 			[idHex(0)]: "body",
 			[idHex(1)]: "cloth",
 		});
+	});
+});
+
+describe("fur cards", () => {
+	const card = (withSecondUvs: boolean) => {
+		const { root, meshes } = character(["card"]);
+		const material = meshes[0].material as MeshStandardMaterial;
+		material.alphaTest = 0.5;
+		material.userData.floats = { _EnableAlphaTest: 1 };
+		material.userData.textures = {
+			_ExtraAlphaMask: { name: "mask", texture: 0 },
+		};
+		material.userData.nprTextures = {
+			_ExtraAlphaMask: new DataTexture(new Uint8Array(4), 1, 1),
+		};
+		if (withSecondUvs) {
+			meshes[0].geometry.setAttribute(
+				"uv1",
+				new Float32BufferAttribute([0, 0, 1, 0, 0, 1], 2),
+			);
+		}
+		applyShading(root, look());
+		return meshes[0];
+	};
+
+	test("are cut from their mask when the mesh has a second UV set", () => {
+		const shaded = card(true).material as ShaderMaterial;
+		expect(shaded.defines.EXTRA_ALPHA).toBeDefined();
+	});
+
+	test("stay whole without one, rather than read a single texel", () => {
+		const shaded = card(false).material as ShaderMaterial;
+		expect(shaded.defines.EXTRA_ALPHA).toBeUndefined();
+	});
+
+	test("get no outline hull", () => {
+		expect(hulls(card(true))).toHaveLength(0);
 	});
 });

@@ -23,7 +23,7 @@ import {
 	type WebGLRenderer,
 	ZeroFactor,
 } from "three";
-import { extrasOf, hasSlot, nprKind } from "@/components/studio/npr/extras";
+import { extrasOf, isFurCard, nprKind } from "@/components/studio/npr/extras";
 import { isNprMaterial } from "@/components/studio/npr/material";
 import {
 	getShadowTarget,
@@ -92,7 +92,7 @@ export function casts(mesh: Mesh): boolean {
 		const source = original[i] ?? original[0];
 		const extras = extrasOf(source);
 		const npr = isNprMaterial(m) || nprKind(extras?.shader) !== null;
-		return npr && !m.transparent && !hasSlot(extras, "_ExtraAlphaMask");
+		return npr && !m.transparent && !isFurCard(source, extras);
 	});
 }
 

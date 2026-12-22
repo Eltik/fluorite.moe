@@ -18,11 +18,13 @@ import {
 	Vector4,
 } from "three";
 import {
+	alphaTestOf,
 	colorOf,
 	dataTextureOf,
 	flagOf,
 	floatOf,
 	hasSlot,
+	isFurCard,
 	type MaterialExtras,
 	type NprKind,
 	vectorOf,
@@ -142,14 +144,13 @@ export function createNprMaterial(
 	const tex = (slot: string) => dataTextureOf(source, slot);
 	const map: Texture | null = s.map ?? null;
 
-	// Hair is ramp-shaded even when the material names no ramp of its own
-	// (Sweetpie's): it takes the common hair ramp.
-	const diffRamp = on("_UseDiffRampMap")
-		? (tex("_DiffRampMap") ??
-			(hasSlot(extras, "_DiffRampMap") ? fallbackRamp(kind) : null))
-		: kind === "hair"
-			? fallbackRamp(kind)
-			: null;
+	// Hair is ramp-shaded even when the material names no ramp of its own: it
+	// takes the common hair ramp.
+	const ownRamp = on("_UseDiffRampMap") ? tex("_DiffRampMap") : null;
+	const wantsRamp =
+		kind === "hair" ||
+		(on("_UseDiffRampMap") && hasSlot(extras, "_DiffRampMap"));
+	const diffRamp = ownRamp ?? (wantsRamp ? fallbackRamp(kind) : null);
 	const specRamp = on("_UseSpecRampMap")
 		? (tex("_SpecRampMap") ??
 			(kind === "hair" && hasSlot(extras, "_SpecRampMap")
@@ -213,17 +214,11 @@ export function createNprMaterial(
 		f("_DstBlend", 0) === 10;
 	const alphaPremul = f("_AlphaPremultiply", 0);
 	const transparent = s.transparent || premulBlend;
-	// The exporter marks some opaque materials MASK; trust the shader flags.
-	const alphaTest =
-		extras.floats?._EnableAlphaTest === 0 && f("_AlphaClip", 0) === 0
-			? 0
-			: s.alphaTest;
+	const alphaTest = alphaTestOf(source, extras);
+	const extraAlpha = isFurCard(source, extras) ? tex("_ExtraAlphaMask") : null;
 
-	// Fur cards carry their strand shapes in a mask of their own.
-	const extraAlpha = alphaTest > 0 ? tex("_ExtraAlphaMask") : null;
-
-	// Dyed fur: the base map is a shared strand texture and the colour comes
-	// from the dye map (Purrche's hat has a black base colour).
+	// Dyed fur: the base map is a shared strand texture, often under a black
+	// base colour, and the colour comes from the dye map.
 	const furDye =
 		on("_UseCharacterFur") && on("_FurDyeEnable") ? tex("_FurDyeMap") : null;
 
@@ -297,7 +292,9 @@ export function createNprMaterial(
 			uSpecular: { value: f("_Specular", 1) },
 			uRimEnable: { value: kind === "skin" ? 0 : 1 },
 			uSkinSaturation: { value: sdf || faceFlat ? FACE_SATURATION : 1 },
-			uSkinLight: { value: sdf || faceFlat ? 1 : BODY_LIGHT },
+			uSkinLight: {
+				value: kind === "skin" && !sdf && !faceFlat ? BODY_LIGHT : 1,
+			},
 			uSdfRimColor: {
 				value: colorOf(extras, "_SDFRimColor")?.color ?? new Color(1, 1, 1),
 			},

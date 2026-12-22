@@ -639,16 +639,16 @@ void main() {
 	pMask = P.b;
 	#endif
 	vec4 ramp = texture2D(uDiffRamp, vec2(clamp(x01, 0.002, 0.998), 0.5));
-	// Front fill: the ramp read with N·V instead of N·L.
-	float frontA = texture2D(uDiffRamp, vec2(clamp(dot(N, V) * 0.5 + 0.5, 0.002, 0.998), 0.5)).a;
 	litK = min(ramp.a, min(pMask, sh));
-	float fill = frontA * pMask * sh;
 	vec3 litCol = base.rgb * ALBEDO_SCALE;
 	#ifdef NPR_HAIR
 	// Hair has one shadow tone: against Warfarin Studio, hair turned from the
 	// light and hair under a cast shadow sit at the same lightness.
 	vec3 c = shadowCol;
 	#else
+	// Front fill: the ramp read with N·V instead of N·L.
+	float frontA = texture2D(uDiffRamp, vec2(clamp(dot(N, V) * 0.5 + 0.5, 0.002, 0.998), 0.5)).a;
+	float fill = frontA * pMask * sh;
 	vec3 c = mix(deepShadow(shadowCol), shadowCol, clamp(ramp.a + fill, 0.0, 1.0));
 	#endif
 	c = mix(c, litCol, litK);
