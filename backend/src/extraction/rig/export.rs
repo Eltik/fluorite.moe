@@ -630,6 +630,7 @@ impl<'a> Exporter<'a> {
             "POSITION".into(),
             json!(b.floats(&positions, "VEC3", Some(ARRAY_BUFFER), true)),
         );
+        let mut gltf_normals: Option<Vec<[f32; 3]>> = None;
         if let Some(normals) = &decoded.normals {
             let ns: Vec<[f32; 3]> = normals
                 .iter()
@@ -647,6 +648,7 @@ impl<'a> Exporter<'a> {
                 "NORMAL".into(),
                 json!(b.floats(&ns, "VEC3", Some(ARRAY_BUFFER), false)),
             );
+            gltf_normals = Some(ns);
         }
         if let Some(tangents) = &decoded.tangents {
             let ts: Vec<[f32; 4]> = tangents
@@ -667,11 +669,27 @@ impl<'a> Exporter<'a> {
                 json!(b.floats(&ts, "VEC4", Some(ARRAY_BUFFER), false)),
             );
         }
+        let mut uv0: Option<Vec<[f32; 2]>> = None;
         for (i, uv) in decoded.uvs.iter().enumerate() {
             let flipped: Vec<[f32; 2]> = uv.iter().map(|u| [u[0], 1.0 - u[1]]).collect();
             attributes.insert(
                 format!("TEXCOORD_{i}"),
                 json!(b.floats(&flipped, "VEC2", Some(ARRAY_BUFFER), false)),
+            );
+            if i == 0 {
+                uv0 = Some(flipped);
+            }
+        }
+        // Character meshes pack the tangent frame in with the normal, so the tangent channel
+        // is empty: rebuild it from the UV layout for normal maps and tangent-space outlines.
+        if decoded.tangents.is_none()
+            && let (Some(ns), Some(uv0)) = (&gltf_normals, &uv0)
+        {
+            let triangles: Vec<u32> = decoded.submeshes.iter().flatten().copied().collect();
+            let ts = convert::tangents(&positions, ns, uv0, &triangles);
+            attributes.insert(
+                "TANGENT".into(),
+                json!(b.floats(&ts, "VEC4", Some(ARRAY_BUFFER), false)),
             );
         }
         if let Some(colors) = &decoded.colors {
@@ -724,6 +742,21 @@ impl<'a> Exporter<'a> {
                     "{}: {} vertices without weights bound to joint 0",
                     r.name, w.unweighted
                 ));
+            }
+        }
+        // The smoothed outline normal (tangent-space x and y, as stored) for the materials
+        // that read it; the V-flipped TEXCOORD_1 stays for everything else that samples uv1.
+        if let Some(uv1) = decoded.uvs.get(1) {
+            let refs: Vec<ObjRef> = r.materials.iter().copied().flatten().collect();
+            let outlined = refs.into_iter().any(|m| {
+                let i = material::material_index(self, Some(m), &decoded.name);
+                convert::uses_outline_normal(self.builder.materials[i].pointer("/extras/floats"))
+            });
+            if outlined {
+                attributes.insert(
+                    "_OUTLINE_NORMAL".into(),
+                    json!(self.builder.floats(uv1, "VEC2", Some(ARRAY_BUFFER), false)),
+                );
             }
         }
         let attributes = Value::Object(attributes);

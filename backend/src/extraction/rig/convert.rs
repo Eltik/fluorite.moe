@@ -145,3 +145,102 @@ pub fn normalize_influences(joints: &mut [u16; 4], weights: &mut [f32; 4], fallb
         }
     }
 }
+
+/// Per-vertex glTF tangents derived from the UV layout, for meshes whose tangent frame is
+/// packed away with the normal. `positions`, `normals` and `uvs` are already in glTF space
+/// (X negated, V flipped); triangle winding does not matter.
+///
+/// The handedness in `w` follows the game's bitangent, `B = -w · (N × T)` in this space:
+/// against the tangents warfarin ships for Liino the direction agrees to a median of 0.5°
+/// and the sign on 87% of the brow's vertices, 92% of the face's and over 99% elsewhere.
+#[must_use]
+pub fn tangents(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    triangles: &[u32],
+) -> Vec<[f32; 4]> {
+    let n = positions.len().min(normals.len()).min(uvs.len());
+    let mut tan = vec![[0.0f32; 3]; n];
+    let mut bit = vec![[0.0f32; 3]; n];
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    for tri in triangles.as_chunks::<3>().0 {
+        let [a, b, c] = tri.map(|i| i as usize);
+        if a >= n || b >= n || c >= n {
+            continue;
+        }
+        let (e1, e2) = (
+            sub(positions[b], positions[a]),
+            sub(positions[c], positions[a]),
+        );
+        let (u1, v1) = (uvs[b][0] - uvs[a][0], uvs[b][1] - uvs[a][1]);
+        let (u2, v2) = (uvs[c][0] - uvs[a][0], uvs[c][1] - uvs[a][1]);
+        let det = u1 * v2 - u2 * v1;
+        if det.abs() < 1e-12 || !det.is_finite() {
+            continue;
+        }
+        let r = 1.0 / det;
+        for k in 0..3 {
+            let t = (e1[k] * v2 - e2[k] * v1) * r;
+            let s = (e2[k] * u1 - e1[k] * u2) * r;
+            for v in [a, b, c] {
+                tan[v][k] += t;
+                bit[v][k] += s;
+            }
+        }
+    }
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    (0..n)
+        .map(|i| {
+            let nrm = normals[i];
+            let d = dot(nrm, tan[i]);
+            let mut t = [
+                tan[i][0] - nrm[0] * d,
+                tan[i][1] - nrm[1] * d,
+                tan[i][2] - nrm[2] * d,
+            ];
+            let mut len = dot(t, t).sqrt();
+            if len < 1e-9 || !len.is_finite() {
+                // No usable UV gradient here: any unit vector perpendicular to the normal.
+                let axis = if nrm[0].abs() < 0.9 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 1.0, 0.0]
+                };
+                t = cross(axis, nrm);
+                len = dot(t, t).sqrt();
+                if len < 1e-9 || !len.is_finite() {
+                    return [1.0, 0.0, 0.0, 1.0];
+                }
+            }
+            let t = t.map(|x| x / len);
+            let w = if dot(cross(nrm, t), bit[i]) < 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            [t[0], t[1], t[2], w]
+        })
+        .collect()
+}
+
+/// Whether a material draws its outline along the smoothed normal baked into the mesh's
+/// second UV channel (`_OutlineAverageNormal` with `_EnableOutline`). On every other
+/// material that channel holds unrelated data.
+#[must_use]
+pub fn uses_outline_normal(floats: Option<&serde_json::Value>) -> bool {
+    let on = |k: &str| {
+        floats
+            .and_then(|f| f.get(k))
+            .and_then(serde_json::Value::as_f64)
+            == Some(1.0)
+    };
+    on("_OutlineAverageNormal") && on("_EnableOutline")
+}

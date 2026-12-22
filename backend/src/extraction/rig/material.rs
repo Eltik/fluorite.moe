@@ -66,7 +66,8 @@ pub const EMISSION_NAMES: &[&str] = &["_EmissionMap", "_EmissiveMap", "_Emissive
 
 /// Data maps the game's NPR character shaders (`HGRP/CharacterNPR*`) sample, embedded by
 /// default: ramps, the P (metal/gloss) map, outline and SDF masks, the skin shadow LUT,
-/// fur dye and UV2 colour masks, parallax.
+/// fur dye and UV2 colour masks, parallax, the face emotion atlas, the hairline mask and
+/// split normal of hair, and the eye matcap.
 pub const NPR_DATA_SLOTS: &[&str] = &[
     "_DiffRampMap",
     "_SpecRampMap",
@@ -79,13 +80,17 @@ pub const NPR_DATA_SLOTS: &[&str] = &[
     "_ExtraAlphaMask",
     "_FurDyeMap",
     "_ParallaxTex",
+    "_EmotionMap",
+    "_LineMap",
+    "_SplitNormalMap",
+    "_MatcapTex",
 ];
 
 /// Slots sampled at exact texels (ramp rows, the 2D-unwrapped 3D LUT).
 pub const RAMP_SLOTS: &[&str] = &["_DiffRampMap", "_SpecRampMap", "_ShadowLutTex"];
 
 /// Extras texture slots holding colour (sRGB) data; every other slot is linear data.
-pub const SRGB_DATA_SLOTS: &[&str] = &["_FurDyeMap", "_ParallaxTex"];
+pub const SRGB_DATA_SLOTS: &[&str] = &["_FurDyeMap", "_ParallaxTex", "_EmotionMap", "_MatcapTex"];
 
 /// Whether a texture slot holds sRGB colour (albedo, emission, dye) rather than linear data.
 #[must_use]

@@ -939,6 +939,7 @@ fn clips_for_other_skeletons_are_detected() {
 }
 
 mod npr {
+    use crate::extraction::rig::convert::{tangents, uses_outline_normal};
     use crate::extraction::rig::export::is_shadow_proxy;
     use crate::extraction::rig::lights::{euler_to_quat, normalize_tint, volume};
     use crate::extraction::rig::material::{
@@ -978,6 +979,76 @@ mod npr {
         assert!(is_srgb_slot("_BaseMap") && is_srgb_slot("_FurDyeMap"));
         assert!(TextureRole::Ramp.is_data() && TextureRole::Data.is_data());
         assert!(!TextureRole::BaseColor.is_data());
+    }
+
+    #[test]
+    fn face_hair_and_eye_slots_are_embedded() {
+        for slot in ["_EmotionMap", "_LineMap", "_SplitNormalMap", "_MatcapTex"] {
+            assert!(NPR_DATA_SLOTS.contains(&slot), "{slot}");
+        }
+        assert!(is_srgb_slot("_EmotionMap") && is_srgb_slot("_MatcapTex"));
+        assert!(!is_srgb_slot("_LineMap") && !is_srgb_slot("_SplitNormalMap"));
+    }
+
+    /// A quad in the XY plane facing +Z with u along +X and v along +Y: the tangent is +X,
+    /// and since `B = -w · (N × T)` has to point along +Y (where v grows), w is -1.
+    #[test]
+    fn tangents_follow_the_uv_layout() {
+        let positions = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let normals = [[0.0, 0.0, 1.0]; 4];
+        let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let triangles = [0, 1, 2, 0, 2, 3];
+        for t in tangents(&positions, &normals, &uvs, &triangles) {
+            assert!((t[0] - 1.0).abs() < 1e-6 && t[1].abs() < 1e-6 && t[2].abs() < 1e-6);
+            assert_eq!(t[3], -1.0);
+        }
+        // Mirrored UVs (u along -X) flip both the tangent and its handedness.
+        let mirrored = [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+        for t in tangents(&positions, &normals, &mirrored, &triangles) {
+            assert!((t[0] + 1.0).abs() < 1e-6);
+            assert_eq!(t[3], 1.0);
+        }
+        // Reversed winding changes nothing.
+        let reversed = [0, 2, 1, 0, 3, 2];
+        assert_eq!(
+            tangents(&positions, &normals, &uvs, &reversed),
+            tangents(&positions, &normals, &uvs, &triangles)
+        );
+    }
+
+    #[test]
+    fn tangents_survive_degenerate_input() {
+        let positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let normals = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        // Every vertex shares one UV, and one triangle indexes past the vertices.
+        let uvs = [[0.5, 0.5]; 3];
+        let out = tangents(&positions, &normals, &uvs, &[0, 1, 2, 0, 1, 9]);
+        assert_eq!(out.len(), 3);
+        for (t, n) in out.iter().zip(normals) {
+            let len = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "{t:?}");
+            assert!((t[0] * n[0] + t[1] * n[1] + t[2] * n[2]).abs() < 1e-5);
+            assert!(t[3] == 1.0 || t[3] == -1.0);
+        }
+    }
+
+    /// Liino: body, face, hair and cloth_02/06 carry the outline normal; cloth_05 smooths
+    /// but draws no outline, cloth_03 outlines along the plain normal, and iris has neither.
+    #[test]
+    fn outline_normals_need_smoothing_and_an_outline() {
+        let on = json!({"_OutlineAverageNormal": 1.0, "_EnableOutline": 1.0});
+        assert!(uses_outline_normal(Some(&on)));
+        let no_outline = json!({"_OutlineAverageNormal": 1.0, "_EnableOutline": 0.0});
+        assert!(!uses_outline_normal(Some(&no_outline)));
+        let plain = json!({"_OutlineAverageNormal": 0.0, "_EnableOutline": 1.0});
+        assert!(!uses_outline_normal(Some(&plain)));
+        assert!(!uses_outline_normal(Some(&json!({"_BumpScale": 1.0}))));
+        assert!(!uses_outline_normal(None));
     }
 
     #[test]
