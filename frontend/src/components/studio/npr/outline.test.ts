@@ -181,11 +181,22 @@ describe("baked outline normals", () => {
 	});
 });
 
-describe("hair in cast shadow", () => {
-	test("only hair scales its ramp shade by the shadow term", () => {
-		const at = NPR_FRAGMENT.indexOf("shadeK *= sh;");
+describe("hair shadow", () => {
+	test("hair has a single shadow tone; cloth keeps its deeper one", () => {
+		const at = NPR_FRAGMENT.indexOf("vec3 c = shadowCol;");
 		expect(at).toBeGreaterThan(0);
-		const guard = NPR_FRAGMENT.lastIndexOf("#ifdef", at);
+		const guard = NPR_FRAGMENT.lastIndexOf("#if", at);
 		expect(NPR_FRAGMENT.slice(guard, at)).toContain("#ifdef NPR_HAIR");
+		const rest = NPR_FRAGMENT.slice(at, NPR_FRAGMENT.indexOf("#endif", at));
+		expect(rest).toContain("#else");
+		expect(rest).toContain("deepShadow(shadowCol)");
+	});
+
+	test("a cast shadow puts out the hair's highlight band", () => {
+		const at = NPR_FRAGMENT.indexOf("texture2D(uSpecRamp, vec2(NdotH, 0.5))");
+		expect(at).toBeGreaterThan(0);
+		const added = NPR_FRAGMENT.slice(at, NPR_FRAGMENT.indexOf("#endif", at));
+		expect(added).toMatch(/color \+= band .*\* sh \*/);
 	});
 });
+})

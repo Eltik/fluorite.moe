@@ -620,12 +620,13 @@ void main() {
 	litK = min(ramp.a, min(pMask, sh));
 	float fill = frontA * pMask * sh;
 	vec3 litCol = base.rgb * ALBEDO_SCALE;
-	float shadeK = ramp.a;
 	#ifdef NPR_HAIR
-	// Hair under a cast shadow falls to its deepest tone; cloth does not.
-	shadeK *= sh;
+	// Hair has one shadow tone: against Warfarin Studio, hair turned from the
+	// light and hair under a cast shadow sit at the same lightness.
+	vec3 c = shadowCol;
+	#else
+	vec3 c = mix(deepShadow(shadowCol), shadowCol, clamp(ramp.a + fill, 0.0, 1.0));
 	#endif
-	vec3 c = mix(deepShadow(shadowCol), shadowCol, clamp(shadeK + fill, 0.0, 1.0));
 	c = mix(c, litCol, litK);
 	color = rampTint(c, ramp.rgb);
 	#elif defined(PBR_CLOTH)
@@ -734,9 +735,9 @@ void main() {
 	}
 	#endif
 	#if defined(NPR_HAIR) && defined(USE_SPEC_RAMP)
-	// Hair: a band from the spec ramp along N·H.
+	// Hair: a band from the spec ramp along N·H; a cast shadow puts it out.
 	vec3 band = texture2D(uSpecRamp, vec2(NdotH, 0.5)).rgb;
-	color += band * base.rgb * uSpecStrength * smoothstep(0.0, 0.2, NdotL) * uLightColor;
+	color += band * base.rgb * uSpecStrength * smoothstep(0.0, 0.2, NdotL) * sh * uLightColor;
 	#endif
 
 	#ifdef STOCKINGS
