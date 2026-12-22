@@ -23,7 +23,7 @@ import {
 	type WebGLRenderer,
 	ZeroFactor,
 } from "three";
-import { extrasOf, nprKind } from "@/components/studio/npr/extras";
+import { extrasOf, hasSlot, nprKind } from "@/components/studio/npr/extras";
 import { isNprMaterial } from "@/components/studio/npr/material";
 import {
 	getShadowTarget,
@@ -72,9 +72,11 @@ const eye = new Vector3();
 /**
  * Opaque skin / hair / cloth meshes cast. The mesh may already wear its NPR
  * variant (which carries no extras), so the original material is consulted
- * too; VFX, overlays and transparent passes never cast.
+ * too; VFX, overlays and transparent passes never cast. Fur cards do not
+ * either: the depth pass draws them as whole quads, which shades the body
+ * under them.
  */
-function casts(mesh: Mesh): boolean {
+export function casts(mesh: Mesh): boolean {
 	const current = Array.isArray(mesh.material)
 		? mesh.material
 		: [mesh.material];
@@ -88,8 +90,9 @@ function casts(mesh: Mesh): boolean {
 		: current;
 	return current.some((m: Material, i) => {
 		const source = original[i] ?? original[0];
-		const npr = isNprMaterial(m) || nprKind(extrasOf(source)?.shader) !== null;
-		return npr && !m.transparent;
+		const extras = extrasOf(source);
+		const npr = isNprMaterial(m) || nprKind(extras?.shader) !== null;
+		return npr && !m.transparent && !hasSlot(extras, "_ExtraAlphaMask");
 	});
 }
 

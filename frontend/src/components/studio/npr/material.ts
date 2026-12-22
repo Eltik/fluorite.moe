@@ -207,6 +207,14 @@ export function createNprMaterial(
 			? 0
 			: s.alphaTest;
 
+	// Fur cards carry their strand shapes in a mask of their own.
+	const extraAlpha = alphaTest > 0 ? tex("_ExtraAlphaMask") : null;
+
+	// Dyed fur: the base map is a shared strand texture and the colour comes
+	// from the dye map (Purrche's hat has a black base colour).
+	const furDye =
+		on("_UseCharacterFur") && on("_FurDyeEnable") ? tex("_FurDyeMap") : null;
+
 	const defines: Record<string, string> = {};
 	defines[`NPR_${kind.toUpperCase()}`] = "";
 	if (map) defines.HAS_MAP = "";
@@ -230,6 +238,8 @@ export function createNprMaterial(
 	if (parallax) defines.PARALLAX = "";
 	if (hairShift) defines.HAIR_BAND = "";
 	if (hairLine) defines.HAIR_LINE = "";
+	if (extraAlpha) defines.EXTRA_ALPHA = "";
+	if (furDye) defines.FUR_DYE = "";
 
 	const baseColor = colorOf(extras, "_BaseColor");
 	const emission = colorOf(extras, "_EmissionColor");
@@ -249,6 +259,9 @@ export function createNprMaterial(
 			},
 			uOpacity: { value: (s.opacity ?? 1) * (baseColor?.alpha ?? 1) },
 			uAlphaTest: { value: alphaTest },
+			uExtraAlpha: { value: extraAlpha ?? fill },
+			uFurDye: { value: furDye ?? fill },
+			uFurDyeIntensity: { value: f("_FurDyeIntensity", 1) },
 			uDiffRamp: { value: diffRamp ?? fill },
 			uSpecRamp: { value: specRamp ?? fill },
 			uMetalGloss: { value: pMap ?? fill },

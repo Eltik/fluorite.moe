@@ -20,7 +20,7 @@ import {
 	STOCKING_SHEEN_SPECULAR,
 } from "@/components/studio/npr/material";
 import { EYE_GAIN } from "@/components/studio/npr/rig";
-import { NPR_FRAGMENT } from "@/components/studio/npr/shaders";
+import { NPR_FRAGMENT, NPR_VERTEX } from "@/components/studio/npr/shaders";
 
 /** A loaded game material: extras in userData, resolved data textures beside them. */
 function gameMaterial(
@@ -305,5 +305,49 @@ describe("createEyeMaterial", () => {
 		expect(material.color.b).toBeCloseTo(0.1 * EYE_GAIN, 6);
 		expect(material.toneMapped).toBe(false);
 		expect(material.customProgramCacheKey()).toBe("npr-eye");
+	});
+});
+
+describe("fur", () => {
+	test("a fur card is cut from its own mask on the second UV set", () => {
+		const source = gameMaterial({ _EnableAlphaTest: 1 }, ["_ExtraAlphaMask"]);
+		source.alphaTest = 0.5;
+		const material = build(source, "cloth");
+		expect(material.defines.EXTRA_ALPHA).toBeDefined();
+		expect(material.uniforms.uExtraAlpha.value).toBe(
+			source.userData.nprTextures._ExtraAlphaMask,
+		);
+		expect(NPR_FRAGMENT).toContain("base.a *= texture2D(uExtraAlpha, vUv2).r;");
+		expect(NPR_VERTEX).toContain("vUv2 = uv1;");
+	});
+
+	test("a mask on a material that does not alpha test is ignored", () => {
+		const source = gameMaterial({ _EnableAlphaTest: 0 }, ["_ExtraAlphaMask"]);
+		source.alphaTest = 0.5;
+		expect(build(source, "cloth").defines.EXTRA_ALPHA).toBeUndefined();
+	});
+
+	test("dyed fur takes its colour from the dye map, by the dye's intensity", () => {
+		const source = gameMaterial(
+			{ _UseCharacterFur: 1, _FurDyeEnable: 1, _FurDyeIntensity: 0.6 },
+			["_FurDyeMap"],
+			{ _BaseColor: [0, 0, 0, 1] },
+		);
+		const material = build(source, "cloth");
+		expect(material.defines.FUR_DYE).toBeDefined();
+		expect(material.uniforms.uFurDye.value).toBe(
+			source.userData.nprTextures._FurDyeMap,
+		);
+		expect(material.uniforms.uFurDyeIntensity.value).toBeCloseTo(0.6);
+		expect(NPR_FRAGMENT).toContain(
+			"base.rgb = mix(base.rgb, texture2D(uFurDye, uv).rgb, uFurDyeIntensity);",
+		);
+	});
+
+	test("fur without the dye switch, or a dye map on plain cloth, is left alone", () => {
+		const undyed = gameMaterial({ _UseCharacterFur: 1 }, ["_FurDyeMap"]);
+		expect(build(undyed, "cloth").defines.FUR_DYE).toBeUndefined();
+		const cloth = gameMaterial({ _FurDyeEnable: 1 }, ["_FurDyeMap"]);
+		expect(build(cloth, "cloth").defines.FUR_DYE).toBeUndefined();
 	});
 });

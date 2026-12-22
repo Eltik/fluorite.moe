@@ -43,6 +43,13 @@ vec4 sampleBase(vec2 uv) {
 	#ifdef HAS_MAP
 	base *= texture2D(uMap, uv, MAP_LOD_BIAS);
 	#endif
+	#ifdef FUR_DYE
+	base.rgb = mix(base.rgb, texture2D(uFurDye, uv).rgb, uFurDyeIntensity);
+	#endif
+	#ifdef EXTRA_ALPHA
+	// Fur cards: the strands are cut from a mask laid out on the second UV set.
+	base.a *= texture2D(uExtraAlpha, vUv2).r;
+	#endif
 	return base;
 }
 `;
@@ -53,9 +60,16 @@ export const NPR_VERTEX = /* glsl */ `
 varying vec2 vUv;
 varying vec3 vNormalW;
 varying vec3 vPosW;
+#ifdef EXTRA_ALPHA
+attribute vec2 uv1;
+varying vec2 vUv2;
+#endif
 
 void main() {
 	vUv = uv;
+	#ifdef EXTRA_ALPHA
+	vUv2 = uv1;
+	#endif
 	vec3 objectNormal = vec3(normal);
 	#include <skinbase_vertex>
 	#include <skinnormal_vertex>
@@ -73,6 +87,14 @@ const NPR_FRAGMENT_HEAD = /* glsl */ `
 uniform sampler2D uMap;
 uniform vec3 uBaseColor;
 uniform float uOpacity;
+#ifdef EXTRA_ALPHA
+uniform sampler2D uExtraAlpha;
+varying vec2 vUv2;
+#endif
+#ifdef FUR_DYE
+uniform sampler2D uFurDye;
+uniform float uFurDyeIntensity;
+#endif
 uniform float uAlphaTest;
 uniform sampler2D uDiffRamp;
 uniform sampler2D uSpecRamp;
