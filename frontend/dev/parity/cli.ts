@@ -185,6 +185,12 @@ async function transportTimes(page: Page): Promise<TransportTime | null> {
 	return { at, total };
 }
 
+/** Passes of Warfarin's idle loop to see before it is paused. */
+const IDLE_WRAPS = 2;
+
+/** How many times a seek on Warfarin's transport bar is sent before giving up. */
+const SEEK_ATTEMPTS = 3;
+
 async function captureTheirs(page: Page, o: Options): Promise<void> {
 	await page.goto(`https://studio.warfarin.wiki/char?id=${o.id}`);
 	// Welcome and changelog notices, one after the other, when there are any.
@@ -199,21 +205,26 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 	}
 	// The page opens on the overview's entrance, sometimes more than one
 	// clip of it, and falls into its idle loop: the first clip to wrap around.
-	const deadline = Date.now() + 120_000;
+	// The entrance is still fading out during the first pass of a short loop
+	// (chr_0026_lastrite: a 2.5 s loop under a longer fade), and a pause would
+	// freeze that blend, so the still waits for the loop to come round again.
+	const deadline = Date.now() + 180_000;
 	let before: TransportTime | null = null;
 	let now: TransportTime = { at: 0, total: 0 };
-	let idle = false;
-	while (!idle && Date.now() < deadline) {
+	let wraps = 0;
+	while (wraps < IDLE_WRAPS && Date.now() < deadline) {
 		await page.waitForTimeout(250);
 		const read = await transportTimes(page);
 		if (!read || read.total === 0) continue;
+		if (before && read.total !== before.total) wraps = 0;
+		if (wrappedAround(before, read)) wraps++;
 		now = read;
-		idle = wrappedAround(before, read);
 		before = read;
 	}
+	const idle = wraps >= IDLE_WRAPS;
 	if (!idle) {
 		throw new Error(
-			`Warfarin: no clip looped within two minutes (last seen ${now.at}s of ${now.total}s): the idle may be longer than that, or the page is paused`,
+			`Warfarin: no clip looped twice within three minutes (last seen ${now.at}s of ${now.total}s): the idle may be longer than that, or the page is paused`,
 		);
 	}
 	if (o.time > now.total + TIME_TOLERANCE) {
@@ -222,30 +233,37 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 		);
 	}
 	await page.getByRole("button", { name: "Pause", exact: true }).click();
-	await page.evaluate(
-		({ time, total }) => {
-			const seek = document.querySelector<HTMLInputElement>(
-				'input[aria-label="Seek"]',
-			);
-			if (!seek) throw new Error("no seek slider");
-			const min = Number(seek.min || 0);
-			const max = Number(seek.max || 100);
-			const value = min + (max - min) * Math.min(time / total, 1);
-			const setter = Object.getOwnPropertyDescriptor(
-				HTMLInputElement.prototype,
-				"value",
-			)?.set;
-			setter?.call(seek, String(value));
-			seek.dispatchEvent(new Event("input", { bubbles: true }));
-			seek.dispatchEvent(new Event("change", { bubbles: true }));
-		},
-		{ time: o.time, total: now.total },
-	);
-	await page.waitForTimeout(500);
-	const landed = await transportTimes(page);
+	// A seek sent while the page is still acting on the pause is dropped (seen
+	// when the pause lands as a short idle wraps), so it is sent until it takes.
+	let landed: TransportTime | null = null;
+	for (let attempt = 0; attempt < SEEK_ATTEMPTS; attempt++) {
+		await page.waitForTimeout(300);
+		await page.evaluate(
+			({ time, total }) => {
+				const seek = document.querySelector<HTMLInputElement>(
+					'input[aria-label="Seek"]',
+				);
+				if (!seek) throw new Error("no seek slider");
+				const min = Number(seek.min || 0);
+				const max = Number(seek.max || 100);
+				const value = min + (max - min) * Math.min(time / total, 1);
+				const setter = Object.getOwnPropertyDescriptor(
+					HTMLInputElement.prototype,
+					"value",
+				)?.set;
+				setter?.call(seek, String(value));
+				seek.dispatchEvent(new Event("input", { bubbles: true }));
+				seek.dispatchEvent(new Event("change", { bubbles: true }));
+			},
+			{ time: o.time, total: now.total },
+		);
+		await page.waitForTimeout(500);
+		landed = await transportTimes(page);
+		if (landed && Math.abs(landed.at - o.time) <= TIME_TOLERANCE) break;
+	}
 	if (!landed || Math.abs(landed.at - o.time) > TIME_TOLERANCE) {
 		throw new Error(
-			`Warfarin: asked for ${o.time}s, the transport bar shows ${landed?.at}s`,
+			`Warfarin: asked for ${o.time}s, the transport bar shows ${landed?.at}s after ${SEEK_ATTEMPTS} seeks`,
 		);
 	}
 	await page.getByRole("button", { name: "Backgrounds", exact: true }).click();
