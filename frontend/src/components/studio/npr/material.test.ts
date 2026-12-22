@@ -132,6 +132,22 @@ describe("createNprMaterial", () => {
 	});
 });
 
+describe("normal maps", () => {
+	test("a material with a normal map shades with it, at its own bump scale", () => {
+		const source = gameMaterial({ _BumpScale: 0.6 }, []);
+		source.normalMap = new DataTexture(new Uint8Array(4), 1, 1);
+		const material = build(source, "cloth");
+		expect(material.defines.NORMAL_MAP).toBe("");
+		expect(material.uniforms.uNormalMap.value).toBe(source.normalMap);
+		expect(material.uniforms.uNormalScale.value).toBeCloseTo(0.6, 6);
+	});
+
+	test("a material without one keeps its mesh normals", () => {
+		const material = build(gameMaterial({}, []), "cloth");
+		expect(material.defines.NORMAL_MAP).toBeUndefined();
+	});
+});
+
 describe("createEyeMaterial", () => {
 	test("an iris is its base map through the eye gain, with no glow or matcap", () => {
 		// Both were measured against Warfarin at double density and lost.

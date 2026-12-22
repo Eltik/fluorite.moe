@@ -93,6 +93,10 @@ uniform float uAlphaPremul;
 uniform sampler2D uEmissionMap;
 uniform vec3 uEmissionColor;
 uniform vec3 uParallaxGlow;
+#ifdef NORMAL_MAP
+uniform sampler2D uNormalMap;
+uniform float uNormalScale;
+#endif
 // Shared light rig (see rig.ts).
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
@@ -452,6 +456,27 @@ void main() {
 	vec3 N = normalize(vNormalW);
 	#ifdef DOUBLE_SIDED
 	N *= gl_FrontFacing ? 1.0 : -1.0;
+	#endif
+	#ifdef NORMAL_MAP
+	{
+		// Tangent frame from screen-space derivatives, so models exported
+		// without tangents shade the same.
+		vec3 q0 = dFdx(vPosW);
+		vec3 q1 = dFdy(vPosW);
+		vec2 st0 = dFdx(vUv);
+		vec2 st1 = dFdy(vUv);
+		vec3 q1perp = cross(q1, N);
+		vec3 q0perp = cross(N, q0);
+		vec3 T = q1perp * st0.x + q0perp * st1.x;
+		vec3 B = q1perp * st0.y + q0perp * st1.y;
+		float det = max(dot(T, T), dot(B, B));
+		float inv = det > 0.0 ? inversesqrt(det) : 0.0;
+		vec3 m = texture2D(uNormalMap, vUv).xyz * 2.0 - 1.0;
+		// Green is flipped: with a derivative frame the bitangent runs along
+		// the flipped V the exporter writes.
+		m.xy *= vec2(uNormalScale, -uNormalScale);
+		N = normalize(T * (inv * m.x) + B * (inv * m.y) + N * m.z);
+	}
 	#endif
 	vec3 L = normalize(uLightDir);
 	vec3 V = normalize(cameraPosition - vPosW);

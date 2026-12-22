@@ -157,6 +157,8 @@ export function createNprMaterial(
 			: null;
 	const hairLine = hairShift && on("_UseLineMap") ? tex("_LineMap") : null;
 
+	const normalMap = s.normalMap ?? null;
+
 	// The moving layer under a glossy shell (its flow texture is a VFX asset
 	// the exporter leaves out); its colour still lifts the surface.
 	const parallax =
@@ -180,6 +182,7 @@ export function createNprMaterial(
 	const defines: Record<string, string> = {};
 	defines[`NPR_${kind.toUpperCase()}`] = "";
 	if (map) defines.HAS_MAP = "";
+	if (normalMap) defines.NORMAL_MAP = "";
 	if (alphaTest > 0) defines.ALPHA_TEST = "";
 	if (transparent) defines.TRANSPARENT = "";
 	if (diffRamp) defines.USE_DIFF_RAMP = "";
@@ -254,6 +257,8 @@ export function createNprMaterial(
 			...(faceUniforms ?? createFaceUniforms()),
 			uAlphaPremul: { value: alphaPremul },
 			uEmissionMap: { value: emissionMap ?? fill },
+			uNormalMap: { value: normalMap },
+			uNormalScale: { value: f("_BumpScale", 1) },
 			uParallaxGlow: {
 				value: (parallax?.clone() ?? new Color(0, 0, 0)).multiplyScalar(
 					PARALLAX_GLOW,
