@@ -152,16 +152,16 @@ export const RIG = {
 /**
  * Gains on the key light per kind of surface, and on the wrap lights. They
  * are measured, not derived: the values that bring each kind's lightness in
- * line with Warfarin Studio under the parity harness (`dev/parity`). Skin and
- * hair are fitted on chr_0035_liino, chr_0005_chen and chr_0004_pelica;
- * cloth on those three and twelve more operators, whose optimum sits a
+ * line with Warfarin Studio under the parity harness (`dev/parity`). Skin is
+ * fitted on chr_0035_liino, chr_0005_chen and chr_0004_pelica; cloth and
+ * hair on those three and twelve more operators, whose optimum sits a
  * little above the three's own. Without them cloth and skin render 10 to 16 L* too dark while the wrap
  * lights, which sit a hand's width from the face, overlight it to
  * compensate. The gain rides on the light colour, so it scales the ambient
  * and specular terms with the diffuse one; it was fitted on the whole
  * picture, not on the diffuse term alone.
  */
-export const KEY_GAIN = { cloth: 1.86, skin: 1.75, hair: 1.36 } as const;
+export const KEY_GAIN = { cloth: 1.86, skin: 1.75, hair: 1.41 } as const;
 export const WRAP_GAIN = 0.2;
 /** The same for the unlit iris and brow materials: a gain on their albedo. */
 export const EYE_GAIN = 2.3;
