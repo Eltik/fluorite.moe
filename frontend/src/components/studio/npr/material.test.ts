@@ -17,6 +17,7 @@ import {
 	STOCKING_COVER,
 	STOCKING_SHEEN,
 	STOCKING_SHEEN_GREY,
+	STOCKING_SHEEN_SPECULAR,
 } from "@/components/studio/npr/material";
 import { EYE_GAIN } from "@/components/studio/npr/rig";
 import { NPR_FRAGMENT } from "@/components/studio/npr/shaders";
@@ -56,7 +57,11 @@ const build = (source: MeshStandardMaterial, kind: "cloth" | "hair") =>
 describe("createNprMaterial", () => {
 	test("shades stockings when the mask is embedded", () => {
 		const source = gameMaterial(
-			{ _SilkStockings: 1, _SilkStockingsMinAffect: 0.05 },
+			{
+				_SilkStockings: 1,
+				_SilkStockingsAdvance: 1,
+				_SilkStockingsMinAffect: 0.05,
+			},
 			["_SilkStockingsMask"],
 		);
 		const material = build(source, "cloth");
@@ -102,9 +107,51 @@ describe("createNprMaterial", () => {
 		expect(NPR_FRAGMENT).toContain("texture2D(uMap, uv, MAP_LOD_BIAS)");
 	});
 
-	test("leaves stockings alone on a model exported without the mask", () => {
-		const material = build(gameMaterial({ _SilkStockings: 1 }, []), "cloth");
-		expect(material.defines.STOCKINGS).toBeUndefined();
+	test("plain stockings have no mask: the whole material is fabric", () => {
+		const material = build(
+			gameMaterial(
+				{
+					_SilkStockings: 1,
+					_SilkStockingsMinAffect: 0.1,
+					_SilkStockingsMaxAffect: 0.8,
+				},
+				[],
+			),
+			"cloth",
+		);
+		expect(material.defines.STOCKINGS).toBe("");
+		const mask = material.uniforms.uStockMask.value as DataTexture;
+		expect(Array.from(mask.image.data as Uint8Array).slice(0, 3)).toEqual([
+			0, 0, 0,
+		]);
+		// Square on they cover by the material's minimum, at the edge its maximum.
+		const affect = material.uniforms.uStockAffect.value as Vector2;
+		expect(affect.x).toBeCloseTo(0.1, 6);
+		expect(affect.y).toBeCloseTo(0.8, 6);
+	});
+
+	test("a stocking's sheen follows its specular intensity", () => {
+		const sheen = (specular: number | undefined) => {
+			const floats: Record<string, number> = { _SilkStockings: 1 };
+			if (specular !== undefined) floats._SilkStockingsSpecularInt = specular;
+			const material = build(gameMaterial(floats, []), "cloth");
+			return (material.uniforms.uStockSheen.value as Color).g;
+		};
+		const full = sheen(STOCKING_SHEEN_SPECULAR);
+		expect(full).toBeGreaterThan(0);
+		expect(sheen(STOCKING_SHEEN_SPECULAR / 10)).toBeCloseTo(full / 10, 6);
+		expect(sheen(0)).toBe(0);
+		// Never brighter than the measured stocking, and unset means measured.
+		expect(sheen(STOCKING_SHEEN_SPECULAR * 3)).toBeCloseTo(full, 6);
+		expect(sheen(undefined)).toBeCloseTo(full, 6);
+	});
+
+	test("stockings close up toward the edge of the leg", () => {
+		const falloff = Number(
+			/#define STOCK_FALLOFF ([\d.]+)/.exec(NPR_FRAGMENT)?.[1],
+		);
+		expect(falloff).toBeGreaterThan(0);
+		expect(NPR_FRAGMENT).toContain("pow(stockEdge, STOCK_FALLOFF)");
 	});
 
 	test("ignores a mask on a material that is not a stocking", () => {

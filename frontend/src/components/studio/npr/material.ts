@@ -44,6 +44,7 @@ import {
 	TONE_CURVE_GLSL,
 } from "@/components/studio/npr/shaders";
 import {
+	blackTexture,
 	fallbackHairSpecRamp,
 	fallbackRamp,
 	placeholderTexture,
@@ -79,16 +80,22 @@ export const FACE_SATURATION = 1.22;
 /**
  * How bright the stocking's sheen is at a grazing angle, as a share of the
  * material's dry colour. Measured against Warfarin Studio with the parity
- * harness on chr_0035_liino.
+ * harness on chr_0035_liino, whose stockings have the specular intensity
+ * below; a material with less gets proportionally less.
  */
 export const STOCKING_SHEEN = 0.36;
+export const STOCKING_SHEEN_SPECULAR = 4;
 /**
  * How far the sheen is pulled from the dry colour toward its own grey: the
  * game's blue-grey reads too blue over the little skin the weave lets
  * through. Same measurement.
  */
 export const STOCKING_SHEEN_GREY = 0.5;
-/** How far the fabric hides the skin seen square on; same measurement. */
+/**
+ * How far an advanced stocking (the kind with a mask) hides the skin seen
+ * square on; same measurement. Plain stockings have no mask and use the
+ * material's own minimum and maximum instead.
+ */
 export const STOCKING_COVER = 1;
 
 /**
@@ -163,8 +170,12 @@ export function createNprMaterial(
 			? (tex("_EmissionMap") ?? s.emissiveMap ?? null)
 			: null;
 
+	// Plain stockings ship no mask: the whole material is fabric, which is
+	// what a mask of 0 says.
 	const stockMask =
-		kind === "cloth" && on("_SilkStockings") ? tex("_SilkStockingsMask") : null;
+		kind === "cloth" && on("_SilkStockings")
+			? (tex("_SilkStockingsMask") ?? blackTexture())
+			: null;
 
 	// The hair's shine band: the split normal map's alpha runs along each
 	// strand of the fringe, the line map breaks the band into streaks.
@@ -297,10 +308,15 @@ export function createNprMaterial(
 			},
 			uStockSheen: { value: stockingSheen(extras) },
 			uStockAffect: {
-				value: new Vector2(
-					STOCKING_COVER,
-					Math.max(STOCKING_COVER, 1 - f("_SilkStockingsMinAffect", 0.05)),
-				),
+				value: on("_SilkStockingsAdvance")
+					? new Vector2(
+							STOCKING_COVER,
+							Math.max(STOCKING_COVER, 1 - f("_SilkStockingsMinAffect", 0.05)),
+						)
+					: new Vector2(
+							f("_SilkStockingsMinAffect", 0),
+							f("_SilkStockingsMaxAffect", 0.9),
+						),
 			},
 			uLightDir: rigUniforms.uLightDir,
 			uLightColor:
@@ -404,7 +420,17 @@ function stockingSheen(extras: MaterialExtras): Color {
 	const grey = dry.r * 0.2126 + dry.g * 0.7152 + dry.b * 0.0722;
 	return dry
 		.lerp(new Color(grey, grey, grey), STOCKING_SHEEN_GREY)
-		.multiplyScalar(STOCKING_SHEEN);
+		.multiplyScalar(
+			STOCKING_SHEEN *
+				Math.min(
+					1,
+					floatOf(
+						extras,
+						"_SilkStockingsSpecularInt",
+						STOCKING_SHEEN_SPECULAR,
+					) / STOCKING_SHEEN_SPECULAR,
+				),
+		);
 }
 
 export function isNprMaterial(material: Material): material is ShaderMaterial {

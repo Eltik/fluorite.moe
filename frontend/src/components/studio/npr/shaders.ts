@@ -255,6 +255,11 @@ const float ENV_PANEL_COS = 0.85;
 ${BASE_SAMPLE_GLSL}
 ${TONE_CURVE_GLSL}
 
+// How fast a stocking closes up toward the leg's edge. Measured on the three
+// operators with plain stockings that could be compared (chr_0004_pelica,
+// chr_0011_seraph, chr_0025_ardelia): each asks for a different value, and
+// this is the widest that leaves none of them worse than no effect at all.
+#define STOCK_FALLOFF 1.5
 // The mask is a weave, never fully closed: this much gain closes it.
 #define STOCK_DENSITY 1.15
 #define STOCK_SHADOW_FLOOR 0.3
@@ -499,7 +504,7 @@ void main() {
 	float stockOn = clamp((1.0 - texture2D(uStockMask, vUv).r) * STOCK_DENSITY, 0.0, 1.0);
 	float stockEdge = 1.0 - NdotV;
 	base.rgb = mix(base.rgb, uStockColor,
-		stockOn * mix(uStockAffect.x, uStockAffect.y, stockEdge * stockEdge));
+		stockOn * mix(uStockAffect.x, uStockAffect.y, pow(stockEdge, STOCK_FALLOFF)));
 	#endif
 	#if defined(HAS_P_MAP)
 	// r = metallic, g = specular, b = shadow/AO mask, a = smoothness.
