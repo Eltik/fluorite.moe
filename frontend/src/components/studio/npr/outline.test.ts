@@ -9,7 +9,12 @@ import {
 	SkinnedMesh,
 	Uint16BufferAttribute,
 } from "three";
-import { createNprOutline } from "@/components/studio/npr/outline";
+import {
+	BAKED_NORMAL,
+	bakedOutlineNormals,
+	createNprOutline,
+} from "@/components/studio/npr/outline";
+import { NPR_FRAGMENT } from "@/components/studio/npr/shaders";
 
 function skinnedTriangle(material: MeshStandardMaterial): SkinnedMesh {
 	const geometry = new BufferGeometry();
@@ -66,5 +71,81 @@ describe("createNprOutline", () => {
 		const source = gameMaterial({ _EnableOutline: 1 });
 		source.transparent = true;
 		expect(createNprOutline(skinnedTriangle(source), [source])).toBeNull();
+	});
+});
+
+/** A triangle facing +Z with tangent +X: bitangent is +Y times handedness. */
+function withBaked(
+	mesh: SkinnedMesh,
+	baked: number[],
+	handedness = 1,
+): SkinnedMesh {
+	const tangents = [0, 1, 2].flatMap(() => [1, 0, 0, handedness]);
+	mesh.geometry.setAttribute(
+		"tangent",
+		new Float32BufferAttribute(tangents, 4),
+	);
+	mesh.geometry.setAttribute(
+		BAKED_NORMAL,
+		new Float32BufferAttribute(baked, 2),
+	);
+	return mesh;
+}
+
+describe("baked outline normals", () => {
+	const flags = { _EnableOutline: 1, _OutlineAverageNormal: 1 };
+
+	test("decode from tangent space, with the handedness on the bitangent", () => {
+		const mesh = withBaked(
+			skinnedTriangle(gameMaterial(flags)),
+			[0, 0, 0.6, 0, 0, 0.6],
+			-1,
+		);
+		const out = bakedOutlineNormals(mesh.geometry) as Float32Array;
+		expect(Array.from(out.slice(0, 3))).toEqual([0, 0, 1]);
+		expect(out[3]).toBeCloseTo(0.6, 6);
+		expect(out[4]).toBeCloseTo(0, 6);
+		expect(out[5]).toBeCloseTo(0.8, 6);
+		expect(out[6]).toBeCloseTo(0, 6);
+		expect(out[7]).toBeCloseTo(-0.6, 6);
+		expect(out[8]).toBeCloseTo(0.8, 6);
+	});
+
+	test("the hull extrudes along them when the material asks for averaged normals", () => {
+		const source = gameMaterial(flags);
+		const mesh = withBaked(skinnedTriangle(source), [0.6, 0, 0.6, 0, 0.6, 0]);
+		const hull = createNprOutline(mesh, [source]);
+		const smooth = hull?.geometry.attributes.smoothNormal;
+		expect(smooth?.getX(0)).toBeCloseTo(0.6, 6);
+		expect(smooth?.getZ(0)).toBeCloseTo(0.8, 6);
+	});
+
+	test("a material without the flag keeps position-averaged normals: the channel holds other data", () => {
+		const source = gameMaterial({ _EnableOutline: 1 });
+		const mesh = withBaked(skinnedTriangle(source), [0.6, 0, 0.6, 0, 0.6, 0]);
+		const hull = createNprOutline(mesh, [source]);
+		expect(hull?.geometry.attributes.smoothNormal.getX(0)).toBe(0);
+		expect(hull?.geometry.attributes.smoothNormal.getZ(0)).toBe(1);
+	});
+
+	test("a model exported without tangents falls back to averaged normals", () => {
+		const source = gameMaterial(flags);
+		const mesh = skinnedTriangle(source);
+		mesh.geometry.setAttribute(
+			BAKED_NORMAL,
+			new Float32BufferAttribute([0.6, 0, 0.6, 0, 0.6, 0], 2),
+		);
+		expect(bakedOutlineNormals(mesh.geometry)).toBeNull();
+		const hull = createNprOutline(mesh, [source]);
+		expect(hull?.geometry.attributes.smoothNormal.getZ(0)).toBe(1);
+	});
+});
+
+describe("hair in cast shadow", () => {
+	test("only hair scales its ramp shade by the shadow term", () => {
+		const at = NPR_FRAGMENT.indexOf("shadeK *= sh;");
+		expect(at).toBeGreaterThan(0);
+		const guard = NPR_FRAGMENT.lastIndexOf("#ifdef", at);
+		expect(NPR_FRAGMENT.slice(guard, at)).toContain("#ifdef NPR_HAIR");
 	});
 });

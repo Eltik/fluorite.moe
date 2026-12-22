@@ -605,7 +605,12 @@ void main() {
 	litK = min(ramp.a, min(pMask, sh));
 	float fill = frontA * pMask * sh;
 	vec3 litCol = base.rgb * ALBEDO_SCALE;
-	vec3 c = mix(deepShadow(shadowCol), shadowCol, clamp(ramp.a + fill, 0.0, 1.0));
+	float shadeK = ramp.a;
+	#ifdef NPR_HAIR
+	// Hair under a cast shadow falls to its deepest tone; cloth does not.
+	shadeK *= sh;
+	#endif
+	vec3 c = mix(deepShadow(shadowCol), shadowCol, clamp(shadeK + fill, 0.0, 1.0));
 	c = mix(c, litCol, litK);
 	color = rampTint(c, ramp.rgb);
 	#elif defined(PBR_CLOTH)

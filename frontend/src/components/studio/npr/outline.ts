@@ -31,9 +31,69 @@ import { placeholderTexture } from "@/components/studio/npr/textures";
 
 export const SMOOTH_NORMAL = "smoothNormal";
 
-/** Adds averaged normals (positions matched at 1e-5) to a geometry once. */
-export function ensureSmoothNormals(geometry: BufferGeometry): void {
+/** The exporter's name for the game's baked outline normals, as three loads it. */
+export const BAKED_NORMAL = "_outline_normal";
+
+/**
+ * The game's own outline normals: a tangent-space direction (x along the
+ * tangent, y along the bitangent, z rebuilt) baked per vertex. Null when the
+ * model was exported without them or without tangents.
+ */
+export function bakedOutlineNormals(
+	geometry: BufferGeometry,
+): Float32Array | null {
+	const baked = geometry.attributes[BAKED_NORMAL] as
+		| BufferAttribute
+		| undefined;
+	const nrm = geometry.attributes.normal as BufferAttribute | undefined;
+	const tan = geometry.attributes.tangent as BufferAttribute | undefined;
+	if (!baked || !nrm || !tan || tan.itemSize < 4) return null;
+	const out = new Float32Array(nrm.count * 3);
+	for (let i = 0; i < nrm.count; i++) {
+		const nx = nrm.getX(i);
+		const ny = nrm.getY(i);
+		const nz = nrm.getZ(i);
+		const tx = tan.getX(i);
+		const ty = tan.getY(i);
+		const tz = tan.getZ(i);
+		const w = tan.getW(i);
+		const x = baked.getX(i);
+		const y = baked.getY(i);
+		const z = Math.sqrt(Math.max(1 - x * x - y * y, 0));
+		// Bitangent = (normal × tangent) · handedness.
+		const bx = (ny * tz - nz * ty) * w;
+		const by = (nz * tx - nx * tz) * w;
+		const bz = (nx * ty - ny * tx) * w;
+		const ox = tx * x + bx * y + nx * z;
+		const oy = ty * x + by * y + ny * z;
+		const oz = tz * x + bz * y + nz * z;
+		const len = Math.hypot(ox, oy, oz);
+		const ok = len > 1e-6;
+		out[i * 3] = ok ? ox / len : nx;
+		out[i * 3 + 1] = ok ? oy / len : ny;
+		out[i * 3 + 2] = ok ? oz / len : nz;
+	}
+	return out;
+}
+
+/**
+ * Adds the outline's extrusion normals to a geometry once: the game's baked
+ * ones when `baked` asks for them and the model has them, else normals
+ * averaged across coincident vertices (positions matched at 1e-5).
+ */
+export function ensureSmoothNormals(
+	geometry: BufferGeometry,
+	baked = false,
+): void {
 	if (geometry.attributes[SMOOTH_NORMAL]) return;
+	const fromGame = baked ? bakedOutlineNormals(geometry) : null;
+	if (fromGame) {
+		geometry.setAttribute(
+			SMOOTH_NORMAL,
+			new Float32BufferAttribute(fromGame, 3),
+		);
+		return;
+	}
 	const pos = geometry.attributes.position as BufferAttribute | undefined;
 	const nrm = geometry.attributes.normal as BufferAttribute | undefined;
 	if (!pos || !nrm) return;
@@ -131,7 +191,12 @@ export function createNprOutline(
 			: null;
 	});
 	if (!materials.some(Boolean)) return null;
-	ensureSmoothNormals(mesh.geometry);
+	const baked = sources.some((m) => {
+		const extras = extrasOf(m);
+		if (!extras || !wantsOutline(m, extras)) return false;
+		return flagOf(extras, "_OutlineAverageNormal");
+	});
+	ensureSmoothNormals(mesh.geometry, baked);
 	const resolved = materials.map((m) => {
 		if (m) return m;
 		const hidden = new ShaderMaterial({ visible: false });
