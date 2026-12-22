@@ -11,8 +11,11 @@ import {
 	createNprMaterial,
 	PARALLAX_GLOW,
 	STOCKING_COVER,
+	STOCKING_SHEEN,
+	STOCKING_SHEEN_GREY,
 } from "@/components/studio/npr/material";
 import { EYE_GAIN } from "@/components/studio/npr/rig";
+import { NPR_FRAGMENT } from "@/components/studio/npr/shaders";
 
 /** A loaded game material: extras in userData, resolved data textures beside them. */
 function gameMaterial(
@@ -60,6 +63,30 @@ describe("createNprMaterial", () => {
 		const affect = material.uniforms.uStockAffect.value as Vector2;
 		expect(affect.x).toBe(STOCKING_COVER);
 		expect(affect.y).toBeGreaterThanOrEqual(affect.x);
+	});
+
+	test("the stocking sheen is the dry colour pulled halfway to its grey", () => {
+		const source = gameMaterial({ _SilkStockings: 1 }, ["_SilkStockingsMask"], {
+			_SilkStockingsDryColor: [0.2, 0.5, 0.9, 1],
+		});
+		const dry = linear(source, "_SilkStockingsDryColor");
+		const grey = dry.r * 0.2126 + dry.g * 0.7152 + dry.b * 0.0722;
+		const sheen = build(source, "cloth").uniforms.uStockSheen.value as Color;
+		const want = (channel: number) =>
+			(channel + (grey - channel) * STOCKING_SHEEN_GREY) * STOCKING_SHEEN;
+		expect(sheen.r).toBeCloseTo(want(dry.r), 6);
+		expect(sheen.g).toBeCloseTo(want(dry.g), 6);
+		expect(sheen.b).toBeCloseTo(want(dry.b), 6);
+		expect(sheen.b).toBeGreaterThan(sheen.r);
+	});
+
+	test("the stocking sheen dims under a cast shadow without going out", () => {
+		const floor = Number(
+			/#define STOCK_SHADOW_FLOOR ([\d.]+)/.exec(NPR_FRAGMENT)?.[1],
+		);
+		expect(floor).toBeGreaterThan(0);
+		expect(floor).toBeLessThan(1);
+		expect(NPR_FRAGMENT).toContain("mix(STOCK_SHADOW_FLOOR, 1.0, sh)");
 	});
 
 	test("leaves stockings alone on a model exported without the mask", () => {

@@ -70,7 +70,13 @@ const PBR_EXCLUDES = [
  * material's dry colour. Measured against Warfarin Studio with the parity
  * harness on chr_0035_liino.
  */
-export const STOCKING_SHEEN = 0.08;
+export const STOCKING_SHEEN = 0.36;
+/**
+ * How far the sheen is pulled from the dry colour toward its own grey: the
+ * game's blue-grey reads too blue over the little skin the weave lets
+ * through. Same measurement.
+ */
+export const STOCKING_SHEEN_GREY = 0.5;
 /** How far the fabric hides the skin seen square on; same measurement. */
 export const STOCKING_COVER = 1;
 
@@ -277,11 +283,7 @@ export function createNprMaterial(
 				value:
 					colorOf(extras, "_SilkStockingsColor")?.color ?? new Color(0, 0, 0),
 			},
-			uStockSheen: {
-				value: (
-					colorOf(extras, "_SilkStockingsDryColor")?.color ?? new Color(1, 1, 1)
-				).multiplyScalar(STOCKING_SHEEN),
-			},
+			uStockSheen: { value: stockingSheen(extras) },
 			uStockAffect: {
 				value: new Vector2(
 					STOCKING_COVER,
@@ -382,6 +384,15 @@ export function createEyeMaterial(source: Material): MeshBasicMaterial {
 	const material = createUnlitMaterial(source);
 	material.color.multiplyScalar(EYE_GAIN);
 	return material;
+}
+
+function stockingSheen(extras: MaterialExtras): Color {
+	const dry =
+		colorOf(extras, "_SilkStockingsDryColor")?.color ?? new Color(1, 1, 1);
+	const grey = dry.r * 0.2126 + dry.g * 0.7152 + dry.b * 0.0722;
+	return dry
+		.lerp(new Color(grey, grey, grey), STOCKING_SHEEN_GREY)
+		.multiplyScalar(STOCKING_SHEEN);
 }
 
 export function isNprMaterial(material: Material): material is ShaderMaterial {

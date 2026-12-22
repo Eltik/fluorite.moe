@@ -249,6 +249,9 @@ const float ENV_PANEL_COS = 0.85;
 ${BASE_SAMPLE_GLSL}
 ${TONE_CURVE_GLSL}
 
+// The mask is a weave, never fully closed: this much gain closes it.
+#define STOCK_DENSITY 1.15
+#define STOCK_SHADOW_FLOOR 0.3
 #define HAIR_RAMP_ROW 0.25
 #define HAIR_RAMP_PEAK 0.72
 #define HAIR_BAND_SHIFT 0.14
@@ -487,7 +490,7 @@ void main() {
 	#ifdef STOCKINGS
 	// Sheer fabric over skin: the mask's red is 0 where the stocking lies, and
 	// the weave closes up as the leg turns away from the camera.
-	float stockOn = 1.0 - texture2D(uStockMask, vUv).r;
+	float stockOn = clamp((1.0 - texture2D(uStockMask, vUv).r) * STOCK_DENSITY, 0.0, 1.0);
 	float stockEdge = 1.0 - NdotV;
 	base.rgb = mix(base.rgb, uStockColor,
 		stockOn * mix(uStockAffect.x, uStockAffect.y, stockEdge * stockEdge));
@@ -725,7 +728,8 @@ void main() {
 	#endif
 
 	#ifdef STOCKINGS
-	color += stockOn * uStockSheen * NdotV * NdotV * light;
+	// The sheen dims under a cast shadow (the skirt's) but does not go out.
+	color += stockOn * uStockSheen * NdotV * NdotV * mix(STOCK_SHADOW_FLOOR, 1.0, sh) * light;
 	#endif
 
 	// The built-in rim only stands in while no additional lights are active.
