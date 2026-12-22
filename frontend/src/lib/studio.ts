@@ -62,3 +62,22 @@ export function shotSeconds(value: string | undefined): number | null {
 	const t = Number(value);
 	return Number.isFinite(t) && t >= 0 ? t : null;
 }
+
+/** Frames drawn after a still's pose is set before it counts as ready. */
+export const SHOT_FRAMES = 3;
+/** How long a still waits for the weapon and props before going without. */
+export const SHOT_PROPS_TIMEOUT_MS = 30_000;
+
+/**
+ * One animation frame of a still's wait: the frames left to draw, 0 when the
+ * still is ready. Frames only count once the weapon and props are in (or the
+ * wait for them has run out), so a still never catches a model half dressed.
+ */
+export function shotFramesLeft(
+	left: number,
+	propsSettled: boolean,
+	waitedMs: number,
+): number {
+	if (!propsSettled && waitedMs < SHOT_PROPS_TIMEOUT_MS) return left;
+	return Math.max(left - 1, 0);
+}

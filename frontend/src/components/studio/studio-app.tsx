@@ -96,9 +96,11 @@ import { pageTitle } from "@/lib/route-meta";
 import { updateSettings, useSettings } from "@/lib/settings";
 import {
 	isStudioKind,
+	SHOT_FRAMES,
 	STUDIO_KIND_SINGULAR,
 	type StudioKind,
 	type StudioSearch,
+	shotFramesLeft,
 	shotSeconds,
 } from "@/lib/studio";
 import { cn } from "@/lib/utils";
@@ -569,9 +571,14 @@ function Studio(): React.ReactElement {
 			animation.seek(shotTime);
 		}
 		const gameCamera = stageRef.current?.gameView() === true;
-		let frames = 3;
+		let frames = SHOT_FRAMES;
+		const started = performance.now();
 		let raf = window.requestAnimationFrame(function wait() {
-			frames -= 1;
+			frames = shotFramesLeft(
+				frames,
+				stageRef.current?.propsSettled() !== false,
+				performance.now() - started,
+			);
 			if (frames > 0) {
 				raf = window.requestAnimationFrame(wait);
 				return;

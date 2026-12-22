@@ -138,6 +138,8 @@ export interface StageHandle {
 	 * without the fit to the viewport). False if the model has none.
 	 */
 	gameView: () => boolean;
+	/** False while the model's weapon and props are still loading. */
+	propsSettled: () => boolean;
 	screenshot: (filename: string, transparent?: boolean) => Promise<void>;
 }
 
@@ -1289,12 +1291,14 @@ function HandleBridge({
 	background,
 	reframeRef,
 	shown,
+	propsSettled,
 }: {
 	handleRef: React.RefObject<StageHandle | null>;
 	controls: React.RefObject<CameraControls | null>;
 	background: ResolvedBackground;
 	reframeRef: React.RefObject<Reframe | null>;
 	shown: LoadedModel | null;
+	propsSettled: React.RefObject<boolean>;
 }) {
 	const gl = useThree((s) => s.gl);
 	const scene = useThree((s) => s.scene);
@@ -1323,6 +1327,7 @@ function HandleBridge({
 				invalidate();
 				return ok;
 			},
+			propsSettled: () => propsSettled.current,
 			gameView: () => {
 				const c = controls.current;
 				const game = shown?.charscreen?.camera;
@@ -1443,7 +1448,17 @@ function HandleBridge({
 				window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 			},
 		}),
-		[gl, scene, camera, controls, background, reframeRef, invalidate, shown],
+		[
+			gl,
+			scene,
+			camera,
+			controls,
+			background,
+			reframeRef,
+			invalidate,
+			shown,
+			propsSettled,
+		],
 	);
 	return null;
 }
@@ -1519,7 +1534,10 @@ function CharProps({
 	showWeapon,
 	showProps,
 	onWarnings,
+	settled,
 }: {
+	/** Set false while the weapon and props load, true once they are drawn. */
+	settled: React.RefObject<boolean>;
 	model: LoadedModel | null;
 	controller: AnimationController | null;
 	look: ShadingLook;
@@ -1539,30 +1557,35 @@ function CharProps({
 
 	React.useEffect(() => {
 		rig.current = null;
+		settled.current = true;
 		const cs = model?.charscreen;
 		if (!model || !cs || (!cs.weapon?.glb && !cs.deco?.items.length)) return;
+		settled.current = false;
 		const r = new PropsRig(model);
 		const aborter = new AbortController();
-		void r.load(aborter.signal, lookRef.current).then(
-			() => {
-				if (aborter.signal.aborted) return;
-				r.setEnabled(enabled.current.showWeapon, enabled.current.showProps);
-				rig.current = r;
-				if (r.warnings.length) onWarnings(r.warnings);
-				(gl as WebGLRenderer)
-					.compileAsync(model.content, camera, scene)
-					.catch(() => {})
-					.finally(invalidate);
-			},
-			() => {},
-		);
+		const settle = () => {
+			if (!aborter.signal.aborted) settled.current = true;
+		};
+		void r.load(aborter.signal, lookRef.current).then(() => {
+			if (aborter.signal.aborted) return;
+			r.setEnabled(enabled.current.showWeapon, enabled.current.showProps);
+			rig.current = r;
+			if (r.warnings.length) onWarnings(r.warnings);
+			(gl as WebGLRenderer)
+				.compileAsync(model.content, camera, scene)
+				.catch(() => {})
+				.finally(() => {
+					settle();
+					invalidate();
+				});
+		}, settle);
 		return () => {
 			aborter.abort();
 			rig.current = null;
 			r.dispose();
 			invalidate();
 		};
-	}, [model, gl, camera, scene, invalidate, onWarnings]);
+	}, [model, gl, camera, scene, invalidate, onWarnings, settled]);
 
 	React.useEffect(() => {
 		rig.current?.setLook(look);
@@ -1622,6 +1645,7 @@ export function Stage({
 }: StageProps): React.ReactElement {
 	const controls = React.useRef<CameraControls | null>(null);
 	const reframeRef = React.useRef<Reframe | null>(null);
+	const propsSettled = React.useRef(true);
 	const [framing, setFraming] = React.useState<Framing | null>(null);
 	const [shown, setShown] = React.useState<LoadedModel | null>(null);
 	const preset = LIGHTING[prefs.lighting];
@@ -1731,6 +1755,7 @@ export function Stage({
 				look={look}
 				model={shown}
 				onWarnings={onPropWarnings}
+				settled={propsSettled}
 				showProps={prefs.showProps}
 				showWeapon={prefs.showWeapon}
 			/>
@@ -1815,6 +1840,7 @@ export function Stage({
 				background={background}
 				controls={controls}
 				handleRef={handleRef}
+				propsSettled={propsSettled}
 				reframeRef={reframeRef}
 				shown={shown}
 			/>
