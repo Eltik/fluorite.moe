@@ -315,7 +315,9 @@ function DisplayTab({
 							? "Materials as shaded"
 							: prefs.surface === "albedo"
 								? "Base colour, unlit"
-								: "UV checker"}
+								: prefs.surface === "uv"
+									? "UV checker"
+									: "One flat colour per material"}
 					</span>
 				</span>
 				<ToggleGroup
@@ -331,6 +333,7 @@ function DisplayTab({
 					<ToggleGroupItem value="shaded">Shaded</ToggleGroupItem>
 					<ToggleGroupItem value="albedo">Albedo</ToggleGroupItem>
 					<ToggleGroupItem value="uv">UV</ToggleGroupItem>
+					<ToggleGroupItem value="material">Parts</ToggleGroupItem>
 				</ToggleGroup>
 			</div>
 			<Row

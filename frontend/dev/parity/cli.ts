@@ -13,7 +13,7 @@
  *
  * Needs Google Chrome installed (it is driven headless with the real GPU).
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { PNG } from "pngjs";
@@ -73,8 +73,16 @@ function parseArgs(argv: string[]): Options {
 	};
 }
 
-const shotPath = (o: Options, side: Side, backdrop: Backdrop): string =>
-	join(o.out, o.id, `${side}-${backdrop}.png`);
+const shotPath = (
+	o: Options,
+	side: Side,
+	backdrop: Backdrop | "parts",
+): string => join(o.out, o.id, `${side}-${backdrop}.png`);
+
+const legendPath = (o: Options): string => join(o.out, o.id, "legend.json");
+
+/** Where the Studio keeps its display preferences. */
+const PREFS_KEY = "fluorite.studio";
 
 /** Everything but the canvas and what contains it, so only the render is shot. */
 const HIDE_INTERFACE = `
@@ -94,12 +102,19 @@ async function shoot(page: Page, path: string): Promise<void> {
 }
 
 async function captureOurs(page: Page, o: Options): Promise<void> {
-	for (const backdrop of BACKDROPS) {
+	// The last pass is the Parts surface view: one flat colour per material.
+	for (const pass of [...BACKDROPS, "parts"] as const) {
 		const query = new URLSearchParams({
 			clip: o.clip,
 			shot: String(o.time),
-			bg: backdrop,
+			bg: pass === "parts" ? "white" : pass,
 		});
+		if (pass === "parts") {
+			await page.evaluate(
+				(key) => localStorage.setItem(key, '{"surface":"material"}'),
+				PREFS_KEY,
+			);
+		}
 		await page.goto(`${o.ours}/studio/${o.kind}/${o.id}?${query}`);
 		await page.addStyleTag({ content: HIDE_INTERFACE });
 		await page.waitForSelector('html[data-studio-shot="ready"]', {
@@ -107,7 +122,13 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 		});
 		// Textures decode and shaders compile for a few frames after the pose lands.
 		await page.waitForTimeout(1500);
-		await shoot(page, shotPath(o, "ours", backdrop));
+		await shoot(page, shotPath(o, "ours", pass));
+		if (pass === "parts") {
+			const legend = await page.evaluate(
+				() => document.documentElement.dataset.studioShotLegend ?? "{}",
+			);
+			writeFileSync(legendPath(o), `${legend}\n`);
+		}
 	}
 }
 
@@ -249,11 +270,21 @@ function diff(o: Options): number {
 			["ours", "black"],
 		] as const
 	).map(([side, backdrop]) => readPng(shotPath(o, side, backdrop)));
+	const parts = existsSync(legendPath(o))
+		? {
+				image: readPng(shotPath(o, "ours", "parts")),
+				legend: JSON.parse(readFileSync(legendPath(o), "utf8")) as Record<
+					string,
+					string
+				>,
+			}
+		: undefined;
 	const { report, aligned, delta } = compare(
 		refWhite,
 		refBlack,
 		oursWhite,
 		oursBlack,
+		parts,
 	);
 	const heat = heatmap(refWhite, delta);
 	writePng(join(dir, "aligned.png"), aligned);

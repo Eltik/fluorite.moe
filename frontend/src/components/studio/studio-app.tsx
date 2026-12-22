@@ -48,6 +48,7 @@ import {
 	usePrefs,
 } from "@/components/studio/prefs";
 import { BACKGROUNDS, resolveBackground } from "@/components/studio/presets";
+import { materialLegend } from "@/components/studio/shading";
 import { Stage, type StageHandle } from "@/components/studio/stage";
 import {
 	AnimationsBrowser,
@@ -529,11 +530,23 @@ function Studio(): React.ReactElement {
 		let raf = window.requestAnimationFrame(function wait() {
 			frames -= 1;
 			if (frames > 0) raf = window.requestAnimationFrame(wait);
-			else document.documentElement.dataset.studioShot = "ready";
+			else {
+				// Colour → material name, for reading the Parts surface view back.
+				document.documentElement.dataset.studioShotLegend = JSON.stringify(
+					Object.fromEntries(
+						[...materialLegend(shown.content)].map(([name, hex]) => [
+							hex,
+							name,
+						]),
+					),
+				);
+				document.documentElement.dataset.studioShot = "ready";
+			}
 		});
 		return () => {
 			window.cancelAnimationFrame(raf);
 			delete document.documentElement.dataset.studioShot;
+			delete document.documentElement.dataset.studioShotLegend;
 		};
 	}, [shotTime, animation, shown, clipSettled]);
 

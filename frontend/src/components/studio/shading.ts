@@ -36,6 +36,7 @@ import {
 	makeOverlay,
 	wireOverlayMaterial,
 } from "@/components/studio/helpers";
+import { materialIds } from "@/components/studio/material-ids";
 import { extrasOf, isEyeShader, nprKind } from "@/components/studio/npr/extras";
 import {
 	computeFaceFrame,
@@ -108,6 +109,8 @@ interface ShadingData {
 	/** Debug views: the base colour unlit, and the UV checker. */
 	albedo?: Material | Material[];
 	uv?: Material | Material[];
+	/** Debug view: one flat identification colour per material. */
+	ids?: Material | Material[];
 	outline?: ThreeMesh | null;
 	/** Wireframe overlay child, created on first use. */
 	wire?: ThreeMesh;
@@ -335,6 +338,27 @@ function uvOf(source: Material): Material {
 	});
 }
 
+/** Identification colour of every material in a model, by material name. */
+export function materialLegend(root: Object3D): Map<string, string> {
+	const names: string[] = [];
+	for (const mesh of meshesOf(root)) {
+		const standard = mesh.userData.studioShading?.standard ?? mesh.material;
+		for (const m of Array.isArray(standard) ? standard : [standard]) {
+			names.push(m.name);
+		}
+	}
+	return materialIds(names);
+}
+
+function idOf(source: Material, legend: Map<string, string>): Material {
+	return new MeshBasicMaterial({
+		name: `${source.name || "material"} (id)`,
+		color: new Color(legend.get(source.name) ?? "#ffffff"),
+		side: source.side,
+		toneMapped: false,
+	});
+}
+
 function mapMaterials(
 	standard: Material | Material[],
 	build: (m: Material) => Material,
@@ -354,6 +378,7 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 		// Dev-only: lets the console inspect the shaded model.
 		(window as unknown as { __studioModel?: Object3D }).__studioModel = root;
 	}
+	const legend = surface === "material" ? materialLegend(root) : null;
 	for (const mesh of meshesOf(root)) {
 		let data = mesh.userData.studioShading;
 		if (!data) {
@@ -371,6 +396,9 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 		} else if (surface === "uv") {
 			data.uv ??= mapMaterials(data.standard, uvOf);
 			mesh.material = data.uv;
+		} else if (legend) {
+			data.ids ??= mapMaterials(data.standard, (m) => idOf(m, legend));
+			mesh.material = data.ids;
 		} else if (mode === "toon") {
 			if (!data.toon) {
 				data.npr = hasNprExtras(sources);
@@ -432,7 +460,13 @@ export function disposeShading(root: Object3D): void {
 		const originals = new Set(
 			Array.isArray(data.standard) ? data.standard : [data.standard],
 		);
-		for (const variant of [data.toon, data.flat, data.albedo, data.uv]) {
+		for (const variant of [
+			data.toon,
+			data.flat,
+			data.albedo,
+			data.uv,
+			data.ids,
+		]) {
 			if (!variant) continue;
 			for (const m of Array.isArray(variant) ? variant : [variant]) {
 				if (!originals.has(m)) m.dispose();

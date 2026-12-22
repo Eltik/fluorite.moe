@@ -59,6 +59,10 @@ A normal loop while working on the renderer: capture both once, then
 - **rim**: the outer 3 px of the silhouette, where the outline is drawn.
   **interior**: everything else. **band 1/5 … 5/5**: horizontal slices of the
   figure, top to bottom.
+- **`M_…` rows**: one per material of ours that is visible in the shot, so a
+  bad number points at a material. They come from a third shot of our side in
+  the Studio's Parts surface view (`ours-parts.png`, one flat colour per
+  material, named in `legend.json`).
 
 Two captures of the same build agree to within 0.01 ΔE, so any larger movement
 is the change under test.

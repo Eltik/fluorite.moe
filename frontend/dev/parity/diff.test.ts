@@ -7,6 +7,7 @@ import {
 	type Image,
 	lab,
 	matte,
+	partIndices,
 	warp,
 } from "./diff";
 
@@ -212,5 +213,39 @@ describe("compare", () => {
 		expect(region(report, "rim").meanDeltaE).toBeGreaterThan(20);
 		expect(region(report, "rim").lightnessBias).toBeGreaterThan(15);
 		expect(region(report, "interior").meanDeltaE).toBe(0);
+	});
+
+	test("scores each part of ours separately and skips unseen ones", () => {
+		const [white, black] = pair(skin);
+		const blueHead = (u: number, v: number): Rgb =>
+			v < 0.3 ? [40, 60, 220] : skin(u, v);
+		const [ow, ob] = pair(blueHead);
+		const parts = {
+			image: figure(WHITE, (_u, v) =>
+				v < 0.3 ? [224, 32, 32] : [32, 224, 32],
+			),
+			legend: { "#e02020": "head", "#20e020": "body", "#2020e0": "tail" },
+		};
+		const { report } = compare(white, black, ow, ob, parts);
+		expect(region(report, "head").meanDeltaE).toBeGreaterThan(40);
+		expect(region(report, "body").meanDeltaE).toBe(0);
+		expect(report.regions.some((r) => r.name === "tail")).toBe(false);
+		expect(region(report, "head").pixels + region(report, "body").pixels).toBe(
+			region(report, "all").pixels,
+		);
+	});
+});
+
+describe("partIndices", () => {
+	test("leaves out colours that match no part", () => {
+		const image = {
+			width: 3,
+			height: 1,
+			data: new Uint8Array([
+				224, 32, 32, 255, 128, 128, 128, 255, 228, 30, 35, 255,
+			]),
+		};
+		const got = partIndices({ image, legend: { "#e02020": "head" } });
+		expect([...got]).toEqual([0, -1, 0]);
 	});
 });

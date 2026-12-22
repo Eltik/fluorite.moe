@@ -35,7 +35,7 @@ export type ZUpMode = "auto" | "on" | "off";
 export const DPR_CAPS = [1, 1.5, 2, 3] as const;
 
 /** Debug surface views drawn instead of the shaded materials. */
-export const SURFACE_IDS = ["shaded", "albedo", "uv"] as const;
+export const SURFACE_IDS = ["shaded", "albedo", "uv", "material"] as const;
 export type SurfaceId = (typeof SURFACE_IDS)[number];
 
 /** On-screen zoom buttons: touch devices only, always, or never. */

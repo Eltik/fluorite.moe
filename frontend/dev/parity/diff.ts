@@ -308,6 +308,62 @@ export function warpAlpha(
 	return out;
 }
 
+/** A picture of our side where each part is one flat colour, and the colours' names. */
+export interface Parts {
+	image: Image;
+	/** `#rrggbb` → part name. */
+	legend: Record<string, string>;
+}
+
+/**
+ * Which legend entry each pixel shows, or -1: blended edge pixels match no
+ * colour closely enough and are left out.
+ */
+export function partIndices(parts: Parts, tolerance = 10): Int16Array {
+	const colors = Object.keys(parts.legend).map((hex) => [
+		Number.parseInt(hex.slice(1, 3), 16),
+		Number.parseInt(hex.slice(3, 5), 16),
+		Number.parseInt(hex.slice(5, 7), 16),
+	]);
+	const { data, width, height } = parts.image;
+	const out = new Int16Array(width * height).fill(-1);
+	for (let i = 0; i < out.length; i++) {
+		const o = i * 4;
+		for (let k = 0; k < colors.length; k++) {
+			const c = colors[k];
+			if (
+				Math.abs(data[o] - c[0]) <= tolerance &&
+				Math.abs(data[o + 1] - c[1]) <= tolerance &&
+				Math.abs(data[o + 2] - c[2]) <= tolerance
+			) {
+				out[i] = k;
+				break;
+			}
+		}
+	}
+	return out;
+}
+
+/** Part indices laid into the reference frame, nearest neighbour. */
+export function warpIndices(
+	indices: Int16Array,
+	width: number,
+	height: number,
+	a: Alignment,
+): Int16Array {
+	const out = new Int16Array(width * height).fill(-1);
+	const inv = 1 / a.scale;
+	for (let y = 0; y < height; y++) {
+		const sy = Math.round((y - a.ty) * inv);
+		if (sy < 0 || sy >= height) continue;
+		for (let x = 0; x < width; x++) {
+			const sx = Math.round((x - a.tx) * inv);
+			if (sx >= 0 && sx < width) out[y * width + x] = indices[sy * width + sx];
+		}
+	}
+	return out;
+}
+
 const srgbToLinear = (v: number): number => {
 	const c = v / 255;
 	return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -402,14 +458,15 @@ export interface Comparison {
 
 /**
  * Compares two subjects, each shot on white and on black. Regions are the
- * whole silhouette, its rim, its interior, and `BANDS` horizontal bands of
- * the reference silhouette's bounding box.
+ * whole silhouette, its rim, its interior, `BANDS` horizontal bands of the
+ * reference silhouette's bounding box and, given `parts`, each part of ours.
  */
 export function compare(
 	refWhite: Image,
 	refBlack: Image,
 	oursWhite: Image,
 	oursBlack: Image,
+	parts?: Parts,
 ): Comparison {
 	const { width, height } = refWhite;
 	if (oursWhite.width !== width || oursWhite.height !== height) {
@@ -435,11 +492,16 @@ export function compare(
 	}
 	const span = Math.max(bottom - top + 1, 1);
 
+	const partAt = parts
+		? warpIndices(partIndices(parts), width, height, alignment)
+		: null;
+	const fixed = 3 + BANDS;
 	const names = [
 		"all",
 		"rim",
 		"interior",
 		...Array.from({ length: BANDS }, (_, i) => `band ${i + 1}/${BANDS}`),
+		...(parts ? Object.values(parts.legend) : []),
 	];
 	const acc = names.map(() => ({
 		n: 0,
@@ -470,7 +532,10 @@ export function compare(
 					Math.abs(refWhite.data[o + 2] - aligned.data[o + 2])) /
 				3;
 			const rim = depth[i] > 0 && depth[i] <= RIM;
-			for (const k of [0, rim ? 1 : 2, 3 + band]) {
+			const part = partAt ? partAt[i] : -1;
+			const hit = [0, rim ? 1 : 2, 3 + band];
+			if (part >= 0) hit.push(fixed + part);
+			for (const k of hit) {
 				const r = acc[k];
 				r.n++;
 				r.de += de;
@@ -482,8 +547,10 @@ export function compare(
 		}
 	}
 	const round = (v: number) => Math.round(v * 1000) / 1000;
-	const regions = names.map((name, k) => {
+	const regions = names.flatMap((name, k) => {
 		const r = acc[k];
+		// A part nobody can see in this pose says nothing.
+		if (k >= fixed && r.n === 0) return [];
 		const n = Math.max(r.n, 1);
 		return {
 			name,
