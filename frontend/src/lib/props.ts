@@ -197,7 +197,7 @@ function decoTable(raw: unknown): Record<string, DecoClipTracks> | null {
 			const shown = track(item.shown);
 			if (shown) {
 				perItem[n].shown = shown;
-				perItem[n].at = Math.max(num(item.at) ?? 0, 0);
+				perItem[n].at = num(item.at) ?? 0;
 			}
 		}
 		table[file] = perItem;
@@ -282,7 +282,10 @@ export function decoVisibility(
 export interface DecoOwnClip {
 	file: string;
 	loop: boolean;
-	/** Seconds into the character's clip at which it starts. */
+	/**
+	 * Seconds into the character's clip at which it starts; below zero when
+	 * it began in the clip before.
+	 */
 	at: number;
 	/** Whether it follows the character's clip time (an attachment's does). */
 	synced: boolean;

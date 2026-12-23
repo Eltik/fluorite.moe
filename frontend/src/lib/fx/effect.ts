@@ -173,6 +173,9 @@ function vec3(v: unknown): [number, number, number] | null {
 }
 
 /** The `fx` table of a deco index: effects per clip file. */
+/** The longest a play window may have run, in seconds, when its clip starts. */
+export const FX_LEAD = 60;
+
 export function parseFxTable(raw: unknown): Record<string, FxPlay[]> {
 	const table: Record<string, FxPlay[]> = {};
 	if (!raw || typeof raw !== "object") return table;
@@ -186,9 +189,9 @@ export function parseFxTable(raw: unknown): Record<string, FxPlay[]> {
 			for (const w of Array.isArray(e.plays) ? e.plays : []) {
 				const from = Array.isArray(w) ? num(w[0]) : null;
 				if (from === null) continue;
-				// Nothing plays before its clip: a start far in the past would be
-				// that many seconds of stepping to catch up.
-				windows.push([Math.max(from, 0), num((w as unknown[])[1])]);
+				// A window that began in the clip before starts below zero; one
+				// set far in the past would be that many seconds of stepping.
+				windows.push([Math.max(from, -FX_LEAD), num((w as unknown[])[1])]);
 			}
 			if (!windows.length) continue;
 			windows.sort((a, b) => a[0] - b[0]);

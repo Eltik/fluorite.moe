@@ -1265,6 +1265,28 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(drawn(mount)[0].parent?.position.x).toBeCloseTo(2, 9);
 	});
 
+	test("an effect that began in the clip before is that far along when this one starts", () => {
+		const before = panel([moved]);
+		const { mount, update } = stage(
+			[{ template: before, plays: [[-0.25, null]] }],
+			still,
+		);
+		update(0.25);
+		// Half a second old a quarter second in: x goes 0 to 4 over its first second.
+		expect(drawn(mount)[0].parent?.position.x).toBeCloseTo(2, 9);
+
+		const emitting = () =>
+			template([system({}, { startLifetime: constant(9) })]);
+		const early = stage([{ template: emitting(), plays: [[-1, null]] }]);
+		const whole = stage([{ template: emitting(), plays: [[0, null]] }]);
+		early.update(0.5);
+		whole.update(1.5);
+		const [a] = early.rig.simsOf("clip")[0];
+		const [b] = whole.rig.simsOf("clip")[0];
+		expect(a.count).toBeGreaterThan(0);
+		expect(a.count).toBe(b.count);
+	});
+
 	test("particles are left where the mount was when they were born, the effect's delay counted", () => {
 		const t = template(
 			[

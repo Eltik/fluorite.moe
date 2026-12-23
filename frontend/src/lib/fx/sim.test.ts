@@ -735,12 +735,23 @@ describe("effect data", () => {
 			],
 			"b.glb": "nonsense",
 		});
-		// A window set before its clip starts with the clip.
+		// A window may have begun in the clip before, but not out of all measure.
 		expect(
 			parseFxTable({
-				"c.glb": [{ effect: "fx-c.glb", plays: [[-1e7, null]] }],
+				"c.glb": [
+					{
+						effect: "fx-c.glb",
+						plays: [
+							[-1e7, -5],
+							[-3.1, null],
+						],
+					},
+				],
 			})["c.glb"][0].plays,
-		).toEqual([[0, null]]);
+		).toEqual([
+			[-60, -5],
+			[-3.1, null],
+		]);
 		expect(Object.keys(table)).toEqual(["a.glb"]);
 		expect(table["a.glb"]).toEqual([
 			{

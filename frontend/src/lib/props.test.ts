@@ -462,6 +462,22 @@ describe("attachments", () => {
 		expect(ownClipTime(own, 40, 9, 3)).toBe(3);
 		// The character's loop wrapping restarts it.
 		expect(ownClipTime(own, 40, 1.6, 3)).toBeCloseTo(0.1);
+		// One that began in the clip before is that far along at the start.
+		const read = parseDecoIndex({
+			format: 1,
+			items: [{ n: 1, prefab: "p", mount: "", file: "1.glb" }],
+			clips: {
+				"end.glb": {
+					"1": { visible: {}, shown: [[0, 1]], at: -3.1, clip: "c.glb" },
+				},
+			},
+		});
+		if (!read) throw new Error("no index");
+		expect(decoClip(read, read.items[0], "end.glb")?.at).toBe(-3.1);
+		const carried = { ...own, at: -3.1 };
+		expect(ownClipTime(carried, 40, 0, 5)).toBeCloseTo(3.1);
+		expect(ownClipTime(carried, 40, 0.5, 5)).toBeCloseTo(3.6);
+		expect(ownClipTime(carried, 40, 4, 5)).toBe(5);
 		const sheep = decoClip(COMPANION, COMPANION.items[0], "loop.glb");
 		if (!sheep) throw new Error("no clip");
 		expect(ownClipTime(sheep, 3.6, 0.1, 3.15)).toBeCloseTo(0.45);
