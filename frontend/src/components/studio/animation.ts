@@ -15,8 +15,10 @@ import {
 	AnimationMixer,
 	LoopOnce,
 	LoopRepeat,
+	Matrix3,
 	type Object3D,
 	PropertyBinding,
+	Vector3,
 	VectorKeyframeTrack,
 } from "three";
 import type { ClipLibrary } from "@/components/studio/clip-library";
@@ -24,6 +26,7 @@ import {
 	type ClipEntry,
 	clipStem,
 	defaultClip,
+	groundTravel,
 	holdAtRest,
 	travelFromRest,
 	type Vec3,
@@ -415,6 +418,27 @@ export class AnimationController {
 		);
 		cache.set(clip, variant);
 		return variant;
+	}
+
+	/**
+	 * How far over the ground the game would have carried the model by `time`
+	 * of the current clip, as a step in world space; null for a clip without
+	 * root motion. The same whether the clip is shown travelling or in place.
+	 */
+	travelAt(time: number): Vector3 | null {
+		const node = this.current?.entry.rootNode;
+		if (!this.current || !node) return null;
+		const track = this.current.clip.tracks.find(
+			(t) => t.name === `${node}.position`,
+		);
+		const moved = PropertyBinding.findNode(this.root, node) as Object3D | null;
+		if (!track || !moved?.isObject3D) return null;
+		const step = new Vector3(...groundTravel(track.times, track.values, time));
+		// The track is in the frame of the root node's parent.
+		const frame = moved.parent;
+		if (!frame) return step;
+		frame.updateWorldMatrix(true, false);
+		return step.applyMatrix3(new Matrix3().setFromMatrix4(frame.matrixWorld));
 	}
 
 	/** Stops and uncaches faded-out actions. */

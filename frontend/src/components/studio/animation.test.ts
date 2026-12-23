@@ -201,6 +201,27 @@ describe("AnimationController", () => {
 		controller.dispose();
 	});
 
+	test("travelAt() says how far the game carries the model, in place or not, in world space", async () => {
+		for (const rootMotion of [false, true]) {
+			const { controller, root } = setup(rootMotion);
+			expect(controller.travelAt(1)).toBeNull();
+			await controller.select("a_x_battle_walk");
+			// The clip goes one unit along z over its two seconds.
+			expect(controller.travelAt(0)?.toArray()).toEqual([0, 0, 0]);
+			expect(controller.travelAt(1)?.z).toBeCloseTo(0.5);
+			expect(controller.travelAt(9)?.z).toBeCloseTo(1);
+			// The track is in the frame of the root's parent: turned and sized with it.
+			root.rotation.y = Math.PI / 2;
+			root.scale.setScalar(2);
+			const turned = controller.travelAt(2);
+			expect(turned?.x).toBeCloseTo(2);
+			expect(turned?.z).toBeCloseTo(0);
+			await controller.select("a_x_ui_overview_loop_01");
+			expect(controller.travelAt(1)).toBeNull();
+			controller.dispose();
+		}
+	});
+
 	test("sample() puts the clip's time back even when a visit throws", async () => {
 		const { controller, bone } = setup(true);
 		await controller.select("a_x_battle_walk");

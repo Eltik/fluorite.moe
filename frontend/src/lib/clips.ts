@@ -190,6 +190,30 @@ export function travelFromRest(
 	return out;
 }
 
+/**
+ * How far over the ground a root track (flat `x, y, z` keys at `times`) has
+ * come by `time` from its first key. Height is left out: the clip keeps it
+ * whether it travels or plays in place.
+ */
+export function groundTravel(
+	times: ArrayLike<number>,
+	values: ArrayLike<number>,
+	time: number,
+): Vec3 {
+	const n = Math.min(times.length, Math.floor(values.length / 3));
+	if (n < 1) return [0, 0, 0];
+	let b = 0;
+	while (b < n && times[b] <= time) b++;
+	const a = Math.max(b - 1, 0);
+	b = Math.min(b, n - 1);
+	const span = times[b] - times[a];
+	// Before the first key and after the last, both ends are the one key.
+	const w = span > 0 ? (time - times[a]) / span : 0;
+	const at = (k: number) =>
+		values[a * 3 + k] + (values[b * 3 + k] - values[a * 3 + k]) * w;
+	return [at(0) - values[0], 0, at(2) - values[2]];
+}
+
 // ------------------------------------------------------------- labels
 
 /** `battle attack 01` → `Battle attack 01`. */

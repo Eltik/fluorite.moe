@@ -58,6 +58,8 @@ export interface DecoItemTracks {
 	 */
 	shown?: VisibilityTrack;
 	at?: number;
+	/** Seconds into the clip at which it lets go of its mount (see `leftBehind`). */
+	free?: number;
 }
 
 /** Per item (`n`). */
@@ -198,6 +200,8 @@ function decoTable(raw: unknown): Record<string, DecoClipTracks> | null {
 			if (shown) {
 				perItem[n].shown = shown;
 				perItem[n].at = num(item.at) ?? 0;
+				const free = num(item.free);
+				if (free !== undefined) perItem[n].free = Math.max(free, 0);
 			}
 		}
 		table[file] = perItem;
@@ -276,6 +280,43 @@ export function decoVisibility(
 		out[path] = sampleTrack(t, time) >= 0.5;
 	}
 	return out;
+}
+
+/**
+ * When in `clip` an attachment lets go of its mount and stays where it is
+ * while the character moves on; null for one that never does.
+ */
+export function decoFree(
+	index: DecoIndex,
+	item: DecoItem,
+	clip: string | null,
+	state: string | null = null,
+): number | null {
+	return decoTracks(index, item, clip, state)?.free ?? null;
+}
+
+/**
+ * Where a prop that lets go of the character at `free` stands at `time`,
+ * from where its mount has it. `travel` says how far the game has carried
+ * the character over the ground by a time of the clip. A character shown
+ * `travelling` moves away from under its mount, so the prop is carried with
+ * it until it lets go; one shown in place stays put, and the prop falls
+ * behind by what the character has covered since.
+ */
+export function leftBehind(
+	travel: (time: number) => readonly [number, number, number],
+	time: number,
+	free: number,
+	travelling: boolean,
+): [number, number, number] {
+	if (travelling) {
+		const [x, y, z] = travel(Math.min(time, free));
+		return [x, y, z];
+	}
+	if (time <= free) return [0, 0, 0];
+	const now = travel(time);
+	const then = travel(free);
+	return [then[0] - now[0], then[1] - now[1], then[2] - now[2]];
 }
 
 /** What a prop's own clip is timed by and where it starts. */

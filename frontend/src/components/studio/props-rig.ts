@@ -10,8 +10,10 @@ import {
 	AnimationMixer,
 	type Group,
 	type Material,
+	Matrix3,
 	type Mesh,
 	type Object3D,
+	Vector3,
 } from "three";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -40,9 +42,11 @@ import {
 	type DecoOwnClip,
 	decoClip,
 	decoClipFiles,
+	decoFree,
 	decoGate,
 	decoShown,
 	decoVisibility,
+	leftBehind,
 	nodeName,
 	ownClipTime,
 	propClockStep,
@@ -111,6 +115,8 @@ interface MountedDeco {
 	playing: AnimationAction | null;
 	/** Seconds into the clip it plays, on its own clock. */
 	clock: number;
+	/** Where it sits on its mount. */
+	home: Vector3;
 }
 
 export type Look = ShadingLook;
@@ -151,6 +157,12 @@ export class PropsRig {
 	private roots: Object3D[] = [];
 	private effects: EffectsRig | null = null;
 	private sampler: PoseSampler | null = null;
+	private travel: ((time: number) => Vector3 | null) | null = null;
+	private travelling = false;
+	private readonly placed = new Vector3();
+	private readonly stepped = new Vector3();
+	private readonly nowhere = new Vector3();
+	private readonly intoFrame = new Matrix3();
 
 	constructor(model: LoadedModel) {
 		this.model = model;
@@ -343,6 +355,7 @@ export class PropsRig {
 			mixer: clips.size ? new AnimationMixer(scene) : null,
 			playing: null,
 			clock: 0,
+			home: scene.position.clone(),
 		});
 		this.lastClip = undefined;
 	}
@@ -378,6 +391,48 @@ export class PropsRig {
 	setSampler(sampler: PoseSampler | null, poseKey = ""): void {
 		this.sampler = sampler;
 		this.poseKey = poseKey;
+	}
+
+	/**
+	 * Tells the rig how far the game carries the character over the ground by
+	 * a time of its clip (a step in world space), and whether the character
+	 * is shown travelling: a prop that lets go of it is left behind by that.
+	 */
+	setTravel(
+		travel: ((time: number) => Vector3 | null) | null,
+		travelling: boolean,
+	): void {
+		this.travel = travel;
+		this.travelling = travelling;
+	}
+
+	/**
+	 * Puts a prop where its mount has it, or, once it has let go of the
+	 * character, where that left it. Returns whether it moved.
+	 */
+	private place(deco: MountedDeco, free: number | null, time: number): boolean {
+		const to = this.placed.copy(deco.home);
+		const travel = this.travel;
+		const frame = deco.root.parent;
+		if (free !== null && travel && frame && travel(0)) {
+			const step = leftBehind(
+				(t) => (travel(t) ?? this.nowhere).toArray(),
+				time,
+				free,
+				this.travelling,
+			);
+			frame.updateWorldMatrix(true, false);
+			to.add(
+				this.stepped
+					.fromArray(step)
+					.applyMatrix3(
+						this.intoFrame.setFromMatrix4(frame.matrixWorld).invert(),
+					),
+			);
+		}
+		if (deco.root.position.equals(to)) return false;
+		deco.root.position.copy(to);
+		return true;
 	}
 
 	setEnabled(weapon: boolean, props: boolean): void {
@@ -446,6 +501,10 @@ export class PropsRig {
 					? decoGate(cs.deco, deco.item, clip, time, state)
 					: null;
 				const any = decoShown(vis, this.pose(deco, own, time, step), gate);
+				const free = this.propsOn
+					? decoFree(cs.deco, deco.item, clip, state)
+					: null;
+				if (this.place(deco, free, time) && any) changed = true;
 				if (deco.root.visible !== any) {
 					deco.root.visible = any;
 					changed = true;
@@ -537,6 +596,10 @@ export class PropsRig {
 					playing.duration,
 				);
 				prop.mixer.update(0);
+			}
+			for (const prop of this.decos) {
+				const free = decoFree(deco, prop.item, this.walkClip, this.walkState);
+				if (free !== null) this.place(prop, free, time);
 			}
 		};
 		try {

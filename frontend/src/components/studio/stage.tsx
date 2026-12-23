@@ -1626,6 +1626,11 @@ function CharProps({
 		[controller],
 	);
 
+	const travel = React.useMemo(
+		() => (controller ? (time: number) => controller.travelAt(time) : null),
+		[controller],
+	);
+
 	useFrame(() => {
 		const r = rig.current;
 		if (!r) return;
@@ -1636,6 +1641,7 @@ function CharProps({
 			controller && !controller.blending ? sampler : null,
 			controller?.state.rootMotion ? "travel" : "inplace",
 		);
+		r.setTravel(travel, controller?.state.rootMotion ?? false);
 		const changed = r.update(
 			entry?.file ?? null,
 			entry?.source ?? null,

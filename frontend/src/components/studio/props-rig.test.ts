@@ -4,6 +4,7 @@ import {
 	AnimationMixer,
 	Group,
 	Object3D,
+	Vector3,
 	VectorKeyframeTrack,
 } from "three";
 import {
@@ -14,6 +15,7 @@ import type { LoadedModel } from "@/components/studio/load-model";
 import { PropsRig } from "@/components/studio/props-rig";
 import type { Curve, MinMaxCurve, MinMaxGradient } from "@/lib/fx/curves";
 import type { SystemDoc } from "@/lib/fx/sim";
+import { parseDecoIndex } from "@/lib/props";
 
 /** A rig over a model without props, its effects swapped for a recorder. */
 function rigged() {
@@ -105,6 +107,108 @@ describe("props rig, stepping the effects", () => {
 	});
 });
 
+describe("props rig, a prop that lets go of the character", () => {
+	/** A prop shown over two clips; in "dash" it lets go one second in. */
+	function ridden() {
+		const stage = new Group();
+		stage.scale.setScalar(0.5);
+		const content = new Group();
+		stage.add(content);
+		const root = new Group();
+		root.position.set(0, 1, 0);
+		content.add(root);
+		const item = { n: 1, prefab: "x", file: "x.glb", mount: "" };
+		const deco = parseDecoIndex({
+			format: 1,
+			items: [item],
+			clips: {
+				"dash.glb": { "1": { visible: {}, shown: [[0, 1]], free: 1 } },
+				"sit.glb": { "1": { visible: {}, shown: [[0, 1]] } },
+			},
+		});
+		const rig = new PropsRig({
+			content,
+			charscreen: { deco, decoDir: "", weapon: null },
+		} as unknown as LoadedModel);
+		(rig as unknown as { decos: unknown[] }).decos = [
+			{
+				item,
+				root,
+				targets: new Map(),
+				baseline: new Map(),
+				clips: new Map(),
+				mixer: null,
+				playing: null,
+				clock: 0,
+				home: root.position.clone(),
+			},
+		];
+		// The game carries the character four world units a second along z.
+		const travel = (time: number) => new Vector3(0, 0, 4 * time);
+		return { rig, root, travel };
+	}
+
+	test("shown in place, the character stays and the prop falls behind from when it let go", () => {
+		const { rig, root, travel } = ridden();
+		rig.setTravel(travel, false);
+		rig.update("dash.glb", null, 0.5);
+		expect(root.position.toArray()).toEqual([0, 1, 0]);
+		expect(rig.update("dash.glb", null, 1.5)).toBe(true);
+		// Two world units behind, which is four in a frame half the size.
+		expect(root.position.toArray()).toEqual([0, 1, -4]);
+		rig.update("dash.glb", null, 1);
+		expect(root.position.toArray()).toEqual([0, 1, 0]);
+	});
+
+	test("shown travelling, the prop rides along until it lets go and stays there", () => {
+		const { rig, root, travel } = ridden();
+		rig.setTravel(travel, true);
+		rig.update("dash.glb", null, 0.5);
+		expect(root.position.toArray()).toEqual([0, 1, 4]);
+		rig.update("dash.glb", null, 3);
+		expect(root.position.toArray()).toEqual([0, 1, 8]);
+	});
+
+	test("a prop that never lets go, a clip that goes nowhere, and props turned off leave it on its mount", () => {
+		const { rig, root, travel } = ridden();
+		rig.setTravel(travel, false);
+		rig.update("dash.glb", null, 2);
+		expect(root.position.z).toBe(-8);
+		rig.update("sit.glb", null, 2);
+		expect(root.position.toArray()).toEqual([0, 1, 0]);
+		rig.update("dash.glb", null, 2);
+		rig.setTravel(() => null, false);
+		rig.update("dash.glb", null, 2.5);
+		expect(root.position.toArray()).toEqual([0, 1, 0]);
+		rig.setTravel(travel, false);
+		rig.update("dash.glb", null, 2);
+		expect(root.position.z).toBe(-8);
+		rig.setEnabled(true, false);
+		rig.update("dash.glb", null, 2);
+		expect(root.position.toArray()).toEqual([0, 1, 0]);
+	});
+
+	test("the walk along the clip puts the prop where each time has it, and back", () => {
+		const { rig, root, travel } = ridden();
+		rig.setTravel(travel, false);
+		const seen: number[] = [];
+		const inner = rig as unknown as {
+			walk: PoseSampler;
+			walkClip: string;
+			walkState: null;
+		};
+		rig.setSampler((times, visit) => {
+			for (const time of times) visit(time);
+		});
+		rig.update("dash.glb", null, 1.5);
+		inner.walkClip = "dash.glb";
+		inner.walkState = null;
+		inner.walk([1, 2, 3], () => seen.push(root.position.z));
+		expect(seen).toEqual([0, -8, -16]);
+		expect(root.position.z).toBe(-4);
+	});
+});
+
 describe("props rig, a prop that plays a clip of its own", () => {
 	const flat: Curve = { m_Curve: [] };
 	const constant = (scalar: number): MinMaxCurve => ({
@@ -152,6 +256,7 @@ describe("props rig, a prop that plays a clip of its own", () => {
 				mixer: new AnimationMixer(root),
 				playing: null,
 				clock: 0,
+				home: new Vector3(),
 			},
 		];
 		const effects = new EffectsRig(content);

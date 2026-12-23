@@ -3,9 +3,11 @@ import {
 	type DecoIndex,
 	decoClip,
 	decoClipFiles,
+	decoFree,
 	decoGate,
 	decoShown,
 	decoVisibility,
+	leftBehind,
 	nodeName,
 	ownClipTime,
 	parseDecoIndex,
@@ -445,6 +447,39 @@ describe("attachments", () => {
 		// A deco prop has no window and keeps its own rule.
 		expect(decoShown({}, true)).toBe(true);
 		expect(decoShown({}, false)).toBe(false);
+	});
+
+	test("say when they let go of the character, and stand from then where it left them", () => {
+		const read = parseDecoIndex({
+			format: 1,
+			items: [
+				{ n: 1, prefab: "horse", mount: "", file: "1.glb" },
+				{ n: 2, prefab: "cup", mount: "", file: "2.glb" },
+			],
+			clips: {
+				"dash.glb": {
+					"1": { visible: {}, shown: [[0, 1]], free: 0.2333 },
+					"2": { visible: {}, shown: [[0, 1]], free: -2 },
+				},
+				"sit.glb": { "1": { visible: {}, shown: [[0, 1]], free: "soon" } },
+			},
+		});
+		if (!read) throw new Error("no index");
+		const [horse, cup] = read.items;
+		expect(decoFree(read, horse, "dash.glb")).toBe(0.2333);
+		expect(decoFree(read, cup, "dash.glb")).toBe(0);
+		expect(decoFree(read, horse, "sit.glb")).toBeNull();
+		expect(decoFree(read, horse, null)).toBeNull();
+
+		// The character covers 2 units a second along z, 1 along x.
+		const travel = (time: number) => [time, 0, 2 * time] as const;
+		// In place: nothing until it lets go, then behind by what was covered since.
+		expect(leftBehind(travel, 0.5, 1, false)).toEqual([0, 0, 0]);
+		expect(leftBehind(travel, 1, 1, false)).toEqual([0, 0, 0]);
+		expect(leftBehind(travel, 3, 1, false)).toEqual([-2, 0, -4]);
+		// Travelling: carried along until it lets go, left there after.
+		expect(leftBehind(travel, 0.5, 1, true)).toEqual([0.5, 0, 1]);
+		expect(leftBehind(travel, 3, 1, true)).toEqual([1, 0, 2]);
 	});
 
 	test("play their own clip off the character's clip time", () => {
