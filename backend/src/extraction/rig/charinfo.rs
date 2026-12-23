@@ -1673,18 +1673,14 @@ fn left_behind(mount: i64, free: Option<f64>) -> Option<f64> {
     free.filter(|_| mount == 0)
 }
 
-/// Whether what an effect rides on is in a clip: the character always is, an object when
-/// the clip has an entry for it. An effect on an object that is not there would be built
-/// and never drawn.
-fn rides_in(
-    per_clip: &BTreeMap<String, Map<String, Value>>,
-    file: &str,
-    on: Option<usize>,
-) -> bool {
-    on.is_none_or(|n| {
-        per_clip
-            .get(file)
-            .is_some_and(|items| items.contains_key(&n.to_string()))
+/// Whether what an effect rides on is in a clip: the character always is, an object of
+/// the perform (by its index there) when this perform put it in that clip (`clips_of`).
+/// An effect on an object that is not there would be built and never drawn.
+fn rides_in(clips_of: &HashMap<usize, HashSet<String>>, file: &str, on: Option<usize>) -> bool {
+    on.is_none_or(|object| {
+        clips_of
+            .get(&object)
+            .is_some_and(|files| files.contains(file))
     })
 }
 
@@ -1892,6 +1888,7 @@ fn attachments(
             let perform = timed.as_ref().unwrap_or(perform);
             let mut copies: HashMap<String, usize> = HashMap::new();
             let mut item_of: HashMap<usize, usize> = HashMap::new();
+            let mut clips_of: HashMap<usize, HashSet<String>> = HashMap::new();
             for att in &perform.attachments {
                 let prefab = att.prefab.to_ascii_lowercase();
                 let key = format!("{}/{prefab}@{}", att.folder, att.mount);
@@ -2056,6 +2053,7 @@ fn attachments(
                         .entry(file.clone())
                         .or_default()
                         .insert(prop.n.to_string(), Value::Object(entry));
+                    clips_of.entry(att.index).or_default().insert(file.clone());
                     if let Some(name) = &moves {
                         prop.own.by_menu_clip.insert(file.clone(), name.clone());
                     }
@@ -2136,7 +2134,7 @@ fn attachments(
                     entry.insert("offset".into(), json!({"pos": pos, "rot": rot}));
                 }
                 for (_, clip_file, already) in &files {
-                    if !rides_in(&per_clip, clip_file, on) {
+                    if !rides_in(&clips_of, clip_file, effect.on) {
                         continue;
                     }
                     let Some(plays) = effect_plays(&effect.plays, *already) else {
@@ -2603,16 +2601,14 @@ mod tests {
 
     #[test]
     fn an_effect_is_in_the_clips_that_what_it_rides_on_is_in() {
-        let mut per_clip: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
-        per_clip
-            .entry("l.glb".into())
-            .or_default()
-            .insert("7".into(), json!({}));
-        assert!(rides_in(&per_clip, "l.glb", Some(7)));
-        assert!(!rides_in(&per_clip, "l_end.glb", Some(7)));
-        assert!(!rides_in(&per_clip, "l.glb", Some(8)));
+        let mut clips_of: HashMap<usize, HashSet<String>> = HashMap::new();
+        clips_of.entry(0).or_default().insert("l.glb".into());
+        assert!(rides_in(&clips_of, "l.glb", Some(0)));
+        assert!(!rides_in(&clips_of, "l_end.glb", Some(0)));
+        // Another object of the perform, not in any clip.
+        assert!(!rides_in(&clips_of, "l.glb", Some(1)));
         // The character is in every clip of its own.
-        assert!(rides_in(&per_clip, "l_end.glb", None));
+        assert!(rides_in(&clips_of, "l_end.glb", None));
     }
 
     #[test]
