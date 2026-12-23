@@ -577,8 +577,10 @@ export class ParticleSim {
 			const last = Math.min(most - 1, Math.floor((length - b.time) / every));
 			// Every cycle that falls in (lo, hi].
 			const within = (lo: number, hi: number) => {
-				let k = Math.max(0, Math.floor((lo - b.time) / every));
-				while (b.time + k * every <= lo) k++;
+				// From the first cycle at or after the loop's start: one set
+				// before it never fires, and counting up to it could take for ever.
+				let k = Math.max(0, Math.floor((Math.max(lo, 0) - b.time) / every) - 1);
+				while (b.time + k * every <= lo || b.time + k * every < 0) k++;
 				for (; k <= last; k++) {
 					if (b.time + k * every > hi) break;
 					if (this.random() > (b.probability ?? 1)) continue;

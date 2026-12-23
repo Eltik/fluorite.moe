@@ -496,22 +496,50 @@ export function refreshMaterial(
 	u.uAlpha.value = params.alpha;
 	u.uMainST.value.set(...textures.mainST);
 	u.uMainSpeed.value.set(...params.mainSpeed);
+	u.uMainRotate.value.set(...params.mainRotate);
 	u.uDisturbAmount.value.set(...params.disturb);
+	const disturb = params.samples.find((s) => s.use === "disturb");
 	if (textures.disturb) u.uDisturbST.value.set(...textures.disturb.st);
+	if (disturb) {
+		u.uDisturbSpeed.value.set(...disturb.speed);
+		u.uDisturbRotate.value.set(...disturb.rotate);
+	}
+	const blend = params.samples.find((s) => s.use === "blend");
 	if (u.uBlendTint && params.blendTint) {
 		const [br, bg, bb, ba] = params.blendTint;
 		u.uBlendTint.value.set(linear(br), linear(bg), linear(bb), ba);
 	}
 	if (u.uBlendST && textures.blend) u.uBlendST.value.set(...textures.blend.st);
+	if (u.uBlendSpeed && blend) {
+		u.uBlendSpeed.value.set(...blend.speed);
+		u.uBlendRotate.value.set(...blend.rotate);
+	}
 	if (u.uFresnel && params.fresnel) {
 		const { color, power, bias, flip, opacity } = params.fresnel;
 		u.uFresnelColor.value.set(...color);
 		u.uFresnel.value.set(power, bias, flip ? 1 : 0, opacity);
 	}
+	const dissolve = params.samples.find((s) => s.use === "dissolve");
 	if (u.uDissolveEdge && params.dissolve) {
 		u.uDissolveEdge.value.set(params.dissolve.sharp, params.dissolve.offset);
 	}
 	if (u.uDissolveST && textures.dissolve) {
 		u.uDissolveST.value.set(...textures.dissolve.st);
 	}
+	if (u.uDissolveSpeed && dissolve) {
+		u.uDissolveSpeed.value.set(...dissolve.speed);
+		u.uDissolveRotate.value.set(...dissolve.rotate);
+	}
+	// The masks in the order the material was built with.
+	let slot = 0;
+	params.samples
+		.filter((s) => s.use === "mask")
+		.forEach((mask, i) => {
+			const loaded = textures.masks[i];
+			if (!loaded || slot > 1) return;
+			u[`uMask${slot}ST`]?.value.set(...loaded.st);
+			u[`uMask${slot}Speed`]?.value.set(...mask.speed);
+			u[`uMask${slot}Rotate`]?.value.set(...mask.rotate);
+			slot++;
+		});
 }

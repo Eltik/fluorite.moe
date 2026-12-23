@@ -57,7 +57,13 @@ function parseClip(raw: unknown, nodes: number): EffectClip | null {
 	const clip = raw as Record<string, unknown>;
 	const rate = Number(clip.rate);
 	const samples = Math.floor(Number(clip.samples));
-	if (!(rate > 0) || !(samples >= 1) || !Array.isArray(clip.tracks)) {
+	if (
+		!(rate > 0) ||
+		!Number.isFinite(rate) ||
+		!(samples >= 1) ||
+		!Number.isFinite(samples) ||
+		!Array.isArray(clip.tracks)
+	) {
 		return null;
 	}
 	const tracks: EffectTrack[] = [];
@@ -123,6 +129,26 @@ export function animAt(
 	const span = length(loop);
 	const into = t - (start ? length(start) : 0);
 	return { clip: loop, time: span > 0 ? into % span : 0 };
+}
+
+/**
+ * Every clip that has a say `time` seconds after the effect started, in
+ * the order they are laid over the rest pose: the start clip (on its last
+ * frame once it is over), then the loop clip. What the loop clip does not
+ * move stays where the start clip left it, at whatever time is asked for.
+ */
+export function eachClipAt(
+	anim: EffectAnim,
+	time: number,
+	visit: (clip: EffectClip, time: number) => void,
+): void {
+	const t = Math.max(0, time);
+	const { start, loop } = anim;
+	if (start) visit(start, Math.min(t, length(start)));
+	if (!loop || (start && t < length(start))) return;
+	const span = length(loop);
+	const into = t - (start ? length(start) : 0);
+	visit(loop, span > 0 ? into % span : 0);
 }
 
 /**
@@ -198,6 +224,42 @@ export function setProperty(
 		return true;
 	}
 	return false;
+}
+
+/** Puts `material` back to what `rest` holds, without making anything new. */
+export function restoreMaterial(
+	material: EffectMaterial,
+	rest: EffectMaterial,
+): void {
+	for (const name in rest.floats) material.floats[name] = rest.floats[name];
+	for (const name in material.floats) {
+		if (!(name in rest.floats)) delete material.floats[name];
+	}
+	for (const name in rest.colors) {
+		const from = rest.colors[name];
+		const to = material.colors[name];
+		for (let k = 0; k < 4; k++) to[k] = from[k];
+	}
+	for (const slot in rest.textures) {
+		const from = rest.textures[slot];
+		const to = material.textures[slot];
+		if (from.scale) {
+			to.scale ??= { x: 1, y: 1 };
+			to.scale.x = from.scale.x;
+			to.scale.y = from.scale.y;
+		} else if (to.scale) {
+			to.scale.x = 1;
+			to.scale.y = 1;
+		}
+		if (from.offset) {
+			to.offset ??= { x: 0, y: 0 };
+			to.offset.x = from.offset.x;
+			to.offset.y = from.offset.y;
+		} else if (to.offset) {
+			to.offset.x = 0;
+			to.offset.y = 0;
+		}
+	}
 }
 
 /** A material of its own to animate: the lists a track writes are not shared with the file's. */

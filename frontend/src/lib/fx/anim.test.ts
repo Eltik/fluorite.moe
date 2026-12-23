@@ -3,8 +3,10 @@ import {
 	animAt,
 	type EffectClip,
 	type EffectTrack,
+	eachClipAt,
 	ownMaterial,
 	parseAnims,
+	restoreMaterial,
 	sampleTrack,
 	setProperty,
 } from "@/lib/fx/anim";
@@ -56,6 +58,8 @@ describe("effect clips, reading", () => {
 					},
 				},
 				{ node: 0, start: { rate: 0, samples: 2, tracks: [] } },
+				{ node: 0, start: { rate: 1 / 0, samples: 2, tracks: [] } },
+				{ node: 0, start: { rate: 30, samples: 1 / 0, tracks: [] } },
 				{ node: 0, start: { rate: 30, samples: 0, tracks: [] } },
 				"no",
 			],
@@ -96,6 +100,36 @@ describe("effect clips, time", () => {
 		// A loop of one sample has no length to go round.
 		expect(animAt({ node: 0, start: null, loop: clip(1) }, 9)?.time).toBe(0);
 		expect(animAt({ node: 0, start: null, loop: null }, 1)).toBeNull();
+	});
+});
+
+describe("effect clips, what has a say at a time", () => {
+	const start = clip(3);
+	const loop = clip(5);
+	const said = (anim: Parameters<typeof eachClipAt>[0], time: number) => {
+		const out: [EffectClip, number][] = [];
+		eachClipAt(anim, time, (c, t) => out.push([c, t]));
+		return out;
+	};
+
+	test("the start clip alone until it is over, then held under the loop clip", () => {
+		const anim = { node: 0, start, loop };
+		expect(said(anim, 0.5)).toEqual([[start, 0.5]]);
+		expect(said(anim, 1.5)).toEqual([
+			[start, 1],
+			[loop, 0.5],
+		]);
+		expect(said(anim, 1 + 2 + 2 + 0.25)).toEqual([
+			[start, 1],
+			[loop, 0.25],
+		]);
+	});
+
+	test("one clip alone is held or goes round", () => {
+		expect(said({ node: 0, start, loop: null }, 9)).toEqual([[start, 1]]);
+		expect(said({ node: 0, start: null, loop }, 2.5)).toEqual([[loop, 0.5]]);
+		expect(said({ node: 0, start: null, loop: null }, 1)).toEqual([]);
+		expect(said({ node: 0, start, loop: null }, -4)).toEqual([[start, 0]]);
 	});
 });
 
@@ -177,6 +211,36 @@ describe("effect clips, material properties", () => {
 		);
 		expect(setProperty(m, track({ prop: "t" }), 1)).toBe(false);
 		expect(m).toEqual(material());
+	});
+
+	test("a material is put back to the file's, whatever was written to it", () => {
+		const rest = material();
+		const own = ownMaterial(rest);
+		setProperty(own, track({ name: "_TintColorAlpha" }), 0);
+		setProperty(own, track({ name: "_New" }), 3);
+		setProperty(
+			own,
+			track({ prop: "vector", name: "_BlendTint", channel: 2 }),
+			0,
+		);
+		setProperty(
+			own,
+			track({ prop: "tiling", name: "_BlendTex", channel: 0 }),
+			7,
+		);
+		setProperty(
+			own,
+			track({ prop: "tiling", name: "_BlendTex", channel: 3 }),
+			7,
+		);
+		const colors = own.colors._BlendTint;
+		restoreMaterial(own, rest);
+		expect(own.floats).toEqual(rest.floats);
+		expect(own.colors).toEqual(rest.colors);
+		// Nothing new is made: the list the shader's settings are read from is the same one.
+		expect(own.colors._BlendTint).toBe(colors);
+		expect(own.textures._BlendTex.scale).toEqual({ x: 1, y: 1 });
+		expect(own.textures._BlendTex.offset).toEqual({ x: 0, y: 0 });
 	});
 
 	test("a material of its own does not write through to the file's", () => {

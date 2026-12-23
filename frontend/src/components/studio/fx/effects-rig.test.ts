@@ -540,4 +540,294 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(Math.min(...xs)).toBeGreaterThan(2.5);
 		expect(Math.max(...ys)).toBeGreaterThan(3);
 	});
+
+	const looped: EffectAnim = {
+		node: 0,
+		start: moved.start,
+		loop: {
+			rate: 1,
+			samples: 3,
+			tracks: [
+				{
+					node: 1,
+					prop: "s",
+					name: "",
+					channel: 0,
+					values: [1, 1, 1, 3, 3, 3, 1, 1, 1],
+				},
+			],
+		},
+	};
+	const shown = (mesh: Mesh<BufferGeometry, ShaderMaterial>) => ({
+		x: mesh.parent?.position.x,
+		scale: mesh.parent?.scale.x,
+		visible: mesh.parent?.visible,
+		alpha: mesh.material.uniforms.uAlpha.value,
+	});
+
+	test("what a start clip left stays under a loop clip that moves other things, sought or played", () => {
+		const played = stage([{ template: panel([looped]) }], still);
+		played.play(2.5);
+		const sought = stage([{ template: panel([looped]) }], still);
+		sought.update(2.5);
+		const a = shown(drawn(played.mount)[0]);
+		// The start clip ends at 2 s: moved to 4, faded out, hidden. The loop is half a sample in.
+		expect(a).toEqual({ x: 4, scale: 2, visible: false, alpha: 0 });
+		expect(shown(drawn(sought.mount)[0])).toEqual(a);
+		// Back before the loop clip, nothing of it is left.
+		played.update(0.5);
+		expect(shown(drawn(played.mount)[0])).toEqual({
+			x: 2,
+			scale: 1,
+			visible: true,
+			alpha: 0.75,
+		});
+	});
+
+	test("what only a loop clip moves is back at rest before the loop", () => {
+		const late: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{ node: 1, prop: "s", name: "", channel: 0, values: [2, 2, 2] },
+				],
+			},
+			loop: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{ node: 1, prop: "t", name: "", channel: 0, values: [5, 0, 0] },
+					{
+						node: 1,
+						prop: "float",
+						name: "_TintColorAlpha",
+						channel: 0,
+						values: [0.5],
+					},
+				],
+			},
+		};
+		const { mount, update } = stage([{ template: panel([late]) }], still);
+		update(1.5);
+		const [mesh] = drawn(mount);
+		expect(shown(mesh)).toEqual({ x: 5, scale: 2, visible: true, alpha: 0.5 });
+		update(0.5);
+		expect(shown(mesh)).toEqual({ x: 0, scale: 2, visible: true, alpha: 1 });
+	});
+
+	test("a clip changes every number of a material's textures, not only its tint", () => {
+		const material: EffectMaterial = {
+			name: "m",
+			shader: "HGRP/Effect/VFXBaseV2",
+			keywords: ["_SAMPLE_TEX0", "_SAMPLE_TEX1", "_USE_FRESNEL"],
+			queue: 3000,
+			floats: {
+				_SampleTex0Use: 3,
+				_SampleTex1Use: 5,
+				_UseDissolve: 1,
+				_DissolveScheduleOffset: 0,
+				_UseFresnel: 1,
+				_FresnelBias: 0,
+			},
+			colors: {
+				_MainTexUVRotateMat: [1, 0, 0, 1],
+				_MainTexUVSpeed: [0, 0, 0, 0],
+				_SampleTex0UVSpeed: [0, 0, 0, 0],
+				_SampleTex0UVRotateMat: [1, 0, 0, 1],
+			},
+			textures: {
+				_MainTex: { texture: 0, name: "t" },
+				_SampleTex0: { texture: 0, name: "mask" },
+				_SampleTex1: { texture: 0, name: "dissolve" },
+			},
+		};
+		const set = (
+			prop: "float" | "vector" | "tiling",
+			name: string,
+			channel: number,
+			to: number,
+		) => ({
+			node: 1,
+			prop,
+			name,
+			channel,
+			values: [to, to + 1],
+		});
+		const anim: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					set("tiling", "_MainTex", 2, 5),
+					set("vector", "_MainTexUVSpeed", 0, 6),
+					set("vector", "_MainTexUVRotateMat", 0, 0),
+					set("tiling", "_SampleTex0", 3, 7),
+					set("vector", "_SampleTex0UVSpeed", 1, 8),
+					set("vector", "_SampleTex0UVRotateMat", 3, 2),
+					set("tiling", "_SampleTex1", 0, 9),
+					set("float", "_DissolveScheduleOffset", 0, 0.25),
+					set("float", "_FresnelBias", 0, 0.5),
+				],
+			},
+			loop: null,
+		};
+		const { mount, update } = stage(
+			[{ template: panel([anim], material) }],
+			still,
+		);
+		update(0);
+		const u = drawn(mount)[0].material.uniforms;
+		expect(u.uMainST.value.z).toBe(5);
+		expect(u.uMainSpeed.value.x).toBe(6);
+		expect(u.uMainRotate.value.x).toBe(0);
+		expect(u.uMask0ST.value.w).toBe(7);
+		expect(u.uMask0Speed.value.y).toBe(8);
+		expect(u.uMask0Rotate.value.w).toBe(2);
+		expect(u.uDissolveST.value.x).toBe(9);
+		expect(u.uDissolveEdge.value.y).toBe(0.25);
+		expect(u.uFresnel.value.y).toBe(0.5);
+		update(1);
+		expect(u.uMask0ST.value.w).toBe(8);
+		expect(u.uFresnel.value.y).toBe(1.5);
+	});
+
+	test("a material with the rim light's switch but not its keyword draws without it", () => {
+		const rim: EffectMaterial = {
+			...panelMaterial,
+			floats: { _UseFresnel: 1 },
+		};
+		const off = stage([{ template: panel([], rim) }], still);
+		off.update(0);
+		expect(drawn(off.mount)[0].material.defines.FX_FRESNEL).toBeUndefined();
+		const on = stage(
+			[{ template: panel([], { ...rim, keywords: ["_USE_FRESNEL"] }) }],
+			still,
+		);
+		on.update(0);
+		expect(drawn(on.mount)[0].material.defines.FX_FRESNEL).toBe("");
+	});
+
+	test("a mesh keeps the clock of its effect, its renderer's switch, and gives its material back", () => {
+		const off = panel([]);
+		off.doc.nodes[1] = {
+			...off.doc.nodes[1],
+			mesh: { mesh: 0, materials: [0], enabled: false },
+		};
+		const hidden = stage([{ template: off }], still);
+		hidden.update(0.5);
+		expect(drawn(hidden.mount)[0].visible).toBe(false);
+
+		const switched: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{ node: 1, prop: "enabled", name: "", channel: 0, values: [0, 1] },
+				],
+			},
+			loop: null,
+		};
+		const { rig, mount, update } = stage(
+			[{ template: panel([switched]) }],
+			still,
+		);
+		update(0.5);
+		const [mesh] = drawn(mount);
+		expect(mesh.visible).toBe(false);
+		expect(mesh.material.uniforms.uTime.value).toBe(0.5);
+		update(1);
+		expect(mesh.visible).toBe(true);
+		let disposed = 0;
+		mesh.material.addEventListener("dispose", () => disposed++);
+		rig.dispose();
+		expect(disposed).toBe(1);
+	});
+
+	test("particles hide with their node or their renderer, and a node a clip turns on plays", () => {
+		const emitters = (anims: EffectAnim[], active = true) => {
+			const t = template([system({ node: 1, moveWithTransform: 1 })], null, [
+				node,
+				{ ...node, name: "emitter", parent: 0, active },
+			]);
+			t.doc.materials = [panelMaterial];
+			t.doc.systems[0].renderer = {
+				m_RenderMode: 0,
+				materials: [0],
+				meshes: [],
+			};
+			t.textures.set("0", new Texture());
+			t.textures.set("0:srgb", new Texture());
+			t.doc.anims = anims;
+			return t;
+		};
+		const particles = (root: Object3D) => {
+			const out: Mesh[] = [];
+			root.traverse((o) => {
+				const mesh = o as Mesh<BufferGeometry, ShaderMaterial>;
+				if (mesh.isMesh && mesh.material.defines?.FX_MODE === 0) out.push(mesh);
+			});
+			return out;
+		};
+		const flip = (
+			prop: "active" | "enabled",
+			values: number[],
+		): EffectAnim => ({
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 3,
+				tracks: [{ node: 1, prop, name: "", channel: 0, values }],
+			},
+			loop: null,
+		});
+		for (const prop of ["active", "enabled"] as const) {
+			const { mount, update } = stage(
+				[{ template: emitters([flip(prop, [1, 0, 1])]) }],
+				still,
+			);
+			const all = () => particles(mount.parent as Object3D);
+			update(0.5);
+			expect(all().map((m) => m.visible)).toEqual([true]);
+			update(1.5);
+			expect(all().map((m) => m.visible)).toEqual([false]);
+			update(2);
+			expect(all().map((m) => m.visible)).toEqual([true]);
+		}
+		const woken = stage(
+			[{ template: emitters([flip("active", [0, 1, 1])], false) }],
+			still,
+		);
+		woken.update(1.5);
+		expect(woken.rig.simsOf("clip")[0]).toHaveLength(1);
+		expect(
+			particles(woken.mount.parent as Object3D).map((m) => m.visible),
+		).toEqual([true]);
+		const asleep = stage([{ template: emitters([], false) }], still);
+		asleep.update(1.5);
+		expect(asleep.rig.simsOf("clip")[0]).toHaveLength(0);
+	});
+
+	test("a play is built when its window is reached, not with the clip", () => {
+		const { rig, update } = stage(
+			[
+				{
+					template: template([system()]),
+					plays: [
+						[0, null],
+						[50, null],
+						[100, null],
+					],
+				},
+			],
+			still,
+		);
+		update(0.1);
+		expect(rig.simsOf("clip").map((sims) => sims.length)).toEqual([1, 0, 0]);
+		update(60);
+		expect(rig.simsOf("clip").map((sims) => sims.length)).toEqual([1, 1, 0]);
+	});
 });

@@ -312,6 +312,109 @@ describe("particle simulation", () => {
 		expect(sim.count).toBeLessThanOrEqual(10);
 	});
 
+	test("emission by distance stops at the system's capacity", () => {
+		const doc = system({
+			moveWithTransform: 1,
+			lengthInSec: 10,
+			InitialModule: {
+				...system().InitialModule,
+				maxNumParticles: 5,
+				startLifetime: constant(9),
+			},
+			EmissionModule: {
+				rateOverTime: constant(0),
+				rateOverDistance: constant(1e9),
+			},
+		});
+		const sim = new ParticleSim(doc);
+		for (let i = 1; i <= 30; i++) {
+			sim.advance(i / 60, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, i, 0, 0, 1]);
+		}
+		expect(sim.count).toBe(5);
+	});
+
+	test("a sub-emitter's bursts stop at its capacity", () => {
+		const child = new ParticleSim(
+			system({
+				InitialModule: {
+					...system().InitialModule,
+					maxNumParticles: 4,
+					startLifetime: constant(4),
+				},
+				EmissionModule: { rateOverTime: constant(0), m_Bursts: [burst(1e9)] },
+			}),
+		);
+		child.isSub = true;
+		const parent = new ParticleSim(
+			system({
+				InitialModule: {
+					...system().InitialModule,
+					startLifetime: constant(0.5),
+				},
+				EmissionModule: { rateOverTime: constant(0), m_Bursts: [burst(3)] },
+			}),
+		);
+		parent.subs = [{ sim: child, type: 2, probability: 1 }];
+		new EffectSim([child, parent]).advance(0.7);
+		expect(child.count).toBe(4);
+	});
+
+	test("a burst set before the loop starts fires from the loop's start on, at no cost", () => {
+		const doc = system({
+			lengthInSec: 1,
+			looping: true,
+			InitialModule: {
+				...system().InitialModule,
+				startLifetime: constant(0.05),
+			},
+			EmissionModule: {
+				rateOverTime: constant(0),
+				m_Bursts: [
+					{
+						time: -3e4,
+						countCurve: constant(1),
+						cycleCount: 0,
+						repeatInterval: 0.001,
+						probability: 1,
+					},
+				],
+			},
+		});
+		const sim = new ParticleSim(doc);
+		const began = performance.now();
+		sim.advance(5);
+		expect(performance.now() - began).toBeLessThan(200);
+		expect(sim.count).toBeGreaterThan(10);
+	});
+
+	test("a burst cycle that falls before the loop's start never fires", () => {
+		const sim = new ParticleSim(
+			system({
+				lengthInSec: 1,
+				looping: true,
+				InitialModule: {
+					...system().InitialModule,
+					startLifetime: constant(100),
+				},
+				EmissionModule: {
+					rateOverTime: constant(0),
+					m_Bursts: [
+						{
+							time: -0.5,
+							countCurve: constant(1),
+							cycleCount: 0,
+							repeatInterval: 1,
+							probability: 1,
+						},
+					],
+				},
+			}),
+		);
+		// Half a second into each of three loops, and not once at the wraps between.
+		sim.advance(2.9);
+		expect(sim.count).toBe(3);
+	});
+
 	test("a death sub-emitter bursts where the particle died", () => {
 		const child = new ParticleSim(
 			system({

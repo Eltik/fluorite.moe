@@ -39,9 +39,11 @@ import {
 } from "@/components/studio/fx/material";
 import { EFFECT_LAYER, markHelper } from "@/components/studio/helpers";
 import {
-	animAt,
 	type EffectAnim,
+	type EffectClip,
+	eachClipAt,
 	ownMaterial,
+	restoreMaterial,
 	sampleTrack,
 	setProperty,
 } from "@/lib/fx/anim";
@@ -56,7 +58,6 @@ import {
 	effectTime,
 	type FxPlay,
 	materialParams,
-	nodeActive,
 	parseEffect,
 	textureWraps,
 } from "@/lib/fx/effect";
@@ -202,8 +203,11 @@ const QUAD_INDEX = [0, 1, 2, 0, 2, 3];
 
 interface Draw {
 	sim: ParticleSim;
-	/** The emitter's node in the instance's tree. */
+	/** The emitter's node in the instance's tree, and its number in the file. */
 	node: Object3D;
+	index: number;
+	/** Whether its renderer is on; a clip can switch it. */
+	enabled: boolean;
 	particles: Mesh<InstancedBufferGeometry, ShaderMaterial> | null;
 	trail: Mesh<BufferGeometry, ShaderMaterial> | null;
 	trailData: TrailBuffers | null;
@@ -365,7 +369,20 @@ function nodeMesh(
 interface Skin {
 	shader: ShaderMaterial;
 	settings: EffectMaterial;
-	stale: boolean;
+	/** The settings as the file has them. */
+	rest: EffectMaterial;
+	/** What the clips wrote this time, and what the shader was last brought up to. */
+	wrote: number[];
+	sent: number[];
+}
+
+/** A node a clip can move or hide, as the file has it. */
+interface Rest {
+	node: Object3D;
+	t: [number, number, number];
+	r: [number, number, number, number];
+	s: [number, number, number];
+	visible: boolean;
 }
 
 const PARTICLE_ATTRIBUTES = [
@@ -418,8 +435,13 @@ class Instance {
 	private readonly template: Template;
 	private readonly nodes: Object3D[];
 	/** The plain meshes, each with the index of the node that carries it. */
-	private readonly meshes: [Mesh<BufferGeometry, ShaderMaterial>, number][] =
-		[];
+	private readonly rests: Rest[] = [];
+	/** A plain mesh, its node, and whether the file has its renderer on. */
+	private readonly meshes: [
+		Mesh<BufferGeometry, ShaderMaterial>,
+		number,
+		boolean,
+	][] = [];
 	private readonly anims: EffectAnim[];
 	/** Per node, the materials on it that a clip changes. */
 	private readonly skins = new Map<number, Skin[]>();
@@ -485,6 +507,40 @@ class Instance {
 			return node;
 		});
 		this.nodes = nodes;
+		const moved = new Set<number>();
+		const switched = new Set<number>();
+		for (const anim of this.anims) {
+			for (const clip of [anim.start, anim.loop]) {
+				for (const track of clip?.tracks ?? []) {
+					if (track.prop === "active") switched.add(track.node);
+					if (track.name === "" && track.prop !== "enabled") {
+						moved.add(track.node);
+					}
+				}
+			}
+		}
+		for (const i of moved) {
+			const n = template.doc.nodes[i];
+			if (!nodes[i]) continue;
+			this.rests.push({
+				node: nodes[i],
+				t: [...n.t],
+				r: [...n.r],
+				s: [...n.s],
+				visible: nodes[i].visible,
+			});
+		}
+		// A node the file has off plays once a clip of the effect can turn it on.
+		const playable = (index: number): boolean => {
+			let at: number | null = index;
+			for (let left = nodes.length; at !== null && left > 0; left--) {
+				const n: EffectNode | undefined = template.doc.nodes[at];
+				if (!n) return false;
+				if (n.active === false && !switched.has(at)) return false;
+				at = n.parent;
+			}
+			return true;
+		};
 		template.doc.nodes.forEach((n, i) => {
 			(n.parent === null ? placed : (nodes[n.parent] ?? placed)).add(nodes[i]);
 		});
@@ -496,7 +552,7 @@ class Instance {
 			}
 		}
 		const sims = systems.map((system, i) =>
-			nodeActive(template.doc.nodes, system.node) && nodes[system.node]
+			playable(system.node) && nodes[system.node]
 				? new ParticleSim(system, i)
 				: null,
 		);
@@ -543,7 +599,15 @@ class Instance {
 				reach(system.InitialModule?.gravityModifier) > 0 ||
 				system.ForceModule?.inWorldSpace === true ||
 				system.VelocityModule?.inWorldSpace === true;
-			this.draws.push({ sim, node, particles, trail, trailData });
+			this.draws.push({
+				sim,
+				node,
+				index: system.node,
+				enabled: true,
+				particles,
+				trail,
+				trailData,
+			});
 		});
 		const changed = new Set<number>();
 		for (const anim of this.anims) {
@@ -559,7 +623,9 @@ class Instance {
 			list.push({
 				shader,
 				settings: ownMaterial(template.doc.materials[material]),
-				stale: false,
+				rest: template.doc.materials[material],
+				wrote: [],
+				sent: [],
 			});
 			this.skins.set(node, list);
 		};
@@ -572,7 +638,7 @@ class Instance {
 			drawn.layers.set(EFFECT_LAYER);
 			markHelper(drawn);
 			nodes[i].add(drawn);
-			this.meshes.push([drawn, i]);
+			this.meshes.push([drawn, i, drawn.visible]);
 			skin(i, drawn.material, made.material);
 		});
 		systems.forEach((system, i) => {
@@ -604,6 +670,14 @@ class Instance {
 		});
 	}
 
+	/** Whether a node and everything it hangs from in the effect is on. */
+	private shows(node: Object3D): boolean {
+		for (let o: Object3D | null = node; o && o !== this.holder; o = o.parent) {
+			if (!o.visible) return false;
+		}
+		return true;
+	}
+
 	/** Keeps the scene's orientation whatever the mount does. */
 	private keepUpright(): void {
 		this.mount.getWorldQuaternion(turn).invert();
@@ -633,44 +707,34 @@ class Instance {
 	 * `time` seconds after it started.
 	 */
 	private animate(time: number): void {
-		for (const anim of this.anims) {
-			const at = animAt(anim, time);
-			if (!at) continue;
-			for (const track of at.clip.tracks) {
-				const node = this.nodes[track.node];
-				if (!node) continue;
-				sampleTrack(track, at.clip, at.time, sampled);
-				switch (track.prop) {
-					case "t":
-						node.position.set(sampled[0], sampled[1], sampled[2]);
-						break;
-					case "r":
-						node.quaternion.set(sampled[0], sampled[1], sampled[2], sampled[3]);
-						break;
-					case "s":
-						node.scale.set(sampled[0], sampled[1], sampled[2]);
-						break;
-					case "active":
-						node.visible = sampled[0] > 0.5;
-						break;
-					case "enabled":
-						for (const [mesh, on] of this.meshes) {
-							if (on === track.node) mesh.visible = sampled[0] > 0.5;
-						}
-						break;
-					default:
-						for (const skin of this.skins.get(track.node) ?? []) {
-							if (setProperty(skin.settings, track, sampled[0])) {
-								skin.stale = true;
-							}
-						}
-				}
-			}
+		if (this.anims.length === 0) return;
+		// From the rest pose every time: what shows at a time must not depend
+		// on the times shown before it.
+		for (const rest of this.rests) {
+			rest.node.position.set(rest.t[0], rest.t[1], rest.t[2]);
+			rest.node.quaternion.set(rest.r[0], rest.r[1], rest.r[2], rest.r[3]);
+			rest.node.scale.set(rest.s[0], rest.s[1], rest.s[2]);
+			rest.node.visible = rest.visible;
 		}
+		for (const entry of this.meshes) entry[0].visible = entry[2];
+		for (const draw of this.draws) draw.enabled = true;
 		for (const list of this.skins.values()) {
 			for (const skin of list) {
-				if (!skin.stale) continue;
-				skin.stale = false;
+				restoreMaterial(skin.settings, skin.rest);
+				skin.wrote.length = 0;
+			}
+		}
+		for (const anim of this.anims) eachClipAt(anim, time, this.pose);
+		for (const list of this.skins.values()) {
+			for (const skin of list) {
+				const { wrote, sent } = skin;
+				let same = wrote.length === sent.length;
+				for (let k = 0; same && k < wrote.length; k++) {
+					same = wrote[k] === sent[k];
+				}
+				if (same) continue;
+				sent.length = wrote.length;
+				for (let k = 0; k < wrote.length; k++) sent[k] = wrote[k];
 				refreshMaterial(
 					skin.shader,
 					materialParams(skin.settings),
@@ -679,6 +743,43 @@ class Instance {
 			}
 		}
 	}
+
+	/** Lays one clip, at `time` of it, over the nodes and materials. */
+	private pose = (clip: EffectClip, time: number): void => {
+		for (const track of clip.tracks) {
+			const node = this.nodes[track.node];
+			if (!node) continue;
+			sampleTrack(track, clip, time, sampled);
+			switch (track.prop) {
+				case "t":
+					node.position.set(sampled[0], sampled[1], sampled[2]);
+					break;
+				case "r":
+					node.quaternion.set(sampled[0], sampled[1], sampled[2], sampled[3]);
+					break;
+				case "s":
+					node.scale.set(sampled[0], sampled[1], sampled[2]);
+					break;
+				case "active":
+					node.visible = sampled[0] > 0.5;
+					break;
+				case "enabled":
+					for (const entry of this.meshes) {
+						if (entry[1] === track.node) entry[0].visible = sampled[0] > 0.5;
+					}
+					for (const draw of this.draws) {
+						if (draw.index === track.node) draw.enabled = sampled[0] > 0.5;
+					}
+					break;
+				default:
+					for (const skin of this.skins.get(track.node) ?? []) {
+						if (setProperty(skin.settings, track, sampled[0])) {
+							skin.wrote.push(sampled[0]);
+						}
+					}
+			}
+		}
+	};
 
 	/** Records where every emitter stands, the model being posed at `tick`. */
 	record(tick: number, root: Object3D): void {
@@ -763,7 +864,8 @@ class Instance {
 						draw.sim.count,
 					);
 				}
-				draw.particles.visible = draw.sim.count > 0;
+				draw.particles.visible =
+					draw.sim.count > 0 && draw.enabled && this.shows(draw.node);
 				draw.particles.material.uniforms.uTime.value = at.time;
 			}
 			if (draw.trail && draw.trailData) {
@@ -777,7 +879,7 @@ class Instance {
 					);
 				}
 				if (geometry.index) upload(geometry.index, count);
-				draw.trail.visible = count > 0;
+				draw.trail.visible = count > 0 && draw.enabled && this.shows(draw.node);
 				draw.trail.material.uniforms.uTime.value = at.time;
 			}
 		});
@@ -984,6 +1086,8 @@ export class EffectsRig {
 		const ticks = new Set<number>();
 		for (const slot of next) {
 			try {
+				// Built when its window is first reached, not with the clip.
+				if (!slot.instance && !effectTime(slot.play.plays, time)) continue;
 				const instance = this.instance(slot);
 				const span = instance?.begin(time);
 				if (!instance || !span || !sample) continue;
