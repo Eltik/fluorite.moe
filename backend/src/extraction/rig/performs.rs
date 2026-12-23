@@ -327,6 +327,42 @@ fn shown_track(merged: Vec<(f64, f64)>) -> Vec<[f64; 2]> {
     track
 }
 
+/// A step track as a clip that starts `by` seconds on sees it: the value held then opens
+/// it, and the keys after come that much earlier.
+#[must_use]
+pub fn track_after(track: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
+    let held = track
+        .iter()
+        .rev()
+        .find(|k| k[0] <= by)
+        .or(track.first())
+        .map_or(0.0, |k| k[1]);
+    let mut out = vec![[0.0, held]];
+    out.extend(
+        track
+            .iter()
+            .filter(|k| k[0] > by)
+            .map(|k| [later(k[0], by), k[1]]),
+    );
+    out
+}
+
+/// Play windows as a clip that starts `by` seconds on sees them: one over by then is left
+/// out, one still going has begun before the clip (a start below zero).
+#[must_use]
+pub fn plays_after(plays: &[(f64, f64)], by: f64) -> Vec<(f64, f64)> {
+    plays
+        .iter()
+        .filter(|(_, to)| *to > by)
+        .map(|(from, to)| (later(*from, by), later(*to, by)))
+        .collect()
+}
+
+/// `time` counted from `by`, without the noise a subtraction leaves in the last digits.
+fn later(time: f64, by: f64) -> f64 {
+    ((time - by) * 1e4).round() / 1e4
+}
+
 /// The name a character's clips and performs go by (`A_actor_<name>_…`): the third part of
 /// its id, or, for a variant (`minghe02`, `zhuangfy_ult`) or a renamed one (`purrche`,
 /// whose clips say `purrchena`), the clip name that continues or opens it.
@@ -613,6 +649,34 @@ mod tests {
         );
         assert_eq!(b.plays, vec![(0.0, 2.0)]);
         assert_eq!(b.offset, None);
+    }
+
+    #[test]
+    fn what_a_perform_still_has_out_is_carried_into_the_clip_that_follows() {
+        let shown = [[0.0, 1.0], [4.633, 0.0]];
+        assert_eq!(track_after(&shown, 3.1), [[0.0, 1.0], [1.533, 0.0]]);
+        assert_eq!(track_after(&shown, 5.0), [[0.0, 0.0]]);
+        let late = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [6.0, 1.0]];
+        assert_eq!(
+            track_after(&late, 1.5),
+            [[0.0, 1.0], [0.5, 0.0], [4.5, 1.0]]
+        );
+        // A key at the very start of the clip is the value it opens with.
+        assert_eq!(track_after(&late, 2.0), [[0.0, 0.0], [4.0, 1.0]]);
+        // A track that starts after zero holds its first value before it.
+        assert_eq!(track_after(&[[1.0, 1.0]], 0.5), [[0.0, 1.0], [0.5, 1.0]]);
+        assert_eq!(track_after(&[], 1.0), [[0.0, 0.0]]);
+
+        let plays = [
+            (0.0, 2.0),
+            (0.0, f64::INFINITY),
+            (3.5833, f64::INFINITY),
+            (1.0, 3.1),
+        ];
+        assert_eq!(
+            plays_after(&plays, 3.1),
+            [(-3.1, f64::INFINITY), (0.4833, f64::INFINITY)]
+        );
     }
 
     #[test]

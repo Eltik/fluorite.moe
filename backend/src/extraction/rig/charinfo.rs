@@ -1578,14 +1578,65 @@ fn prop_controller(
         .and_then(|r| load_controller(&mut ex, r, clips))
 }
 
+/// The state an animator sent to `state` at `at` seconds is in `by` seconds on, and when
+/// it came into it: it leaves a state at its exit time, no trigger being pulled here.
+fn state_at(menu: &Value, state: &str, at: f64, by: f64) -> (String, f64) {
+    let states = menu.get("states").and_then(Value::as_object);
+    let (mut now, mut since) = (state.to_string(), at);
+    // Bounded: states may exit into one another in a ring.
+    for _ in 0..16 {
+        let exit = states
+            .and_then(|s| s.iter().find(|(k, _)| k.eq_ignore_ascii_case(&now)))
+            .and_then(|(_, v)| v.get("exit"));
+        let (Some(after), Some(to)) = (
+            exit.and_then(|e| e.get("at")).and_then(Value::as_f64),
+            exit.and_then(|e| e.get("to")).and_then(Value::as_str),
+        ) else {
+            break;
+        };
+        if after <= 0.0 || since + after > by + 1e-4 {
+            break;
+        }
+        since += after;
+        now = to.to_string();
+    }
+    (now, since)
+}
+
+/// The clips a perform plays over, `(suffix, file, seconds the perform has run when the
+/// clip starts)`: each clip named, and after it the clip that ends it (`<clip>_end`), over
+/// which what the perform still has out stays out.
+fn perform_clips(
+    clips: &ClipIndex,
+    name: &str,
+    suffixes: Vec<String>,
+) -> Vec<(String, String, f64)> {
+    let mut files = Vec::new();
+    for suffix in suffixes {
+        let Some(clip) = clips.get(&format!("A_actor_{name}_{suffix}")) else {
+            continue;
+        };
+        files.push((suffix.clone(), clip.file.clone(), 0.0));
+        if clip.duration > 0.0
+            && let Some(end) = clips.get(&format!("A_actor_{name}_{suffix}_end"))
+        {
+            files.push((suffix, end.file.clone(), clip.duration));
+        }
+    }
+    files
+}
+
 /// Attachments: the temporary objects of the character's interact performs (see
 /// [`performs`]), added to a prop index as items of kind `"attachment"`. Each shows only in
 /// the clips its performs play over: `clips.<file>.<n>` holds `"shown"` (a step track of the
-/// whole prop) and, when its own clip starts late, `"at"` (seconds).
+/// whole prop) and, when its own clip does not start with the character's, `"at"` (seconds
+/// into the character's clip; below zero when it began in the clip before, see
+/// [`perform_clips`]).
 ///
 /// The performs' particle effects go in beside them: `fx.<file>` lists what plays over a
 /// clip, `{"effect": "fx-<name>.glb", "plays": [[from, to|null]], "on": <n>|null, "mount":
-/// <node>, "turns": bool, "offset": {"pos", "rot"}}`, each effect written once (see
+/// <node>, "turns": bool, "offset": {"pos", "rot"}}` (a `from` below zero: it began in the
+/// clip before), each effect written once (see
 /// [`super::effects`]).
 fn attachments(
     src: &mut CabSource,
@@ -1611,13 +1662,11 @@ fn attachments(
         let Some(kind) = performs::kind_for(&perform.name, name) else {
             continue;
         };
-        let files: Vec<(String, String)> = performs::clip_suffixes(&kind, perform.anim.as_deref())
-            .into_iter()
-            .filter_map(|s| {
-                let file = clips.get(&format!("A_actor_{name}_{s}"))?.file.clone();
-                Some((s, file))
-            })
-            .collect();
+        let files = perform_clips(
+            clips,
+            name,
+            performs::clip_suffixes(&kind, perform.anim.as_deref()),
+        );
         if files.is_empty() {
             warnings.push(format!(
                 "perform {}: no clip of the character",
@@ -1714,77 +1763,105 @@ fn attachments(
                 continue;
             }
             item_of.insert(att.index, prop.n);
-            let (state, at) = att
-                .state
-                .as_ref()
-                .map_or((None, 0.0), |(s, at)| (Some(s.as_str()), *at));
-            let own_clip = state.zip(prop.ctrl.as_ref()).and_then(|(state, ctrl)| {
-                ctrl.state_clips
-                    .iter()
-                    .find(|(k, _)| k.eq_ignore_ascii_case(state))
-                    .map(|(_, clip)| *clip)
-            });
-            if state.is_some() && own_clip.is_none() {
-                warnings.push(format!(
-                    "attachment {}: no state {} in its controller",
-                    att.prefab,
-                    state.unwrap_or_default()
-                ));
-            }
-            let mut visible = Map::new();
-            let mut moves = None;
-            if let (Some(clip), Some(ctrl)) = (own_clip, prop.ctrl.as_ref()) {
-                match ctrl
-                    .clip_values
-                    .get(&clip)
-                    .map(super::anim::decode_clip_any)
-                {
-                    Some(Ok(_)) => {
-                        moves = ctrl.clip_values[&clip]
-                            .get("m_Name")
-                            .and_then(Value::as_str)
-                            .map(str::to_string);
-                    }
-                    Some(Err(e)) => warnings.push(format!(
-                        "attachment {}: clip of state {} not readable: {e}",
-                        att.prefab,
-                        state.unwrap_or_default()
-                    )),
-                    None => {}
-                }
-                if let Ok(curves) = clip_curves(ctrl, clip) {
-                    for (hash, curve) in active_curves(&curves) {
-                        let node = prop
-                            .paths
-                            .get(&hash)
-                            .cloned()
-                            .unwrap_or_else(|| format!("#{hash}"));
-                        let track: Vec<[f64; 2]> = steps(curve, 0.5, false)
-                            .into_iter()
-                            .map(|[t, v]| [if t > 0.0 { t + at } else { t }, v])
-                            .collect();
-                        visible.insert(node, json!(track));
-                    }
-                }
-                if moves.is_some() {
-                    let source = (
-                        prop.container.clone(),
-                        src.files.files[clip.file].cab.clone(),
-                        clip.path_id,
-                    );
-                    if !prop.own.sources.contains(&source) {
-                        prop.own.sources.push(source);
-                    }
-                }
-            }
-            for (suffix, file) in &files {
-                if files.len() > 1 && performs::other_side(state, suffix) {
+            let sent = att.state.as_ref().map(|(s, at)| (s.as_str(), *at));
+            for (suffix, file, already) in &files {
+                if files.len() > 1 && performs::other_side(sent.map(|s| s.0), suffix) {
                     continue;
                 }
+                // In a clip that follows, the object's animator has gone on by itself.
+                let (state, at) = match (sent, prop.ctrl.as_ref()) {
+                    (Some((state, at)), Some(ctrl)) if *already > 0.0 => {
+                        let (state, at) = state_at(&ctrl.menu, state, at, *already);
+                        (Some(state), at)
+                    }
+                    (Some((state, at)), _) => (Some(state.to_string()), at),
+                    (None, _) => (None, 0.0),
+                };
+                let state = state.as_deref();
+                let own_clip = state.zip(prop.ctrl.as_ref()).and_then(|(state, ctrl)| {
+                    ctrl.state_clips
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(state))
+                        .map(|(_, clip)| *clip)
+                });
+                if state.is_some() && own_clip.is_none() {
+                    let warning = format!(
+                        "attachment {}: no state {} in its controller",
+                        att.prefab,
+                        state.unwrap_or_default()
+                    );
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
+                let mut visible = Map::new();
+                let mut moves = None;
+                if let (Some(clip), Some(ctrl)) = (own_clip, prop.ctrl.as_ref()) {
+                    match ctrl
+                        .clip_values
+                        .get(&clip)
+                        .map(super::anim::decode_clip_any)
+                    {
+                        Some(Ok(_)) => {
+                            moves = ctrl.clip_values[&clip]
+                                .get("m_Name")
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                        }
+                        Some(Err(e)) => warnings.push(format!(
+                            "attachment {}: clip of state {} not readable: {e}",
+                            att.prefab,
+                            state.unwrap_or_default()
+                        )),
+                        None => {}
+                    }
+                    if let Ok(curves) = clip_curves(ctrl, clip) {
+                        for (hash, curve) in active_curves(&curves) {
+                            let node = prop
+                                .paths
+                                .get(&hash)
+                                .cloned()
+                                .unwrap_or_else(|| format!("#{hash}"));
+                            let track: Vec<[f64; 2]> = steps(curve, 0.5, false)
+                                .into_iter()
+                                .map(|[t, v]| [if t > 0.0 { t + at } else { t }, v])
+                                .collect();
+                            visible.insert(node, json!(track));
+                        }
+                    }
+                    if moves.is_some() {
+                        let source = (
+                            prop.container.clone(),
+                            src.files.files[clip.file].cab.clone(),
+                            clip.path_id,
+                        );
+                        if !prop.own.sources.contains(&source) {
+                            prop.own.sources.push(source);
+                        }
+                    }
+                }
                 let mut entry = Map::new();
-                entry.insert("visible".into(), Value::Object(visible.clone()));
-                entry.insert("shown".into(), json!(att.shown));
-                if at > 0.0 {
+                if *already > 0.0 {
+                    let shown = performs::track_after(&att.shown, *already);
+                    if shown.iter().all(|k| k[1] < 0.5) {
+                        continue;
+                    }
+                    let visible: Map<String, Value> = visible
+                        .iter()
+                        .filter_map(|(node, track)| {
+                            let track: Vec<[f64; 2]> =
+                                serde_json::from_value(track.clone()).ok()?;
+                            Some((node.clone(), json!(performs::track_after(&track, *already))))
+                        })
+                        .collect();
+                    entry.insert("visible".into(), Value::Object(visible));
+                    entry.insert("shown".into(), json!(shown));
+                } else {
+                    entry.insert("visible".into(), Value::Object(visible.clone()));
+                    entry.insert("shown".into(), json!(att.shown));
+                }
+                let at = round4(at - already);
+                if at != 0.0 {
                     entry.insert("at".into(), json!(at));
                 }
                 per_clip
@@ -1861,12 +1938,6 @@ fn attachments(
             };
             let mut entry = Map::new();
             entry.insert("effect".into(), json!(file));
-            let plays: Vec<Value> = effect
-                .plays
-                .iter()
-                .map(|(from, to)| json!([from, to.is_finite().then_some(*to)]))
-                .collect();
-            entry.insert("plays".into(), Value::Array(plays));
             entry.insert("on".into(), json!(on));
             if mount.is_none() {
                 entry.insert("mountPoint".into(), json!(effect.mount));
@@ -1876,12 +1947,26 @@ fn attachments(
             if let Some((pos, rot)) = effect.offset {
                 entry.insert("offset".into(), json!({"pos": pos, "rot": rot}));
             }
-            let entry = Value::Object(entry);
-            for (_, clip_file) in &files {
+            for (_, clip_file, already) in &files {
+                let plays = if *already > 0.0 {
+                    performs::plays_after(&effect.plays, *already)
+                } else {
+                    effect.plays.clone()
+                };
+                if plays.is_empty() {
+                    continue;
+                }
+                let plays: Vec<Value> = plays
+                    .iter()
+                    .map(|(from, to)| json!([from, to.is_finite().then_some(*to)]))
+                    .collect();
+                let mut entry = entry.clone();
+                entry.insert("plays".into(), Value::Array(plays));
+                let entry = Value::Object(entry);
                 // Two performs of one clip (a dash and its left-hand twin) list the same effect.
                 let list: &mut Vec<Value> = fx_clips.entry(clip_file.clone()).or_default();
                 if !list.contains(&entry) {
-                    list.push(entry.clone());
+                    list.push(entry);
                 }
             }
         }
@@ -2096,6 +2181,58 @@ fn deco(
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_animator_left_alone_moves_on_at_each_exit_time() {
+        let menu = json!({"states": {
+            "SpDash_L": {"exit": {"at": 3.1, "to": "SpDash_L_end"}},
+            "SpDash_L_end": {"exit": null},
+            "A": {"exit": {"at": 1.0, "to": "B"}},
+            "B": {"exit": {"at": 1.0, "to": "A"}},
+            "Still": {"exit": {"at": 0.0, "to": "Still"}},
+        }});
+        let at = |state: &str, at: f64, by: f64| state_at(&menu, state, at, by);
+        assert_eq!(at("spdash_l", 0.0, 3.1), ("SpDash_L_end".to_string(), 3.1));
+        assert_eq!(at("SpDash_L", 0.0, 3.0), ("SpDash_L".to_string(), 0.0));
+        // Sent late, it leaves late.
+        assert_eq!(at("SpDash_L", 0.5, 3.1), ("SpDash_L".to_string(), 0.5));
+        assert_eq!(at("SpDash_L", 0.5, 9.0), ("SpDash_L_end".to_string(), 3.6));
+        assert_eq!(at("A", 0.0, 2.5), ("A".to_string(), 2.0));
+        // A ring, or a state that exits at once, is walked a bounded number of times.
+        assert_eq!(at("A", 0.0, 1e9).1, 16.0);
+        assert_eq!(at("Still", 0.0, 5.0), ("Still".to_string(), 0.0));
+        assert_eq!(at("Unknown", 1.0, 5.0), ("Unknown".to_string(), 1.0));
+    }
+
+    #[test]
+    fn a_perform_goes_on_over_the_clip_that_ends_its_own() {
+        let clips = ClipIndex::from_entries(&[
+            json!({"clip": "A_actor_x_sprint_dash_sp_l", "file": "l.glb", "duration": 3.1}),
+            json!({"clip": "A_actor_x_sprint_dash_sp_l_end", "file": "l_end.glb", "duration": 1.7}),
+            json!({"clip": "A_actor_x_relax_sp_01", "file": "relax.glb", "duration": 9.0}),
+            json!({"clip": "A_actor_x_still", "file": "still.glb"}),
+            json!({"clip": "A_actor_x_still_end", "file": "still_end.glb", "duration": 1.0}),
+        ]);
+        let of = |suffixes: &[&str]| {
+            perform_clips(
+                &clips,
+                "x",
+                suffixes.iter().map(ToString::to_string).collect(),
+            )
+        };
+        assert_eq!(
+            of(&["sprint_dash_sp_l", "sprint_dash_sp_r", "relax_sp_01"]),
+            [
+                ("sprint_dash_sp_l".to_string(), "l.glb".to_string(), 0.0),
+                ("sprint_dash_sp_l".to_string(), "l_end.glb".to_string(), 3.1),
+                ("relax_sp_01".to_string(), "relax.glb".to_string(), 0.0),
+            ]
+        );
+        // A clip of no known length cannot say when the one after it starts.
+        assert_eq!(
+            of(&["still"]),
+            [("still".to_string(), "still.glb".to_string(), 0.0)]
+        );
+    }
     #[test]
     fn an_effect_file_is_named_without_folders() {
         assert_eq!(fx_file_name("P_Fx_A"), "fx-p_fx_a.glb");
