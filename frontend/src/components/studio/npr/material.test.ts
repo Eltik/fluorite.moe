@@ -457,3 +457,26 @@ describe("cloth with a specular ramp and no diffuse one", () => {
 		expect(flat).toBeGreaterThan(soft);
 	});
 });
+
+describe("the P map", () => {
+	test("is read when the material's switch is on", () => {
+		const cloth = gameMaterial(
+			{ _UseDiffRampMap: 1, _UseMetallicGlossMap: 1 },
+			["_DiffRampMap", "_MetallicGlossMap"],
+		);
+		const material = build(cloth, "cloth");
+		expect(material.defines.HAS_P_MAP).toBe("");
+		expect(material.defines.USE_METAL_GLOSS).toBe("");
+	});
+
+	test("a map left in the slot of a material with the switch off is ignored", () => {
+		const fur = gameMaterial({ _UseDiffRampMap: 1, _UseCharacterFur: 1 }, [
+			"_DiffRampMap",
+			"_MetallicGlossMap",
+		]);
+		const material = build(fur, "cloth");
+		expect(material.defines.HAS_P_MAP).toBeUndefined();
+		expect(material.defines.P_CONST).toBeUndefined();
+		expect(material.defines.USE_METAL_GLOSS).toBeUndefined();
+	});
+});

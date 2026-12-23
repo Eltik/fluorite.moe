@@ -157,14 +157,14 @@ export function createNprMaterial(
 				? fallbackHairSpecRamp()
 				: null))
 		: null;
-	const pMap = kind !== "skin" ? tex("_MetallicGlossMap") : null;
+	// The slot can hold a map left over from the material this one was copied
+	// from (Whiten's fur hat carries Pelica's cloth map): the switch says
+	// whether it is read.
+	const usesP = kind !== "skin" && on("_UseMetallicGlossMap");
+	const pMap = usesP ? tex("_MetallicGlossMap") : null;
 	// A declared but missing P map falls back to the material constants.
-	const pConst =
-		kind !== "skin" &&
-		!pMap &&
-		on("_UseMetallicGlossMap") &&
-		hasSlot(extras, "_MetallicGlossMap");
-	const useMetalGloss = on("_UseMetallicGlossMap") && (pMap !== null || pConst);
+	const pConst = usesP && !pMap && hasSlot(extras, "_MetallicGlossMap");
+	const useMetalGloss = pMap !== null || pConst;
 	const sdf =
 		kind === "skin" && face && on("_UseSDFLightmap")
 			? tex("_SDFLightmap")
