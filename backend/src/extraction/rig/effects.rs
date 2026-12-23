@@ -119,8 +119,10 @@ pub fn pruned_system(ps: &Value) -> Map<String, Value> {
 impl Walk<'_, '_> {
     fn visit(&mut self, t: ObjRef, parent: Option<usize>, depth: usize) {
         if depth > 64 || self.nodes.len() >= MAX_NODES {
-            self.warnings
-                .push("effect hierarchy too large; truncated".into());
+            let said = "effect hierarchy too large; truncated";
+            if !self.warnings.iter().any(|w| w == said) {
+                self.warnings.push(said.into());
+            }
             return;
         }
         let Some((_, tr)) = self.exp.read(t) else {
@@ -304,9 +306,13 @@ impl Walk<'_, '_> {
         self.materials.push(json!({
             "name": m.get("m_Name"),
             "shader": shader,
-            "keywords": m.get("m_ValidKeywords"),
-            "queue": m.get("m_CustomRenderQueue"),
-            "floats": props.and_then(|p| p.get("m_Floats")),
+            // Never null: the player indexes these.
+            "keywords": m.get("m_ValidKeywords").cloned().unwrap_or_else(|| json!([])),
+            "queue": m.get("m_CustomRenderQueue").and_then(Value::as_i64).unwrap_or(-1),
+            "floats": props
+                .and_then(|p| p.get("m_Floats"))
+                .cloned()
+                .unwrap_or_else(|| json!({})),
             "colors": material::color_arrays(props.and_then(|p| p.get("m_Colors"))),
             "textures": textures,
         }));

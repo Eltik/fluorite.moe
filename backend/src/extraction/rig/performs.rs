@@ -82,8 +82,10 @@ fn int(v: &Value, key: &str) -> i64 {
 #[must_use]
 pub fn parse(name: &str, config: &Value) -> Option<Perform> {
     let prefabs: Vec<Option<(&str, &'static str)>> = config
-        .get("tmpObjects")?
-        .as_array()?
+        .get("tmpObjects")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
         .iter()
         .map(|t| {
             let path = t.get("tmpObjectPath").and_then(Value::as_str)?;
@@ -158,6 +160,11 @@ pub fn parse(name: &str, config: &Value) -> Option<Perform> {
     })
 }
 
+/// Whether an action waits for an animation event (`eventId`) rather than its delay.
+fn on_event(action: &Value) -> bool {
+    action.get("useEvent").and_then(Value::as_bool) == Some(true)
+}
+
 fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
     let Some(list) = config.get("effects").and_then(Value::as_array) else {
         return Vec::new();
@@ -177,8 +184,17 @@ fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
             .copied()
             .filter(|a| a.get("$type").and_then(Value::as_str) == Some("EffectPlayActData"))
             .filter(|a| usize::try_from(int(a, "actorIndex")).ok() == Some(i))
+            // An action an animation event starts has no time of its own: a hide read at
+            // its delay (zero) would close the effect before it opened.
+            .filter(|a| shows(a) || !on_event(a))
             .collect();
-        let Some(first) = mine.iter().copied().find(|a| shows(a)) else {
+        // Where it rides is the earliest show's, whatever order the list is in.
+        let Some(first) = mine
+            .iter()
+            .copied()
+            .filter(|a| shows(a))
+            .min_by(|a, b| num(a, "delay").total_cmp(&num(b, "delay")))
+        else {
             continue;
         };
         let on = match int(first, "attachedActorType") {
@@ -562,6 +578,40 @@ mod tests {
         );
         assert_eq!(b.plays, vec![(0.0, 2.0)]);
         assert_eq!(b.offset, None);
+    }
+
+    #[test]
+    fn an_effect_an_animation_event_hides_is_not_closed_at_the_start() {
+        let config = json!({
+            "effects": [{"effectPath": "P_fx_run"}],
+            "endActions": [
+                {"$type": "EffectPlayActData", "actorIndex": 0, "attachedActorType": 1,
+                    "delay": 0.0, "duration": -1.0, "show": true, "mountPoint": 0},
+                {"$type": "EffectPlayActData", "actorIndex": 0, "attachedActorType": 1,
+                    "delay": 0.0, "duration": -1.0, "show": false,
+                    "useEvent": true, "eventId": "DashEnd"},
+            ],
+        });
+        // No `tmpObjects` at all: a perform may hold effects alone.
+        let p = parse("X_SpdashL", &config).unwrap();
+        assert_eq!(p.effects.len(), 1);
+        assert_eq!(p.effects[0].plays, vec![(0.0, f64::INFINITY)]);
+    }
+
+    #[test]
+    fn an_effect_rides_where_its_earliest_show_says() {
+        let show = |delay: f64, mount: i64| {
+            json!({"$type": "EffectPlayActData", "actorIndex": 0, "attachedActorType": 1,
+                "delay": delay, "duration": 1.0, "show": true, "mountPoint": mount})
+        };
+        let config = json!({
+            "tmpObjects": [],
+            "effects": [{"effectPath": "P_fx_a"}],
+            "endActions": [show(5.0, 63), show(1.0, 62)],
+        });
+        let p = parse("X_Snapshot_m_1", &config).unwrap();
+        assert_eq!(p.effects[0].mount, 62);
+        assert_eq!(p.effects[0].plays, vec![(1.0, 2.0), (5.0, 6.0)]);
     }
 
     #[test]

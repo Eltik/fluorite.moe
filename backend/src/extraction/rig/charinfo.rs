@@ -829,6 +829,23 @@ pub fn default_weapon(
         .map(|w| (w.to_string(), "basic"))
 }
 
+/// The file an effect is written to, beside the index: its prefab name, with whatever a
+/// path could not hold (a config may spell a folder) made plain.
+fn fx_file_name(prefab: &str) -> String {
+    let safe: String = prefab
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("fx-{}.glb", safe.trim_matches('.'))
+}
+
 /// Character-screen weapon mounts: `weaponConfig.weaponData[]` → `{node, scale}` (one copy per
 /// entry; pistols and funnels carry several).
 #[must_use]
@@ -1805,7 +1822,7 @@ fn attachments(
                 .unwrap_or_else(|_| Err("exporter panicked".into()));
                 match exported {
                     Ok(Some((glb, _))) => {
-                        let name = format!("fx-{lower}.glb");
+                        let name = fx_file_name(&lower);
                         props.glbs.push((name.clone(), glb));
                         Some(name)
                     }
@@ -1858,11 +1875,13 @@ fn attachments(
             if let Some((pos, rot)) = effect.offset {
                 entry.insert("offset".into(), json!({"pos": pos, "rot": rot}));
             }
+            let entry = Value::Object(entry);
             for (_, clip_file) in &files {
-                fx_clips
-                    .entry(clip_file.clone())
-                    .or_default()
-                    .push(Value::Object(entry.clone()));
+                // Two performs of one clip (a dash and its left-hand twin) list the same effect.
+                let list: &mut Vec<Value> = fx_clips.entry(clip_file.clone()).or_default();
+                if !list.contains(&entry) {
+                    list.push(entry.clone());
+                }
             }
         }
     }
@@ -2074,6 +2093,13 @@ fn deco(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_effect_file_is_named_without_folders() {
+        assert_eq!(fx_file_name("P_Fx_A"), "fx-p_fx_a.glb");
+        assert_eq!(fx_file_name("../Skill/P fx"), "fx-_skill_p_fx.glb");
+        assert!(!fx_file_name("a/b\\c").contains(['/', '\\']));
+    }
 
     #[test]
     fn mount_points_are_read_from_an_objects_own_table() {
