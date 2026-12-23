@@ -371,6 +371,13 @@ impl Walk<'_, '_> {
                                 None => unbound += 1,
                             }
                         }
+                        if switches_particles(&self.nodes, &self.systems, &tracks) {
+                            self.warnings.push(format!(
+                                "clip {}: switches a node with particles; the Studio plays them \
+                                 from the effect's start, not from when the node comes on",
+                                bound.name
+                            ));
+                        }
                         if unbound > 0 {
                             self.warnings.push(format!(
                                 "clip {}: {unbound} of {} curve(s) animate what is not exported",
@@ -629,6 +636,27 @@ fn property(attribute: u32, names: &[(String, PropertyKind)]) -> Option<(&str, P
 
 /// One curve of a clip as a track on `node`; `None` for what the player has no use for.
 /// A track's values run sample by sample, or hold one sample when the curve never changes.
+/// Whether a clip's `active` track sits on a particle system's node or above it. Unity
+/// starts such a system over when the node comes on; the player does not.
+fn switches_particles(nodes: &[Value], systems: &[Value], tracks: &[Value]) -> bool {
+    let switched: Vec<u64> = tracks
+        .iter()
+        .filter(|t| t["prop"] == "active")
+        .filter_map(|t| t["node"].as_u64())
+        .collect();
+    systems.iter().any(|system| {
+        let mut at = system["node"].as_u64();
+        for _ in 0..=nodes.len() {
+            let Some(i) = at else { break };
+            if switched.contains(&i) {
+                return true;
+            }
+            at = nodes.get(i as usize).and_then(|n| n["parent"].as_u64());
+        }
+        false
+    })
+}
+
 fn track(curve: &BoundCurve, node: usize, names: &[(String, PropertyKind)]) -> Option<Value> {
     let mut out = Map::new();
     out.insert("node".into(), json!(node));
@@ -888,6 +916,33 @@ mod tests {
         );
         assert!(track(&curve(CLASS_TRANSFORM, 9, 3, &[0.0; 3]), 1, &names).is_none());
         assert!(track(&curve(108, alpha, 1, &[1.0]), 1, &names).is_none());
+    }
+
+    #[test]
+    fn a_clip_that_switches_a_node_above_particles_is_told_apart() {
+        let nodes = [
+            json!({"parent": null}),
+            json!({"parent": 0}),
+            json!({"parent": 1}),
+            json!({"parent": 0}),
+        ];
+        let systems = [json!({"node": 2})];
+        let on = |node: u64, prop: &str| json!({"node": node, "prop": prop});
+        assert!(switches_particles(&nodes, &systems, &[on(2, "active")]));
+        assert!(switches_particles(&nodes, &systems, &[on(1, "active")]));
+        assert!(!switches_particles(&nodes, &systems, &[on(3, "active")]));
+        assert!(!switches_particles(
+            &nodes,
+            &systems,
+            &[on(1, "t"), on(2, "enabled")]
+        ));
+        // Nodes that name each other as parents end the walk.
+        let knot = [json!({"parent": 1}), json!({"parent": 0})];
+        assert!(!switches_particles(
+            &knot,
+            &[json!({"node": 0})],
+            &[on(5, "active")]
+        ));
     }
 
     #[test]
