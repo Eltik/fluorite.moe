@@ -64,6 +64,9 @@ pub struct Perform {
     pub anim: Option<String>,
     pub attachments: Vec<Attachment>,
     pub effects: Vec<Effect>,
+    /// The animation events (`CharPerform`, by name) its actions wait for.
+    pub awaits: Vec<String>,
+    config: Value,
 }
 
 /// `attachedActorType` of an effect: the character, or a temporary object.
@@ -71,6 +74,13 @@ const ON_CHARACTER: i64 = 1;
 const ON_OBJECT: i64 = 3;
 
 impl Perform {
+    /// The perform read again with the times its animation events fall at (`when`, in
+    /// seconds from the start of the perform), once the clips that fire them are known.
+    #[must_use]
+    pub fn timed(&self, when: &dyn Fn(&str) -> Option<f64>) -> Option<Self> {
+        parse_timed(&self.name, &self.config, when)
+    }
+
     /// The latest time the perform sets: a show, a hide or an effect's start or stop.
     #[must_use]
     pub fn last_time(&self) -> f64 {
@@ -103,6 +113,17 @@ fn int(v: &Value, key: &str) -> i64 {
 /// perform with attachments keeps its actions in a single phase.
 #[must_use]
 pub fn parse(name: &str, config: &Value) -> Option<Perform> {
+    parse_timed(name, config, &|_| None)
+}
+
+/// [`parse`], with the times of the animation events its actions wait for. An action that
+/// waits for an event `when` does not know is read as [`parse`] reads it.
+#[must_use]
+pub fn parse_timed(
+    name: &str,
+    config: &Value,
+    when: &dyn Fn(&str) -> Option<f64>,
+) -> Option<Perform> {
     let prefabs: Vec<Option<(&str, &'static str)>> = config
         .get("tmpObjects")
         .and_then(Value::as_array)
@@ -160,6 +181,20 @@ pub fn parse(name: &str, config: &Value) -> Option<Perform> {
                 hides.push(at);
             }
         }
+        for a in actions
+            .iter()
+            .filter(|a| of(a, "ObjectDetachAttachActData"))
+            .filter(mine)
+        {
+            let lets_go = if on_event(a) {
+                event_time(a, "useEvent", "eventId", when)
+            } else {
+                Some(num(a, "delay").max(0.0))
+            };
+            if let Some(lets_go) = lets_go {
+                free = Some(free.map_or(lets_go, |f| f.min(lets_go)));
+            }
+        }
         let shown = shown_track(open_windows(windows, &hides));
         if shown.is_empty() {
             continue;
@@ -179,12 +214,29 @@ pub fn parse(name: &str, config: &Value) -> Option<Perform> {
             free,
         });
     }
-    let effects = effects(config, &actions);
+    let effects = effects(config, &actions, when);
+    let mut awaits: Vec<String> = actions
+        .iter()
+        .filter(|a| of(a, "EffectPlayActData") || of(a, "ObjectDetachAttachActData"))
+        .flat_map(|a| {
+            [("useEvent", "eventId"), ("useEventStop", "stopEventId")]
+                .into_iter()
+                .filter_map(|(flag, id)| {
+                    (a.get(flag).and_then(Value::as_bool) == Some(true))
+                        .then(|| a.get(id)?.as_str().map(str::to_string))
+                        .flatten()
+                })
+        })
+        .collect();
+    awaits.sort();
+    awaits.dedup();
     (!attachments.is_empty() || !effects.is_empty()).then(|| Perform {
         name: name.to_string(),
         anim,
         attachments,
         effects,
+        awaits,
+        config: config.clone(),
     })
 }
 
@@ -193,7 +245,20 @@ fn on_event(action: &Value) -> bool {
     action.get("useEvent").and_then(Value::as_bool) == Some(true)
 }
 
-fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
+/// When the animation event an action names under `id` falls, if the action waits for one
+/// (`flag`) and `when` knows it.
+fn event_time(
+    action: &Value,
+    flag: &str,
+    id: &str,
+    when: &dyn Fn(&str) -> Option<f64>,
+) -> Option<f64> {
+    (action.get(flag).and_then(Value::as_bool) == Some(true))
+        .then(|| when(action.get(id)?.as_str()?))
+        .flatten()
+}
+
+fn effects(config: &Value, actions: &[&Value], when: &dyn Fn(&str) -> Option<f64>) -> Vec<Effect> {
     let Some(list) = config.get("effects").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -223,23 +288,31 @@ fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
             continue;
         };
         let shows = |a: &Value| a.get("show").and_then(Value::as_bool) == Some(true);
+        // An action an animation event starts happens when the event falls, if the clips
+        // that fire it are known. Without that it has no time of its own: a hide read at
+        // its delay (zero) would close the effect before it opened, and a show would play
+        // at the clip's start; a show that carries a delay beside its event keeps it.
+        let at = |a: &Value| -> Option<f64> {
+            if on_event(a) {
+                event_time(a, "useEvent", "eventId", when)
+                    .or_else(|| (shows(a) && num(a, "delay") > 0.0).then(|| num(a, "delay")))
+            } else {
+                Some(num(a, "delay").max(0.0))
+            }
+        };
         let mine: Vec<&Value> = actions
             .iter()
             .copied()
             .filter(|a| a.get("$type").and_then(Value::as_str) == Some("EffectPlayActData"))
             .filter(|a| usize::try_from(int(a, "actorIndex")).ok() == Some(i))
-            // An action an animation event starts has no time of its own. A hide read at its
-            // delay (zero) would close the effect before it opened, and a show would play at
-            // the clip's start; a show that carries a delay beside its event keeps it (the
-            // game's own configs time those to where the event falls).
-            .filter(|a| !on_event(a) || (shows(a) && num(a, "delay") > 0.0))
+            .filter(|a| at(a).is_some())
             .collect();
         // Where it rides is the earliest show's, whatever order the list is in.
         let Some(first) = mine
             .iter()
             .copied()
             .filter(|a| shows(a))
-            .min_by(|a, b| num(a, "delay").total_cmp(&num(b, "delay")))
+            .min_by(|a, b| at(a).unwrap_or(0.0).total_cmp(&at(b).unwrap_or(0.0)))
         else {
             continue;
         };
@@ -255,14 +328,15 @@ fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
             .iter()
             .filter(|a| shows(a))
             .map(|a| {
-                let at = num(a, "delay").max(0.0);
+                let at = at(a).unwrap_or(0.0);
                 let lasts = num(a, "duration");
+                let stopped = event_time(a, "useEventStop", "stopEventId", when);
                 (
                     at,
                     if lasts > 0.0 {
                         at + lasts
                     } else {
-                        f64::INFINITY
+                        stopped.filter(|s| *s > at).unwrap_or(f64::INFINITY)
                     },
                 )
             })
@@ -270,7 +344,7 @@ fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
         let hides: Vec<f64> = mine
             .iter()
             .filter(|a| !shows(a))
-            .map(|a| num(a, "delay").max(0.0))
+            .filter_map(|a| at(a))
             .collect();
         let offset = first.get("mountPointOffset").and_then(|o| {
             let v = |k: &str, used: &str| {
@@ -359,6 +433,10 @@ fn shown_track(merged: Vec<(f64, f64)>) -> Vec<[f64; 2]> {
 /// measured apart: within this many seconds they are the same moment.
 pub const FRAME: f64 = 0.05;
 
+/// The longest what an effect let out is taken to stay in the air after it stops, in
+/// seconds.
+pub const LINGER: f64 = 10.0;
+
 /// A step track as a clip that starts `by` seconds on sees it: the value held then opens
 /// it, and the keys after come that much earlier. A key within a frame of the start is
 /// taken as set by then.
@@ -388,13 +466,14 @@ pub fn out_after(track: &[[f64; 2]], by: f64) -> bool {
 }
 
 /// Play windows as a clip that starts `by` seconds on sees them: one over by then is left
-/// out (also one that ends within a frame of the start), one still going has begun before
-/// the clip (a start below zero).
+/// out unless it stopped within [`LINGER`] seconds (what it let out then may still be in
+/// the air: its end is below zero), one still going has begun before the clip (a start
+/// below zero).
 #[must_use]
 pub fn plays_after(plays: &[(f64, f64)], by: f64) -> Vec<(f64, f64)> {
     plays
         .iter()
-        .filter(|(_, to)| *to > by + FRAME)
+        .filter(|(_, to)| *to > by - LINGER)
         .map(|(from, to)| (later(*from, by), later(*to, by)))
         .collect()
 }
@@ -622,6 +701,89 @@ mod tests {
     }
 
     #[test]
+    fn an_action_that_waits_for_an_event_happens_when_its_clips_fire_it() {
+        let play = |actor: i64, more: Value| {
+            let mut action = json!({"$type": "EffectPlayActData", "actorIndex": actor,
+                "attachedActorType": 1, "delay": 0.0, "duration": -1.0, "show": true});
+            action
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            action
+        };
+        let config = json!({
+            "tmpObjects": [{"tmpObjectPath": "Weapons/wpn_misc_0065"}],
+            "effects": [{"effectPath": "P_a"}, {"effectPath": "P_b"}, {"effectPath": "P_c"},
+                {"effectPath": "P_d"}],
+            "endActions": [
+                show(0, 0.0, 4.633, 0),
+                {"$type": "ObjectDetachAttachActData", "actorIndex": 0, "delay": 0.0,
+                 "useEvent": true, "eventId": "HorseDetach"},
+                // Stopped by an event.
+                play(0, json!({"useEventStop": true, "stopEventId": "DashEnd"})),
+                // Started by one, with a delay beside it.
+                play(1, json!({"delay": 3.5833, "useEvent": true, "eventId": "HorseBreak"})),
+                // Hidden by one.
+                play(2, json!({})),
+                play(2, json!({"show": false, "useEvent": true, "eventId": "DashEnd"})),
+                // Started by one that carries no delay.
+                play(3, json!({"useEvent": true, "eventId": "DashSlap"})),
+            ],
+        });
+        let untimed = parse("X_SpdashL", &config).unwrap();
+        assert_eq!(
+            untimed.awaits,
+            ["DashEnd", "DashSlap", "HorseBreak", "HorseDetach"]
+        );
+        let plays = |p: &Perform| -> Vec<(String, Vec<(f64, f64)>)> {
+            p.effects
+                .iter()
+                .map(|e| (e.prefab.clone(), e.plays.clone()))
+                .collect()
+        };
+        let open = f64::INFINITY;
+        // Not knowing when the events fall: as far as the delays say.
+        assert_eq!(
+            plays(&untimed),
+            [
+                ("P_a".to_string(), vec![(0.0, open)]),
+                ("P_b".to_string(), vec![(3.5833, open)]),
+                ("P_c".to_string(), vec![(0.0, open)]),
+            ]
+        );
+        assert_eq!(untimed.attachments[0].free, None);
+
+        let when = |event: &str| match event {
+            "DashEnd" => Some(3.11),
+            "HorseDetach" => Some(3.32),
+            "HorseBreak" => Some(3.44),
+            _ => None,
+        };
+        let timed = untimed.timed(&when).unwrap();
+        assert_eq!(
+            plays(&timed),
+            [
+                ("P_a".to_string(), vec![(0.0, 3.11)]),
+                ("P_b".to_string(), vec![(3.44, open)]),
+                ("P_c".to_string(), vec![(0.0, 3.11)]),
+            ]
+        );
+        assert_eq!(timed.attachments[0].free, Some(3.32));
+        // The earlier of a show's own time and the event.
+        let mut both = config.clone();
+        both["endActions"][0]["detachAttach"] = json!(true);
+        both["endActions"][0]["detachAttachTime"] = json!(3.333);
+        let p = parse_timed("X_SpdashL", &both, &when).unwrap();
+        assert_eq!(p.attachments[0].free, Some(3.32));
+        // A stop that falls before the start is no stop.
+        let early = |event: &str| (event == "DashEnd").then_some(0.0);
+        assert_eq!(
+            untimed.timed(&early).unwrap().effects[0].plays,
+            [(0.0, open)]
+        );
+    }
+
+    #[test]
     fn an_object_that_lets_go_of_its_mount_says_when() {
         let lets_go = |delay: f64, detach: bool, after: f64| {
             json!({"$type": "ObjectShowActData", "actorIndex": 0, "delay": delay,
@@ -774,7 +936,12 @@ mod tests {
         let brief = [[0.0, 1.0], [3.1333, 0.0]];
         assert_eq!(track_after(&brief, 3.1), [[0.0, 0.0]]);
         assert!(!out_after(&brief, 3.1));
-        assert!(plays_after(&[(2.0, 3.1333)], 3.1).is_empty());
+        // An effect that stopped then, or shortly before, is still there to die out.
+        assert_eq!(plays_after(&[(2.0, 3.1333)], 3.1), [(-1.1, 0.0333)]);
+        assert_eq!(plays_after(&[(0.0, 3.11)], 3.1), [(-3.1, 0.01)]);
+        assert_eq!(plays_after(&[(1.0, 2.0)], 3.1), [(-2.1, -1.1)]);
+        assert!(plays_after(&[(1.0, 2.0)], 12.0).is_empty());
+        assert_eq!(plays_after(&[(1.0, 2.0)], 11.9), [(-10.9, -9.9)]);
         assert_eq!(plays_after(&[(3.12, 4.0)], 3.1), [(0.02, 0.9)]);
 
         assert!(out_after(&shown, 3.1));
@@ -790,7 +957,12 @@ mod tests {
         ];
         assert_eq!(
             plays_after(&plays, 3.1),
-            [(-3.1, f64::INFINITY), (0.4833, f64::INFINITY)]
+            [
+                (-3.1, -1.1),
+                (-3.1, f64::INFINITY),
+                (0.4833, f64::INFINITY),
+                (-2.1, 0.0)
+            ]
         );
     }
 

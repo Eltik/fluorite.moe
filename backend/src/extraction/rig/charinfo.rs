@@ -79,6 +79,8 @@ pub struct ClipInfo {
     pub file: String,
     pub duration: f64,
     pub looping: bool,
+    /// The events the clip fires for interact performs, `(seconds, name)`.
+    pub events: Vec<(f64, String)>,
 }
 
 /// Clip index entries by AnimationClip name (lowercase).
@@ -106,6 +108,12 @@ impl ClipIndex {
                     file: file.to_string(),
                     duration: num(e, "duration").unwrap_or(0.0),
                     looping: flag(e, "loop"),
+                    events: arr(e, "events")
+                        .iter()
+                        .filter_map(|ev| {
+                            Some((ev.get(0)?.as_f64()?, ev.get(1)?.as_str()?.to_string()))
+                        })
+                        .collect(),
                 });
         }
         Self { by_name }
@@ -1580,11 +1588,36 @@ fn prop_controller(
 
 use performs::FRAME;
 
+/// When each event a perform's clips fire falls, in seconds from the perform's start: the
+/// first time, for one fired more than once. `files` are those of [`perform_clips`].
+fn events_over(
+    clips: &ClipIndex,
+    name: &str,
+    files: &[(String, String, f64)],
+) -> HashMap<String, f64> {
+    let mut events = HashMap::new();
+    for (suffix, _, already) in files {
+        let end = if *already > 0.0 { "_end" } else { "" };
+        let Some(clip) = clips.get(&format!("A_actor_{name}_{suffix}{end}")) else {
+            continue;
+        };
+        for (at, event) in &clip.events {
+            let at = round4(already + at);
+            events
+                .entry(event.clone())
+                .and_modify(|first: &mut f64| *first = first.min(at))
+                .or_insert(at);
+        }
+    }
+    events
+}
+
 /// The clips of a perform an object is in, `(file, seconds the perform has run when the
-/// clip starts)`: not the other side's of a perform played on both, and no clip it is
-/// never out in.
+/// clip starts)`: not the other side's of a perform played on both, no clip it is never
+/// out in, and only those of `side` (a clip suffix) when one is given.
 fn object_clips<'a>(
     files: &'a [(String, String, f64)],
+    side: Option<&str>,
     state: Option<&str>,
     shown: &[[f64; 2]],
 ) -> Vec<(&'a str, f64)> {
@@ -1595,6 +1628,7 @@ fn object_clips<'a>(
         .len();
     files
         .iter()
+        .filter(|(suffix, _, _)| side.is_none_or(|side| side == suffix))
         .filter(|(suffix, _, _)| !(sides > 1 && performs::other_side(state, suffix)))
         .filter(|(_, _, already)| performs::out_after(shown, *already))
         .map(|(_, file, already)| (file.as_str(), *already))
@@ -1716,14 +1750,15 @@ fn state_at(menu: &Value, state: &str, at: f64, by: f64) -> (String, f64) {
 
 /// The clips a perform plays over, `(suffix, file, seconds the perform has run when the
 /// clip starts)`: each clip named and, when the perform sets a time past that clip's end
-/// (`last`, see [`performs::Perform::last_time`]), the clip that ends it (`<clip>_end`),
-/// over which what the perform still has out stays out. A clip that loops has no end to
-/// count from.
+/// (`last`, see [`performs::Perform::last_time`]) or waits for an event the next one fires
+/// (`awaits`), the clip that ends it (`<clip>_end`), over which what the perform still has
+/// out stays out. A clip that loops has no end to count from.
 fn perform_clips(
     clips: &ClipIndex,
     name: &str,
     suffixes: Vec<String>,
     last: f64,
+    awaits: &[String],
 ) -> Vec<(String, String, f64)> {
     let mut files = Vec::new();
     for suffix in suffixes {
@@ -1733,8 +1768,9 @@ fn perform_clips(
         files.push((suffix.clone(), clip.file.clone(), 0.0));
         if clip.duration > 0.0
             && !clip.looping
-            && last > clip.duration + FRAME
             && let Some(end) = clips.get(&format!("A_actor_{name}_{suffix}_end"))
+            && (last > clip.duration + FRAME
+                || end.events.iter().any(|(_, event)| awaits.contains(event)))
         {
             files.push((suffix, end.file.clone(), clip.duration));
         }
@@ -1783,6 +1819,7 @@ fn attachments(
             name,
             performs::clip_suffixes(&kind, perform.anim.as_deref()),
             perform.last_time(),
+            &perform.awaits,
         );
         if files.is_empty() {
             warnings.push(format!(
@@ -1791,261 +1828,286 @@ fn attachments(
             ));
             continue;
         }
-        let mut copies: HashMap<String, usize> = HashMap::new();
-        let mut item_of: HashMap<usize, usize> = HashMap::new();
-        for att in &perform.attachments {
-            let prefab = att.prefab.to_ascii_lowercase();
-            let key = format!("{}/{prefab}@{}", att.folder, att.mount);
-            // A perform may bring out one prefab several times, each with its own clip.
-            let copy = copies.entry(key.clone()).or_default();
-            let key = format!("{key}#{copy}");
-            *copy += 1;
-            if !by_prefab.contains_key(&key) {
-                let n = next;
-                next += 1;
-                let container = format!("{PREFABS_DIR}{}/{prefab}.prefab", att.folder);
-                let mount = performs::mount_node(att.mount);
-                let mut item = Map::new();
-                item.insert("n".into(), json!(n));
-                item.insert("prefab".into(), json!(att.prefab));
-                item.insert("mount".into(), json!(mount.unwrap_or("")));
-                item.insert("kind".into(), json!("attachment"));
-                item.insert("file".into(), Value::Null);
-                match mount {
-                    None => {
-                        item.insert("mountPoint".into(), json!(att.mount));
-                        warnings.push(format!(
-                            "attachment {}: mount point {} is not known, left out",
-                            att.prefab, att.mount
-                        ));
-                    }
-                    Some(node)
-                        if !node.is_empty() && !nodes.is_empty() && !nodes.contains(node) =>
-                    {
-                        warnings.push(format!(
-                            "attachment {}: the model has no node {node}",
-                            att.prefab
-                        ));
-                    }
-                    Some(_) => {}
-                }
-                let mut prop = AttachedProp {
-                    n,
-                    container: container.clone(),
-                    ctrl: None,
-                    paths: HashMap::new(),
-                    mounts: HashMap::new(),
-                    own: PropClips {
-                        n,
-                        ..PropClips::default()
-                    },
-                };
-                let stored = mount.and(ctx.containers.get(&container).cloned());
-                match stored.and_then(|(cab, root_go)| Some((src.get(&cab)?, cab, root_go))) {
-                    None if mount.is_none() => {}
-                    None => warnings.push(format!("attachment {} not stored", att.prefab)),
-                    Some((file, cab, root_go)) => {
-                        let extras = json!({
-                            "source": {"container": container, "cab": cab, "pathId": root_go.to_string()},
-                            "entity": {"id": att.prefab, "kind": "attachment", "owner": id},
-                        });
-                        let root = ObjRef {
-                            file,
-                            path_id: root_go,
-                        };
-                        match prop_glb(src, ctx, root, extras) {
-                            Ok(Some((glb, meshes))) => {
-                                let glb_name = format!("{n}.glb");
-                                item.insert("file".into(), json!(glb_name));
-                                item.insert("meshes".into(), json!(meshes));
-                                prop.own.glb.clone_from(&glb_name);
-                                props.glbs.push((glb_name, glb));
-                            }
-                            Ok(None) => {}
-                            Err(e) => warnings.push(format!("attachment {}: {e}", att.prefab)),
-                        }
-                        let file = src.get(&cab).unwrap_or(file);
-                        prop.paths = node_paths(src, file, root_go);
-                        prop.mounts = mount_points(src, file);
-                        prop.ctrl = prop_controller(src, file, clips);
-                    }
-                }
-                items.push(Value::Object(item));
-                by_prefab.insert(key.clone(), prop);
-            }
-            let Some(prop) = by_prefab.get_mut(&key) else {
-                continue;
-            };
-            if prop.own.glb.is_empty() {
-                continue;
-            }
-            item_of.insert(att.index, prop.n);
-            let sent = att.state.as_ref().map(|(s, at)| (s.as_str(), *at));
-            for (file, already) in object_clips(&files, sent.map(|s| s.0), &att.shown) {
-                let file = file.to_string();
-                let (state, at) = object_state(prop.ctrl.as_ref().map(|c| &c.menu), sent, already);
-                let state = state.as_deref();
-                let own_clip = state.zip(prop.ctrl.as_ref()).and_then(|(state, ctrl)| {
-                    ctrl.state_clips
-                        .iter()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(state))
-                        .map(|(_, clip)| *clip)
-                });
-                if state.is_some() && own_clip.is_none() {
-                    warn_once(
-                        warnings,
-                        format!(
-                            "attachment {}: no state {} in its controller",
-                            att.prefab,
-                            state.unwrap_or_default()
-                        ),
-                    );
-                }
-                let mut visible = Map::new();
-                let mut moves = None;
-                if let (Some(clip), Some(ctrl)) = (own_clip, prop.ctrl.as_ref()) {
-                    match ctrl
-                        .clip_values
-                        .get(&clip)
-                        .map(super::anim::decode_clip_any)
-                    {
-                        Some(Ok(_)) => {
-                            moves = ctrl.clip_values[&clip]
-                                .get("m_Name")
-                                .and_then(Value::as_str)
-                                .map(str::to_string);
-                        }
-                        Some(Err(e)) => warn_once(
-                            warnings,
-                            format!(
-                                "attachment {}: clip of state {} not readable: {e}",
-                                att.prefab,
-                                state.unwrap_or_default()
-                            ),
-                        ),
-                        None => {}
-                    }
-                    if let Ok(curves) = clip_curves(ctrl, clip) {
-                        for (hash, curve) in active_curves(&curves) {
-                            let node = prop
-                                .paths
-                                .get(&hash)
-                                .cloned()
-                                .unwrap_or_else(|| format!("#{hash}"));
-                            let track: Vec<[f64; 2]> = steps(curve, 0.5, false)
-                                .into_iter()
-                                .map(|[t, v]| [if t > 0.0 { t + at } else { t }, v])
-                                .collect();
-                            visible.insert(node, json!(track));
-                        }
-                    }
-                    if moves.is_some() {
-                        let source = (
-                            prop.container.clone(),
-                            src.files.files[clip.file].cab.clone(),
-                            clip.path_id,
-                        );
-                        if !prop.own.sources.contains(&source) {
-                            prop.own.sources.push(source);
-                        }
-                    }
-                }
-                let free = left_behind(att.mount, att.free);
-                let entry = carried(&att.shown, &visible, at, free, already);
-                per_clip
-                    .entry(file.clone())
-                    .or_default()
-                    .insert(prop.n.to_string(), Value::Object(entry));
-                if let Some(name) = &moves {
-                    prop.own.by_menu_clip.insert(file.clone(), name.clone());
+        // A perform that waits for animation events is read again for each side it plays
+        // on, with the times that side's clips fire them at.
+        let all = files;
+        let mut sides: Vec<Option<&str>> = vec![None];
+        if !perform.awaits.is_empty() {
+            sides = Vec::new();
+            for (suffix, _, _) in &all {
+                if !sides.contains(&Some(suffix.as_str())) {
+                    sides.push(Some(suffix.as_str()));
                 }
             }
         }
-        for effect in &perform.effects {
-            let on = match effect.on {
-                None => None,
-                Some(object) => match item_of.get(&object) {
-                    Some(n) => Some(*n),
-                    // What it rides on was not exported, so there is nowhere to put it.
-                    None => continue,
-                },
-            };
-            let lower = effect.prefab.to_ascii_lowercase();
-            // By the file's name: two spellings that come to one name are one file.
-            let file = fx_files.entry(fx_file_name(&lower)).or_insert_with(|| {
-                let (cab, root_go) = ctx
-                    .containers
-                    .get(&format!("{EFFECTS_DIR}{lower}.prefab"))
-                    .cloned()?;
-                let file = src.get(&cab)?;
-                let root = ObjRef {
-                    file,
-                    path_id: root_go,
-                };
-                let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    super::effects::export(src, ctx.opts, root, &effect.prefab, warnings)
-                }))
-                .unwrap_or_else(|_| Err("exporter panicked".into()));
-                match exported {
-                    Ok(Some((glb, _))) => {
-                        let name = fx_file_name(&lower);
-                        props.glbs.push((name.clone(), glb));
-                        Some(name)
-                    }
-                    Ok(None) => None,
-                    Err(e) => {
-                        warnings.push(format!("effect {}: {e}", effect.prefab));
-                        None
-                    }
-                }
+        for side in sides {
+            let files: Vec<(String, String, f64)> = all
+                .iter()
+                .filter(|f| side.is_none_or(|side| side == f.0))
+                .cloned()
+                .collect();
+            let timed = side.and_then(|_| {
+                let events = events_over(clips, name, &files);
+                perform.timed(&|event| events.get(event).copied())
             });
-            let Some(file) = file.clone() else {
-                fx_missing.insert(lower.clone());
-                continue;
-            };
-            // On an object the number names one of its own nodes: by the mount points the
-            // object declares, else by the node an effect made for one is named after.
-            let own_nodes = on.and_then(|n| by_prefab.values().find(|p| p.n == n));
-            let named = match own_nodes {
-                Some(prop) => {
-                    performs::named_mount(&lower, prop.paths.values().map(String::as_str))
+            let perform = timed.as_ref().unwrap_or(perform);
+            let mut copies: HashMap<String, usize> = HashMap::new();
+            let mut item_of: HashMap<usize, usize> = HashMap::new();
+            for att in &perform.attachments {
+                let prefab = att.prefab.to_ascii_lowercase();
+                let key = format!("{}/{prefab}@{}", att.folder, att.mount);
+                // A perform may bring out one prefab several times, each with its own clip.
+                let copy = copies.entry(key.clone()).or_default();
+                let key = format!("{key}#{copy}");
+                *copy += 1;
+                if !by_prefab.contains_key(&key) {
+                    let n = next;
+                    next += 1;
+                    let container = format!("{PREFABS_DIR}{}/{prefab}.prefab", att.folder);
+                    let mount = performs::mount_node(att.mount);
+                    let mut item = Map::new();
+                    item.insert("n".into(), json!(n));
+                    item.insert("prefab".into(), json!(att.prefab));
+                    item.insert("mount".into(), json!(mount.unwrap_or("")));
+                    item.insert("kind".into(), json!("attachment"));
+                    item.insert("file".into(), Value::Null);
+                    match mount {
+                        None => {
+                            item.insert("mountPoint".into(), json!(att.mount));
+                            warnings.push(format!(
+                                "attachment {}: mount point {} is not known, left out",
+                                att.prefab, att.mount
+                            ));
+                        }
+                        Some(node)
+                            if !node.is_empty() && !nodes.is_empty() && !nodes.contains(node) =>
+                        {
+                            warnings.push(format!(
+                                "attachment {}: the model has no node {node}",
+                                att.prefab
+                            ));
+                        }
+                        Some(_) => {}
+                    }
+                    let mut prop = AttachedProp {
+                        n,
+                        container: container.clone(),
+                        ctrl: None,
+                        paths: HashMap::new(),
+                        mounts: HashMap::new(),
+                        own: PropClips {
+                            n,
+                            ..PropClips::default()
+                        },
+                    };
+                    let stored = mount.and(ctx.containers.get(&container).cloned());
+                    match stored.and_then(|(cab, root_go)| Some((src.get(&cab)?, cab, root_go))) {
+                        None if mount.is_none() => {}
+                        None => warnings.push(format!("attachment {} not stored", att.prefab)),
+                        Some((file, cab, root_go)) => {
+                            let extras = json!({
+                                "source": {"container": container, "cab": cab, "pathId": root_go.to_string()},
+                                "entity": {"id": att.prefab, "kind": "attachment", "owner": id},
+                            });
+                            let root = ObjRef {
+                                file,
+                                path_id: root_go,
+                            };
+                            match prop_glb(src, ctx, root, extras) {
+                                Ok(Some((glb, meshes))) => {
+                                    let glb_name = format!("{n}.glb");
+                                    item.insert("file".into(), json!(glb_name));
+                                    item.insert("meshes".into(), json!(meshes));
+                                    prop.own.glb.clone_from(&glb_name);
+                                    props.glbs.push((glb_name, glb));
+                                }
+                                Ok(None) => {}
+                                Err(e) => warnings.push(format!("attachment {}: {e}", att.prefab)),
+                            }
+                            let file = src.get(&cab).unwrap_or(file);
+                            prop.paths = node_paths(src, file, root_go);
+                            prop.mounts = mount_points(src, file);
+                            prop.ctrl = prop_controller(src, file, clips);
+                        }
+                    }
+                    items.push(Value::Object(item));
+                    by_prefab.insert(key.clone(), prop);
                 }
-                None => performs::named_mount(&lower, nodes.iter().map(String::as_str)),
-            };
-            let declared = own_nodes.and_then(|p| p.mounts.get(&effect.mount).cloned());
-            let mount = if on.is_some() {
-                declared
-                    .or(named)
-                    .or_else(|| (effect.mount == 0).then(String::new))
-            } else if effect.mount == 0 {
-                Some(String::new())
-            } else {
-                performs::mount_node(effect.mount)
-                    .map(str::to_string)
-                    .or(named)
-            };
-            let mut entry = Map::new();
-            entry.insert("effect".into(), json!(file));
-            entry.insert("on".into(), json!(on));
-            if mount.is_none() {
-                entry.insert("mountPoint".into(), json!(effect.mount));
-            }
-            entry.insert("mount".into(), json!(mount.unwrap_or_default()));
-            entry.insert("turns".into(), json!(effect.turns));
-            if let Some((pos, rot)) = effect.offset {
-                entry.insert("offset".into(), json!({"pos": pos, "rot": rot}));
-            }
-            for (_, clip_file, already) in &files {
-                let Some(plays) = effect_plays(&effect.plays, *already) else {
+                let Some(prop) = by_prefab.get_mut(&key) else {
                     continue;
                 };
-                let mut entry = entry.clone();
-                entry.insert("plays".into(), plays);
-                let entry = Value::Object(entry);
-                // Two performs of one clip (a dash and its left-hand twin) list the same effect.
-                let list: &mut Vec<Value> = fx_clips.entry(clip_file.clone()).or_default();
-                if !list.contains(&entry) {
-                    list.push(entry);
+                if prop.own.glb.is_empty() {
+                    continue;
+                }
+                item_of.insert(att.index, prop.n);
+                let sent = att.state.as_ref().map(|(s, at)| (s.as_str(), *at));
+                for (file, already) in object_clips(&all, side, sent.map(|s| s.0), &att.shown) {
+                    let file = file.to_string();
+                    let (state, at) =
+                        object_state(prop.ctrl.as_ref().map(|c| &c.menu), sent, already);
+                    let state = state.as_deref();
+                    let own_clip = state.zip(prop.ctrl.as_ref()).and_then(|(state, ctrl)| {
+                        ctrl.state_clips
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(state))
+                            .map(|(_, clip)| *clip)
+                    });
+                    if state.is_some() && own_clip.is_none() {
+                        warn_once(
+                            warnings,
+                            format!(
+                                "attachment {}: no state {} in its controller",
+                                att.prefab,
+                                state.unwrap_or_default()
+                            ),
+                        );
+                    }
+                    let mut visible = Map::new();
+                    let mut moves = None;
+                    if let (Some(clip), Some(ctrl)) = (own_clip, prop.ctrl.as_ref()) {
+                        match ctrl
+                            .clip_values
+                            .get(&clip)
+                            .map(super::anim::decode_clip_any)
+                        {
+                            Some(Ok(_)) => {
+                                moves = ctrl.clip_values[&clip]
+                                    .get("m_Name")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_string);
+                            }
+                            Some(Err(e)) => warn_once(
+                                warnings,
+                                format!(
+                                    "attachment {}: clip of state {} not readable: {e}",
+                                    att.prefab,
+                                    state.unwrap_or_default()
+                                ),
+                            ),
+                            None => {}
+                        }
+                        if let Ok(curves) = clip_curves(ctrl, clip) {
+                            for (hash, curve) in active_curves(&curves) {
+                                let node = prop
+                                    .paths
+                                    .get(&hash)
+                                    .cloned()
+                                    .unwrap_or_else(|| format!("#{hash}"));
+                                let track: Vec<[f64; 2]> = steps(curve, 0.5, false)
+                                    .into_iter()
+                                    .map(|[t, v]| [if t > 0.0 { t + at } else { t }, v])
+                                    .collect();
+                                visible.insert(node, json!(track));
+                            }
+                        }
+                        if moves.is_some() {
+                            let source = (
+                                prop.container.clone(),
+                                src.files.files[clip.file].cab.clone(),
+                                clip.path_id,
+                            );
+                            if !prop.own.sources.contains(&source) {
+                                prop.own.sources.push(source);
+                            }
+                        }
+                    }
+                    let free = left_behind(att.mount, att.free);
+                    let entry = carried(&att.shown, &visible, at, free, already);
+                    per_clip
+                        .entry(file.clone())
+                        .or_default()
+                        .insert(prop.n.to_string(), Value::Object(entry));
+                    if let Some(name) = &moves {
+                        prop.own.by_menu_clip.insert(file.clone(), name.clone());
+                    }
+                }
+            }
+            for effect in &perform.effects {
+                let on = match effect.on {
+                    None => None,
+                    Some(object) => match item_of.get(&object) {
+                        Some(n) => Some(*n),
+                        // What it rides on was not exported, so there is nowhere to put it.
+                        None => continue,
+                    },
+                };
+                let lower = effect.prefab.to_ascii_lowercase();
+                // By the file's name: two spellings that come to one name are one file.
+                let file = fx_files.entry(fx_file_name(&lower)).or_insert_with(|| {
+                    let (cab, root_go) = ctx
+                        .containers
+                        .get(&format!("{EFFECTS_DIR}{lower}.prefab"))
+                        .cloned()?;
+                    let file = src.get(&cab)?;
+                    let root = ObjRef {
+                        file,
+                        path_id: root_go,
+                    };
+                    let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        super::effects::export(src, ctx.opts, root, &effect.prefab, warnings)
+                    }))
+                    .unwrap_or_else(|_| Err("exporter panicked".into()));
+                    match exported {
+                        Ok(Some((glb, _))) => {
+                            let name = fx_file_name(&lower);
+                            props.glbs.push((name.clone(), glb));
+                            Some(name)
+                        }
+                        Ok(None) => None,
+                        Err(e) => {
+                            warnings.push(format!("effect {}: {e}", effect.prefab));
+                            None
+                        }
+                    }
+                });
+                let Some(file) = file.clone() else {
+                    fx_missing.insert(lower.clone());
+                    continue;
+                };
+                // On an object the number names one of its own nodes: by the mount points the
+                // object declares, else by the node an effect made for one is named after.
+                let own_nodes = on.and_then(|n| by_prefab.values().find(|p| p.n == n));
+                let named = match own_nodes {
+                    Some(prop) => {
+                        performs::named_mount(&lower, prop.paths.values().map(String::as_str))
+                    }
+                    None => performs::named_mount(&lower, nodes.iter().map(String::as_str)),
+                };
+                let declared = own_nodes.and_then(|p| p.mounts.get(&effect.mount).cloned());
+                let mount = if on.is_some() {
+                    declared
+                        .or(named)
+                        .or_else(|| (effect.mount == 0).then(String::new))
+                } else if effect.mount == 0 {
+                    Some(String::new())
+                } else {
+                    performs::mount_node(effect.mount)
+                        .map(str::to_string)
+                        .or(named)
+                };
+                let mut entry = Map::new();
+                entry.insert("effect".into(), json!(file));
+                entry.insert("on".into(), json!(on));
+                if mount.is_none() {
+                    entry.insert("mountPoint".into(), json!(effect.mount));
+                }
+                entry.insert("mount".into(), json!(mount.unwrap_or_default()));
+                entry.insert("turns".into(), json!(effect.turns));
+                if let Some((pos, rot)) = effect.offset {
+                    entry.insert("offset".into(), json!({"pos": pos, "rot": rot}));
+                }
+                for (_, clip_file, already) in &files {
+                    let Some(plays) = effect_plays(&effect.plays, *already) else {
+                        continue;
+                    };
+                    let mut entry = entry.clone();
+                    entry.insert("plays".into(), plays);
+                    let entry = Value::Object(entry);
+                    // Two performs of one clip (a dash and its left-hand twin) list the same effect.
+                    let list: &mut Vec<Value> = fx_clips.entry(clip_file.clone()).or_default();
+                    if !list.contains(&entry) {
+                        list.push(entry);
+                    }
                 }
             }
         }
@@ -2330,12 +2392,12 @@ mod tests {
             file("sprint_dash_sp_l", "l_end.glb", 3.1),
         ];
         assert_eq!(
-            object_clips(&one, Some("SpDash_L"), &shown),
+            object_clips(&one, None, Some("SpDash_L"), &shown),
             [("l.glb", 0.0), ("l_end.glb", 3.1)]
         );
         // A perform of one side keeps its object whatever its state is named for.
         assert_eq!(
-            object_clips(&one, Some("DashR"), &shown),
+            object_clips(&one, None, Some("DashR"), &shown),
             [("l.glb", 0.0), ("l_end.glb", 3.1)]
         );
         let both = [
@@ -2343,13 +2405,44 @@ mod tests {
             file("sprint_dash_sp_l", "l_end.glb", 3.1),
             file("sprint_dash_sp_r", "r.glb", 0.0),
         ];
-        assert_eq!(object_clips(&both, Some("DashR"), &shown), [("r.glb", 0.0)]);
-        assert_eq!(object_clips(&both, None, &shown).len(), 3);
+        assert_eq!(
+            object_clips(&both, None, Some("DashR"), &shown),
+            [("r.glb", 0.0)]
+        );
+        assert_eq!(object_clips(&both, None, None, &shown).len(), 3);
+        // Read for one side, it is in that side's clips alone, and still not the other's.
+        assert_eq!(
+            object_clips(&both, Some("sprint_dash_sp_l"), None, &shown),
+            [("l.glb", 0.0), ("l_end.glb", 3.1)]
+        );
+        assert!(object_clips(&both, Some("sprint_dash_sp_l"), Some("DashR"), &shown).is_empty());
         // Hidden before the clip that follows, it is not in it.
         assert_eq!(
-            object_clips(&one, None, &[[0.0, 1.0], [2.0, 0.0]]),
+            object_clips(&one, None, None, &[[0.0, 1.0], [2.0, 0.0]]),
             [("l.glb", 0.0)]
         );
+    }
+
+    #[test]
+    fn an_event_falls_when_the_clip_that_fires_it_has_it() {
+        let clips = ClipIndex::from_entries(&[
+            json!({"clip": "A_actor_x_sprint_dash_sp_l", "file": "l.glb", "duration": 3.1,
+                   "events": [[0.5, "Mount"], [2.0, "Twice"]]}),
+            json!({"clip": "A_actor_x_sprint_dash_sp_l_end", "file": "l_end.glb", "duration": 1.7,
+                   "events": [[0.01, "DashEnd"], [0.22, "HorseDetach"], [0.3, "Twice"]]}),
+        ]);
+        let file =
+            |file: &str, already: f64| ("sprint_dash_sp_l".to_string(), file.to_string(), already);
+        let both = events_over(&clips, "x", &[file("l.glb", 0.0), file("l_end.glb", 3.1)]);
+        assert_eq!(both.get("Mount"), Some(&0.5));
+        assert_eq!(both.get("DashEnd"), Some(&3.11));
+        assert_eq!(both.get("HorseDetach"), Some(&3.32));
+        // Fired twice, it falls the first time.
+        assert_eq!(both.get("Twice"), Some(&2.0));
+        // A clip the perform does not go on into fires nothing for it.
+        let one = events_over(&clips, "x", &[file("l.glb", 0.0)]);
+        assert_eq!(one.get("DashEnd"), None);
+        assert_eq!(one.len(), 2);
     }
 
     #[test]
@@ -2391,9 +2484,9 @@ mod tests {
         );
         assert_eq!(
             effect_plays(&plays, 3.1),
-            Some(json!([[-3.1, null], [0.4833, 0.9]]))
+            Some(json!([[-3.1, null], [-2.1, -1.1], [0.4833, 0.9]]))
         );
-        assert_eq!(effect_plays(&[(1.0, 2.0)], 3.1), None);
+        assert_eq!(effect_plays(&[(1.0, 2.0)], 30.0), None);
         assert_eq!(effect_plays(&[], 0.0), None);
     }
 
@@ -2401,7 +2494,8 @@ mod tests {
     fn a_perform_goes_on_over_the_clip_that_ends_its_own() {
         let clips = ClipIndex::from_entries(&[
             json!({"clip": "A_actor_x_sprint_dash_sp_l", "file": "l.glb", "duration": 3.1}),
-            json!({"clip": "A_actor_x_sprint_dash_sp_l_end", "file": "l_end.glb", "duration": 1.7}),
+            json!({"clip": "A_actor_x_sprint_dash_sp_l_end", "file": "l_end.glb", "duration": 1.7,
+                   "events": [[0.01, "DashEnd"]]}),
             json!({"clip": "A_actor_x_relax_sp_01", "file": "relax.glb", "duration": 9.0}),
             json!({"clip": "A_actor_x_still", "file": "still.glb"}),
             json!({"clip": "A_actor_x_round", "file": "round.glb", "duration": 2.0, "loop": true}),
@@ -2410,7 +2504,7 @@ mod tests {
         ]);
         let over = |suffixes: &[&str], last: f64| {
             let suffixes = suffixes.iter().map(ToString::to_string).collect();
-            perform_clips(&clips, "x", suffixes, last)
+            perform_clips(&clips, "x", suffixes, last, &[])
         };
         let of = |suffixes: &[&str]| over(suffixes, 4.633);
         assert_eq!(
@@ -2424,6 +2518,20 @@ mod tests {
         // A hide written to three places at a clip's end of four is not past it.
         assert_eq!(over(&["sprint_dash_sp_l"], 3.1004).len(), 1);
         assert_eq!(over(&["sprint_dash_sp_l"], 3.2).len(), 2);
+        // One that waits for an event the next clip fires goes on into it.
+        let waits = |awaits: &[&str]| {
+            let awaits: Vec<String> = awaits.iter().map(ToString::to_string).collect();
+            perform_clips(
+                &clips,
+                "x",
+                vec!["sprint_dash_sp_l".to_string()],
+                0.0,
+                &awaits,
+            )
+            .len()
+        };
+        assert_eq!(waits(&["DashEnd"]), 2);
+        assert_eq!(waits(&["Other"]), 1);
         // A perform that sets no time past its clip is not known to outlast it.
         assert_eq!(over(&["sprint_dash_sp_l"], 3.1).len(), 1);
         assert_eq!(over(&["sprint_dash_sp_l"], 0.0).len(), 1);

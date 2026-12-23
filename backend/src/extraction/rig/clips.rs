@@ -1139,6 +1139,35 @@ pub struct ClipEntry {
     pub root_start: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_end: Option<[f32; 3]>,
+    /// The events the clip fires for interact performs, `[seconds, name]` in order: see
+    /// [`perform_events`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<(f32, String)>,
+}
+
+/// The animation events of an AnimationClip that interact performs wait for: those calling
+/// `CharPerform`, by the name they pass, in the order they fire.
+#[must_use]
+pub fn perform_events(clip: &Value) -> Vec<(f32, String)> {
+    let mut events: Vec<(f32, String)> = clip
+        .get("m_Events")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| e.get("functionName").and_then(Value::as_str) == Some("CharPerform"))
+        .filter_map(|e| {
+            let name = e.get("data")?.as_str().filter(|n| !n.is_empty())?;
+            let time = e.get("time")?.as_f64().filter(|t| t.is_finite())?;
+            #[allow(clippy::cast_possible_truncation)]
+            Some((
+                ((time.max(0.0) * 1e4).round() / 1e4) as f32,
+                name.to_string(),
+            ))
+        })
+        .collect();
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    events
 }
 
 /// Round to 4 decimals for compact JSON.
@@ -1444,6 +1473,7 @@ pub fn export_entity(
             root_node: built.root_node,
             root_start: built.root_start.map(round4),
             root_end: built.root_end.map(round4),
+            events: perform_events(&value),
         });
     }
     report
@@ -1468,6 +1498,27 @@ pub fn export_entity(
 mod tests {
     use super::*;
     use crate::extraction::rig::anim::{TrackBinding, crc32};
+
+    #[test]
+    fn a_clip_lists_the_events_performs_wait_for() {
+        let clip = serde_json::json!({"m_Events": [
+            {"functionName": "CharPerform", "data": "HorseDetach", "time": 0.22},
+            {"functionName": "PostAudioEventAdvance", "data": "minghe_sprint_dash_end", "time": 0.026},
+            {"functionName": "CharPerform", "data": "DashEnd", "time": 0.009_999_991},
+            {"functionName": "CharPerform", "data": "", "time": 0.5},
+            {"functionName": "CharPerform", "data": "Late", "time": f64::NAN},
+            {"functionName": "CharPerform", "data": "Early", "time": -1.0},
+        ]});
+        assert_eq!(
+            perform_events(&clip),
+            [
+                (0.0, "Early".to_string()),
+                (0.01, "DashEnd".to_string()),
+                (0.22, "HorseDetach".to_string())
+            ]
+        );
+        assert!(perform_events(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn sanitizes_like_three() {
