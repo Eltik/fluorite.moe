@@ -378,6 +378,13 @@ impl Walk<'_, '_> {
                                 bound.name
                             ));
                         }
+                        if bound.unscaled > 0 {
+                            self.warnings.push(format!(
+                                "clip {}: {} curve(s) off a transform are kept as steps with \
+                                 no scale of their own; read over -1 to 1",
+                                bound.name, bound.unscaled
+                            ));
+                        }
                         if unbound > 0 {
                             self.warnings.push(format!(
                                 "clip {}: {unbound} of {} curve(s) animate what is not exported",

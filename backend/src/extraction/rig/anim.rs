@@ -410,6 +410,16 @@ impl Plain {
     }
 }
 
+impl Plain {
+    /// Whether `curve` is kept in the dense part as 16-bit steps, not as floats.
+    fn stepped(&self, curve: usize) -> bool {
+        curve >= self.streamed_count
+            && curve < self.streamed_count + self.dense.curves
+            && self.dense.floats.is_empty()
+            && !self.dense.steps.is_empty()
+    }
+}
+
 /// Unity's default Euler order (Z, then X, then Y), degrees, as a quaternion.
 fn euler_quat(e: [f32; 3]) -> [f32; 4] {
     let [(sx, cx), (sy, cy), (sz, cz)] = e.map(|a| (a.to_radians() / 2.0).sin_cos());
@@ -443,6 +453,10 @@ pub struct BoundCurves {
     pub sample_rate: f32,
     pub num_samples: usize,
     pub curves: Vec<BoundCurve>,
+    /// Curves off a transform that the clip keeps as 16-bit steps. The clip gives a scale
+    /// for positions and for scales only, so these are read over `[-1, 1]`, which may not
+    /// be their range.
+    pub unscaled: usize,
 }
 
 /// Decode every binding of a plain Mecanim clip, transforms and properties alike.
@@ -474,6 +488,7 @@ pub fn decode_bound(clip: &Value) -> Result<BoundCurves, String> {
     }
     let streamed = plain.streamed(cursor)?;
     let mut curves = Vec::with_capacity(slots.len());
+    let mut unscaled = 0usize;
     for (b, first, width) in slots {
         let int = |k: &str| b.get(k).and_then(Value::as_i64);
         let type_id = int("typeID").unwrap_or(0);
@@ -481,6 +496,9 @@ pub fn decode_bound(clip: &Value) -> Result<BoundCurves, String> {
         let on_transform = type_id == TYPE_TRANSFORM;
         let euler = on_transform && raw == ATTR_EULER;
         let out_width = if euler { 4 } else { width };
+        if !on_transform && plain.stepped(first) {
+            unscaled += 1;
+        }
         let mut values = Vec::with_capacity(plain.num_samples * out_width);
         for s in 0..plain.num_samples {
             let t = plain.start + s as f32 / plain.rate;
@@ -524,6 +542,7 @@ pub fn decode_bound(clip: &Value) -> Result<BoundCurves, String> {
         sample_rate: plain.rate,
         num_samples: plain.num_samples,
         curves,
+        unscaled,
     })
 }
 
@@ -868,6 +887,7 @@ mod tests {
         // By binding: the streamed position, the dense rotation, the constant float of a
         // GameObject and the constant scale, each with its own width.
         let bound = decode_bound(&clip).unwrap();
+        assert_eq!(bound.unscaled, 0);
         let shape: Vec<(u32, i64, u32, usize)> = bound
             .curves
             .iter()
@@ -939,6 +959,45 @@ mod tests {
         assert!(near(at(1)[7], 0.125 + 0.5 + 1.5 + 4.0), "{:?}", at(1));
         assert!(near(at(2)[7], 10.0));
         assert_eq!(&at(2)[8..10], &[1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_property_kept_as_steps_is_counted_because_the_clip_gives_it_no_scale() {
+        // A material float and a position, both dense: only the position has a factor.
+        let frames: [[u16; 4]; 2] = [[0, 0, 32768, 65535], [65535, 65535, 32768, 0]];
+        let steps: Vec<u8> = frames
+            .iter()
+            .flatten()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let dense = |floats: Value, steps: Value| {
+            plain_clip(
+                json!([
+                    json!({"typeID": 23, "attribute": 2_292_127_880u32, "path": 11, "isPPtrCurve": 0}),
+                    binding(1, 7),
+                ]),
+                json!({
+                    "m_StreamedClip": {"curveCount": 0, "data": []},
+                    "m_DenseClip": {"m_CurveCount": 4, "m_FrameCount": 2, "m_SampleRate": 1.0,
+                        "m_BeginTime": 0.0, "m_SampleArray": floats, "m_ACLArray": steps,
+                        "m_PositionFactor": 3.0, "m_ScaleFactor": 1.0},
+                    "m_ConstantClip": {"data": []},
+                }),
+                1.0,
+            )
+        };
+        let stepped = decode_bound(&dense(json!([]), json!(steps))).unwrap();
+        assert_eq!(stepped.unscaled, 1);
+        let ends = |c: &BoundCurve| [c.values[0], *c.values.last().unwrap()];
+        assert_eq!(ends(&stepped.curves[0]), [-1.0, 1.0]);
+        // As floats there is nothing to scale.
+        let floats = decode_bound(&dense(
+            json!([0.0, 0.0, 0.0, 0.0, 4.0, 1.0, 1.0, 1.0]),
+            json!([]),
+        ))
+        .unwrap();
+        assert_eq!(floats.unscaled, 0);
+        assert_eq!(ends(&floats.curves[0]), [0.0, 4.0]);
     }
 
     #[test]
