@@ -148,6 +148,9 @@ void main() {
 #endif
 #endif
 #endif
+	// The game's particle colours are sRGB; the scene, and a mesh's own
+	// vertex colours, are linear.
+	vColor.rgb = pow(max(vColor.rgb, 0.0), vec3(2.2));
 #ifdef FX_VERTEX_COLORS
 	vColor *= color;
 #endif
@@ -156,8 +159,6 @@ void main() {
 #else
 	vUv2 = vUv;
 #endif
-	// The game's colours are sRGB; the scene is linear.
-	vColor.rgb = pow(max(vColor.rgb, 0.0), vec3(2.2));
 	gl_Position = projectionMatrix * mv;
 }
 `;

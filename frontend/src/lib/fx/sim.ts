@@ -359,9 +359,10 @@ export class ParticleSim {
 		this.seed0 = doc.randomSeed
 			? doc.randomSeed >>> 0
 			: Math.imul(index + 1, 0x9e3779b1) >>> 0;
+		const asked = Math.floor(Number(this.init.maxNumParticles ?? 1000));
 		this.capacity = Math.max(
 			1,
-			Math.min(MAX_PARTICLES, this.init.maxNumParticles ?? 1000),
+			Math.min(MAX_PARTICLES, Number.isFinite(asked) ? asked : 1000),
 		);
 		this.world = doc.moveWithTransform === 1;
 		this.trailPoints = doc.TrailModule ? TRAIL_POINTS : 0;
@@ -435,20 +436,6 @@ export class ParticleSim {
 		this.gravityPick = this.random();
 	}
 
-	/**
-	 * Starts over as if `steps` steps had already passed with nothing alive:
-	 * for a time too far off to simulate up to.
-	 */
-	restart(steps: number): void {
-		this.reset();
-		this.steps = Math.max(0, Math.floor(steps));
-		this.time = this.steps * STEP * this.speed;
-		const before = this.time - STEP * this.speed - this.delay;
-		if (this.steps > 0 && before >= 0) {
-			this.lastLoopTime = this.doc.looping ? before % this.length : before;
-		}
-	}
-
 	/** The system's state, to come back to with `load`. */
 	save(): SimSnapshot {
 		const columns = this.columns.map(([array, width]) =>
@@ -518,6 +505,7 @@ export class ParticleSim {
 		emitter: Mat4 | ((time: number) => Mat4) = IDENTITY,
 		emitting = true,
 	): void {
+		if (!Number.isFinite(time)) return;
 		const target = Math.floor(time / STEP + 1e-6);
 		if (target < this.steps) this.reset();
 		while (this.steps < target) {
@@ -567,6 +555,8 @@ export class ParticleSim {
 				this.lastEmitter[2] = m[14];
 				this.hasLastEmitter = true;
 				n += this.bursts(this.lastLoopTime, loopTime, tn, length);
+				// Data may ask for any number; no more are made than there is room for.
+				n = Math.min(n, this.capacity - this.count);
 				for (let i = 0; i < n; i++) this.emit(tn, null);
 			}
 			this.lastLoopTime = loopTime;
@@ -853,7 +843,7 @@ export class ParticleSim {
 
 	/** Emits a sub-emitter's bursts at the scene point `origin`. */
 	burstAt(origin: ArrayLike<number>): void {
-		const n = this.subCount();
+		const n = Math.min(this.subCount(), this.capacity - this.count);
 		for (let i = 0; i < n; i++) this.emit(0, origin);
 	}
 
@@ -870,7 +860,10 @@ export class ParticleSim {
 			evalMinMax(emission.rateOverDistance, 0, 0) * moved;
 		if (!(due > 0)) return;
 		// A fraction of a particle is one, that often.
-		const n = Math.floor(due + this.random());
+		const n = Math.min(
+			Math.floor(due + this.random()),
+			this.capacity - this.count,
+		);
 		for (let i = 0; i < n; i++) this.emit(0, origin);
 	}
 
@@ -1220,6 +1213,11 @@ export class EffectSim {
 		for (const sim of sims) visit(sim);
 	}
 
+	/** How many states are kept to go back to. */
+	get keptStates(): number {
+		return this.kept.size;
+	}
+
 	/** Starts over and forgets the kept states: for another emitter path. */
 	restart(): void {
 		this.kept.clear();
@@ -1230,6 +1228,7 @@ export class EffectSim {
 	}
 
 	private stepsAt(time: number): number {
+		if (!Number.isFinite(time)) return this.steps;
 		return Math.max(0, Math.floor(time / STEP + 1e-6));
 	}
 

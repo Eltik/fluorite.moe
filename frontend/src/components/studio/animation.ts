@@ -154,6 +154,14 @@ export class AnimationController {
 		return this.byFile.get(file);
 	}
 
+	/**
+	 * Whether an earlier clip still fades out: the pose is then a blend, not
+	 * what the clip alone gives at its time.
+	 */
+	get blending(): boolean {
+		return this.retiring.length > 0;
+	}
+
 	/** The entry currently playing, if any. */
 	get currentEntry(): ClipEntry | null {
 		return this.current?.entry ?? null;

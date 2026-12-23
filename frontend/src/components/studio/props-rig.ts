@@ -123,6 +123,16 @@ export type Look = ShadingLook;
 export class PropsRig {
 	readonly model: LoadedModel;
 	readonly warnings: string[] = [];
+	/** Told when a warning comes after loading: effects load and fail later. */
+	onWarnings: ((warnings: string[]) => void) | null = null;
+	private effectWarnings = 0;
+	/** Settles once the effects are in (or failed to be); `load` does not wait for it. */
+	effectsLoaded: Promise<void> = Promise.resolve();
+	private poseKey = "";
+	private readonly ownAhead = new Map<number, number>();
+	private ownJumps = 0;
+	private walkClip: string | null = null;
+	private walkState: string | null = null;
 	private weapons: MountedWeapon[] = [];
 	private decos: MountedDeco[] = [];
 	private weaponOn = true;
@@ -225,7 +235,8 @@ export class PropsRig {
 			const dir = cs.decoDir;
 			const effects = new EffectsRig(this.model.content);
 			this.effects = effects;
-			await effects.load(
+			// Not waited for: the weapon and the props show without their effects.
+			this.effectsLoaded = effects.load(
 				cs.deco.fx,
 				(file) => modelFileUrl(dir ? `${dir}/${file}` : file),
 				(play) => {
@@ -238,8 +249,16 @@ export class PropsRig {
 				},
 				signal,
 			);
-			this.warnings.push(...effects.warnings);
 		}
+	}
+
+	/** Passes on what the effects have warned of since last asked. */
+	private relayEffectWarnings(): void {
+		const said = this.effects?.warnings;
+		if (!said || said.length === this.effectWarnings) return;
+		this.warnings.push(...said.slice(this.effectWarnings));
+		this.effectWarnings = said.length;
+		this.onWarnings?.(this.warnings);
 	}
 
 	private mountNode(name: string): Object3D | null {
@@ -342,8 +361,9 @@ export class PropsRig {
 	 * Gives the rig a way to pose the character at other times of its clip,
 	 * for effects that trail behind what moves.
 	 */
-	setSampler(sampler: PoseSampler | null): void {
+	setSampler(sampler: PoseSampler | null, poseKey = ""): void {
 		this.sampler = sampler;
+		this.poseKey = poseKey;
 	}
 
 	setEnabled(weapon: boolean, props: boolean): void {
@@ -429,29 +449,63 @@ export class PropsRig {
 			}
 		}
 		// After the props are posed and shown: effects ride on them.
+		this.walkClip = clip;
+		this.walkState = state;
 		if (
-			this.effects?.update(clip, time, this.propsOn, this.sampling(clip, state))
+			this.effects?.update(
+				clip,
+				time,
+				this.propsOn,
+				this.sampler ? this.walk : null,
+				this.posedBy(clip, state, time),
+			)
 		) {
 			changed = true;
 		}
+		this.relayEffectWarnings();
 		return changed;
+	}
+
+	/**
+	 * What decides the model's pose at a time of the clip, besides the clip:
+	 * the caller's own key (root motion) and how far each prop on a clock of
+	 * its own runs from the clip's time, which a seek or a loop changes.
+	 */
+	private posedBy(
+		clip: string | null,
+		state: string | null,
+		time: number,
+	): string {
+		const deco = this.model.charscreen?.deco;
+		if (deco) {
+			for (const prop of this.decos) {
+				if (!prop.playing) continue;
+				const own = decoClip(deco, prop.item, clip, state);
+				if (!own || own.synced) continue;
+				const ahead = prop.clock - time;
+				const was = this.ownAhead.get(prop.item.n);
+				// Frame to frame the two run together; only a jump counts.
+				if (was === undefined || Math.abs(ahead - was) > 0.02) {
+					this.ownAhead.set(prop.item.n, ahead);
+					if (was !== undefined) this.ownJumps++;
+				}
+			}
+		}
+		return `${this.poseKey}|${this.ownJumps}`;
 	}
 
 	/**
 	 * The character's pose sampler, with the props posed along: an effect on
 	 * a prop trails behind the prop's own motion too.
 	 */
-	private sampling(
-		clip: string | null,
-		state: string | null,
-	): PoseSampler | null {
+	private readonly walk: PoseSampler = (times, visit) => {
 		const sampler = this.sampler;
+		if (!sampler || !times.length) return;
 		const deco = this.model.charscreen?.deco;
-		if (!sampler) return null;
 		const poseProps = (time: number) => {
 			if (!deco) return;
 			for (const prop of this.decos) {
-				const own = decoClip(deco, prop.item, clip, state);
+				const own = decoClip(deco, prop.item, this.walkClip, this.walkState);
 				const playing = own ? prop.clips.get(own.file) : undefined;
 				if (!own || !playing || !prop.playing || !prop.mixer) continue;
 				prop.playing.time = ownClipTime(
@@ -463,15 +517,12 @@ export class PropsRig {
 				prop.mixer.update(0);
 			}
 		};
-		return (times, visit) => {
-			if (!times.length) return;
-			sampler(times, (time) => {
-				poseProps(time);
-				visit(time);
-			});
-			poseProps(this.lastTime);
-		};
-	}
+		sampler(times, (time) => {
+			poseProps(time);
+			visit(time);
+		});
+		poseProps(this.lastTime);
+	};
 
 	/**
 	 * Puts a prop in the pose of its own clip at the character's clip time,

@@ -41,7 +41,9 @@ import { reach } from "@/lib/fx/curves";
 import {
 	EFFECT_SHADER,
 	type EffectDoc,
+	type EffectLogic,
 	type EffectMaterial,
+	effectClock,
 	effectTime,
 	type FxPlay,
 	materialParams,
@@ -75,7 +77,7 @@ const WRAPS = [
 ];
 
 /** One loaded effect file: what instances share. */
-interface Template {
+export interface Template {
 	doc: EffectDoc;
 	/** Per GLB texture index, and `<index>:srgb` for its colour copy. */
 	textures: Map<string, Texture>;
@@ -363,20 +365,26 @@ class Instance {
 	readonly loose = new Group();
 	private readonly draws: Draw[] = [];
 	private readonly sim: EffectSim;
+	private readonly logic: EffectLogic | null;
 	/**
 	 * Whether what the effect shows depends on where its emitters were on
 	 * the way, not only on where they are: particles or trails left in the
-	 * scene, emission by distance, systems feeding each other.
+	 * scene, emission by distance, systems feeding each other, and whatever
+	 * pulls along the scene's axes (gravity, a world-space force or velocity)
+	 * on particles that ride a turning emitter.
 	 */
 	private readonly pathed: boolean;
-	private window = -1;
+	/** Where the effect is at the time last begun; null when it is not there. */
+	private at: { time: number; until: number | null } | null = null;
+	private started = 0;
 	/** Where each emitter stands at the pose shown: sixteen numbers per draw. */
 	private readonly live: Float32Array;
 	private readonly liveOf: Float32Array[];
 	private readonly between: Float32Array[];
 	/**
 	 * Where each emitter stood, per `PATH_RATE` tick of the clip's time. A
-	 * clip moves its nodes the same way each time, so a tick is recorded once.
+	 * tick is recorded once and holds until the rig is told that the clip
+	 * poses the model differently (see `forget`).
 	 */
 	private readonly path = new Map<number, Float32Array>();
 
@@ -389,6 +397,7 @@ class Instance {
 		this.play = play;
 		this.mount = mount;
 		this.content = content;
+		this.logic = template.doc.logic ?? null;
 		this.holder.name = `fx:${template.doc.name}`;
 		this.holder.scale.set(-1, 1, 1);
 		this.holder.visible = false;
@@ -466,7 +475,10 @@ class Instance {
 				trailInWorld(sim) ||
 				sim.subs.length > 0 ||
 				fed.has(i) ||
-				reach(system.EmissionModule?.rateOverDistance) > 0;
+				reach(system.EmissionModule?.rateOverDistance) > 0 ||
+				reach(system.InitialModule?.gravityModifier) > 0 ||
+				system.ForceModule?.inWorldSpace === true ||
+				system.VelocityModule?.inWorldSpace === true;
 			this.draws.push({ sim, node, particles, trail, trailData });
 		});
 		this.pathed = pathed;
@@ -499,31 +511,27 @@ class Instance {
 		);
 	}
 
-	/**
-	 * Has the clip's ticks from `from` to `to` seconds recorded, posing the
-	 * model at each one that is not yet.
-	 */
-	private learn(
-		from: number,
-		to: number,
-		root: Object3D,
-		sample: PoseSampler,
-	): void {
-		const missing: number[] = [];
-		const last = Math.floor(to * PATH_RATE) + 1;
-		for (let tick = Math.floor(from * PATH_RATE); tick <= last; tick++) {
-			if (!this.path.has(tick)) missing.push(tick);
-		}
-		if (!missing.length) return;
-		let next = 0;
-		sample(
-			missing.map((tick) => tick / PATH_RATE),
-			() => {
-				const at = new Float32Array(this.draws.length * 16);
-				this.stand(root, at);
-				this.path.set(missing[next++], at);
-			},
-		);
+	/** Drops what was learnt of the emitters' path and starts the effect over. */
+	forget(): void {
+		this.path.clear();
+		this.sim.restart();
+	}
+
+	/** The systems, for tests. */
+	get sims(): ParticleSim[] {
+		return this.draws.map((draw) => draw.sim);
+	}
+
+	/** Whether the emitters' place at clip tick `tick` is still to be recorded. */
+	lacks(tick: number): boolean {
+		return !this.path.has(tick);
+	}
+
+	/** Records where every emitter stands, the model being posed at `tick`. */
+	record(tick: number, root: Object3D): void {
+		const at = new Float32Array(this.draws.length * 16);
+		this.stand(root, at);
+		this.path.set(tick, at);
 	}
 
 	/** Where emitter `index` stood at `clipTime`: between the two ticks around it. */
@@ -543,32 +551,45 @@ class Instance {
 		return out;
 	}
 
-	/** Steps to `time` of the clip; false when the effect does not show. */
-	update(time: number, root: Object3D, sample: PoseSampler | null): boolean {
+	/**
+	 * Shows or hides the effect for `time` of the clip. Returns the stretch
+	 * of the clip, in ticks, over which the emitters' path is needed to step
+	 * there; null when it is not shown or needs none.
+	 */
+	begin(time: number): [number, number] | null {
 		const content = this.content;
-		const at = effectTime(this.play.plays, time);
-		let shown = at !== null;
+		const window = effectTime(this.play.plays, time);
+		this.at = window && effectClock(this.logic, window);
+		let shown = this.at !== null;
 		for (let o: Object3D | null = this.mount; shown && o; o = o.parent) {
 			if (!o.visible) shown = false;
 			if (o === content) break;
 		}
 		this.holder.visible = shown;
 		this.loose.visible = shown;
-		if (!at || !shown) return false;
-		if (at.window !== this.window) {
-			// Another window is another stretch of the clip: nothing kept holds.
-			this.window = at.window;
-			this.sim.restart();
+		if (!this.at || !shown) {
+			this.at = null;
+			return null;
 		}
-		const started = time - at.time;
-		const walked = this.pathed && sample !== null;
-		if (walked) {
-			this.learn(started + this.sim.resumeTime(at.time), time, root, sample);
-		}
+		this.started = time - this.at.time;
+		if (!this.pathed) return null;
+		const from = this.started + this.sim.resumeTime(this.at.time);
+		return [Math.floor(from * PATH_RATE), Math.floor(time * PATH_RATE) + 1];
+	}
+
+	/**
+	 * Steps to the time last begun, the model standing in that time's pose;
+	 * false when the effect does not show. `walked` says the path was
+	 * recorded: without it every step sees the emitters where they are now.
+	 */
+	finish(root: Object3D, walked: boolean): boolean {
+		const at = this.at;
+		if (!at) return false;
+		const started = this.started;
 		this.stand(root, this.live);
 		this.sim.advance(
 			at.time,
-			walked
+			walked && this.pathed
 				? (index, simTime) => this.stood(index, started + simTime)
 				: (index) => this.liveOf[index],
 			at.until,
@@ -622,7 +643,7 @@ class Instance {
 	}
 }
 
-/** One effect a clip plays, built when the clip first shows. */
+/** One play of an effect by a clip, built when the clip first shows. */
 interface Slot {
 	template: Template;
 	play: FxPlay;
@@ -633,6 +654,7 @@ interface Slot {
 
 /** The effects of one model's clips. Dispose before the model goes away. */
 export class EffectsRig {
+	/** Grows while playing too: an effect can fail when its clip first shows. */
 	readonly warnings: string[] = [];
 	private readonly content: Object3D;
 	/** Mirrored root for particles that stay in the scene. */
@@ -640,12 +662,15 @@ export class EffectsRig {
 	private templates: Template[] = [];
 	private byClip = new Map<string, Slot[]>();
 	private active: Slot[] = [];
+	private pose: string | number = "";
+	private walked = false;
 	private disposed = false;
 
 	constructor(content: Object3D) {
 		this.content = content;
 		this.root.name = "fx:scene";
 		this.root.scale.set(-1, 1, 1);
+		this.content.add(this.root);
 	}
 
 	/**
@@ -672,23 +697,20 @@ export class EffectsRig {
 						if (template) loaded.set(file, template);
 						else failed++;
 					},
-					(error: unknown) => {
-						if (signal.aborted) throw error;
+					() => {
 						failed++;
 					},
 				),
 			),
 		);
-		this.templates = [...loaded.values()];
+		this.templates.push(...loaded.values());
 		if (signal.aborted || this.disposed) {
 			this.dispose();
 			return;
 		}
 		if (failed) this.warnings.push(`${failed} effect(s) couldn't be loaded.`);
 		let unmounted = 0;
-		this.content.add(this.root);
 		for (const [clip, plays] of Object.entries(table)) {
-			const slots: Slot[] = [];
 			for (const play of plays) {
 				const template = loaded.get(play.effect);
 				if (!template) continue;
@@ -697,13 +719,41 @@ export class EffectsRig {
 					unmounted++;
 					continue;
 				}
-				slots.push({ template, play, mount, instance: null, failed: false });
+				this.add(clip, template, play, mount);
 			}
-			if (slots.length) this.byClip.set(clip, slots);
 		}
 		if (unmounted) {
 			this.warnings.push(`${unmounted} effect(s) have nothing to ride on.`);
 		}
+	}
+
+	/**
+	 * Has `clip` play an effect on `mount`. Each window of the play is an
+	 * instance of its own, as in the game: a later one starts the effect
+	 * again while what the earlier one left still lives.
+	 */
+	add(clip: string, template: Template, play: FxPlay, mount: Object3D): void {
+		let slots = this.byClip.get(clip);
+		if (!slots) {
+			slots = [];
+			this.byClip.set(clip, slots);
+		}
+		for (const window of play.plays) {
+			slots.push({
+				template,
+				play: { ...play, plays: [window] },
+				mount,
+				instance: null,
+				failed: false,
+			});
+		}
+	}
+
+	/** The systems of each effect instance `clip` has built, for tests. */
+	simsOf(clip: string): ParticleSim[][] {
+		return (this.byClip.get(clip) ?? []).map(
+			(slot) => slot.instance?.sims ?? [],
+		);
 	}
 
 	/** The slot's instance, built on first use; null when it cannot be. */
@@ -732,31 +782,81 @@ export class EffectsRig {
 		if (!this.warnings.includes(said)) this.warnings.push(said);
 	}
 
-	/** Steps the effects of `clip` to `time`; true when any shows or stopped showing. */
+	/**
+	 * Steps the effects of `clip` to `time`; true when any shows or stopped
+	 * showing. `sample` poses the model at other times of the clip, for the
+	 * path the emitters took; `pose` names everything besides the clip and
+	 * the time that decides the pose (root motion, a prop on its own clock):
+	 * when it changes, what was learnt of the path no longer holds.
+	 */
 	update(
 		clip: string | null,
 		time: number,
 		enabled: boolean,
 		sample: PoseSampler | null = null,
+		pose: string | number = "",
 	): boolean {
 		if (this.disposed) return false;
 		const next = (enabled && clip && this.byClip.get(clip)) || [];
 		let changed = false;
-		for (const slot of this.active) {
-			if (!next.includes(slot) && slot.instance) {
-				slot.instance.hide();
+		if (next !== this.active) {
+			// A clip that left gives its buffers back; it is built again if it returns.
+			for (const slot of this.active) {
+				if (!slot.instance) continue;
+				slot.instance.dispose();
+				slot.instance = null;
+				changed = true;
+			}
+			this.active = next;
+		}
+		if (!next.length || !Number.isFinite(time)) return changed;
+		const walked = sample !== null;
+		if (pose !== this.pose || walked !== this.walked) {
+			this.pose = pose;
+			this.walked = walked;
+			for (const slot of next) slot.instance?.forget();
+		}
+		this.content.updateWorldMatrix(true, false);
+		this.root.updateWorldMatrix(false, false);
+		// One walk along the clip serves every effect that needs the path.
+		const spans: [Instance, number, number][] = [];
+		const ticks = new Set<number>();
+		for (const slot of next) {
+			try {
+				const instance = this.instance(slot);
+				const span = instance?.begin(time);
+				if (!instance || !span || !sample) continue;
+				spans.push([instance, span[0], span[1]]);
+				for (let tick = span[0]; tick <= span[1]; tick++) {
+					if (instance.lacks(tick)) ticks.add(tick);
+				}
+			} catch (error) {
+				this.fail(slot, error);
 				changed = true;
 			}
 		}
-		this.active = next;
-		if (!next.length) return changed;
-		this.content.updateWorldMatrix(true, false);
-		this.root.updateWorldMatrix(false, false);
+		if (sample && ticks.size) {
+			const order = [...ticks].sort((a, b) => a - b);
+			let at = 0;
+			sample(
+				order.map((tick) => tick / PATH_RATE),
+				() => {
+					const tick = order[at++];
+					this.content.updateWorldMatrix(true, false);
+					this.root.updateWorldMatrix(false, false);
+					for (const [instance, from, to] of spans) {
+						if (tick >= from && tick <= to && instance.lacks(tick)) {
+							instance.record(tick, this.root);
+						}
+					}
+				},
+			);
+			this.content.updateWorldMatrix(true, false);
+			this.root.updateWorldMatrix(false, false);
+		}
 		for (const slot of next) {
 			try {
-				if (this.instance(slot)?.update(time, this.root, sample)) {
-					changed = true;
-				}
+				if (slot.instance?.finish(this.root, walked)) changed = true;
 			} catch (error) {
 				this.fail(slot, error);
 				changed = true;

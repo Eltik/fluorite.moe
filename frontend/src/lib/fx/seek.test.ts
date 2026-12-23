@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import type { Curve, MinMaxCurve, MinMaxGradient } from "@/lib/fx/curves";
 import { evalMinMaxGradient } from "@/lib/fx/curves";
-import { materialParams, parseEffect, parseFxTable } from "@/lib/fx/effect";
+import {
+	effectClock,
+	materialParams,
+	parseEffect,
+	parseFxTable,
+} from "@/lib/fx/effect";
 import {
 	EffectSim,
+	MAX_PARTICLES,
 	type Mat4,
 	ParticleSim,
 	STEP,
@@ -158,11 +164,17 @@ function state(run: EffectSim): unknown[] {
 		steps: sim.steps,
 		pos: Array.from(sim.pos.subarray(0, sim.count * 3)),
 		velocity: Array.from(sim.velocity.subarray(0, sim.count * 3)),
+		size: Array.from(sim.size.subarray(0, sim.count * 3)),
+		rot: Array.from(sim.rot.subarray(0, sim.count * 3)),
 		color: Array.from(sim.color.subarray(0, sim.count * 4)),
+		custom: Array.from(sim.custom.subarray(0, sim.count * 4)),
+		frame: Array.from(sim.frame.subarray(0, sim.count)),
 		age: Array.from(sim.age.subarray(0, sim.count)),
+		life: Array.from(sim.life.subarray(0, sim.count)),
 		born: Array.from(sim.born.subarray(0, sim.count)),
 		trail: Array.from(sim.trail.subarray(0, sim.count * sim.trailPoints * 4)),
 		heads: Array.from(sim.trailHead.subarray(0, sim.count)),
+		kept: Array.from(sim.trailCount.subarray(0, sim.count)),
 	}));
 }
 
@@ -288,7 +300,7 @@ describe("particle simulation, timing", () => {
 		expect(sim.count).toBe(18);
 	});
 
-	test("a burst repeating without end costs no more than the cycles that fall due", () => {
+	test("a burst repeating without end gives what falls due and no more", () => {
 		const sim = new ParticleSim(
 			system({
 				looping: true,
@@ -300,10 +312,51 @@ describe("particle simulation, timing", () => {
 				},
 			}),
 		);
-		const started = performance.now();
 		sim.advance(20);
-		expect(performance.now() - started).toBeLessThan(500);
-		expect(sim.count).toBeGreaterThan(0);
+		// One a millisecond, each living fifty of them; a step's bursts are
+		// born together, so two or three steps' worth are alive.
+		expect(sim.count).toBeGreaterThan(30);
+		expect(sim.count).toBeLessThan(55);
+	});
+
+	test("a looping system's burst at time zero fires again at every wrap", () => {
+		const sim = new ParticleSim(
+			system({
+				looping: true,
+				InitialModule: initial({ startLifetime: constant(50) }),
+				EmissionModule: { rateOverTime: constant(0), m_Bursts: [burst(4)] },
+			}),
+		);
+		sim.advance(0.5);
+		expect(sim.count).toBe(4);
+		sim.advance(2.5);
+		expect(sim.count).toBe(12);
+	});
+
+	test("no system holds more than the player's cap, and asking for the moon costs nothing", () => {
+		const sim = new ParticleSim(
+			system({
+				InitialModule: initial({
+					maxNumParticles: 1e9,
+					startLifetime: constant(60),
+				}),
+				EmissionModule: {
+					rateOverTime: constant(1e12),
+					m_Bursts: [burst(1e12)],
+				},
+			}),
+		);
+		expect(sim.capacity).toBe(MAX_PARTICLES);
+		sim.advance(1);
+		expect(sim.count).toBe(MAX_PARTICLES);
+		const odd = new ParticleSim(
+			system({
+				InitialModule: initial({ maxNumParticles: Number.NaN }),
+			}),
+		);
+		expect(odd.capacity).toBe(1000);
+		odd.advance(Number.POSITIVE_INFINITY);
+		expect(odd.steps).toBe(0);
 	});
 
 	test("a trail's ring spans the longest life a curve reaches, not what it starts at", () => {
@@ -354,6 +407,126 @@ describe("particle simulation, timing", () => {
 				expect(sim.trailHead[i]).toBeLessThan(sim.trailPoints);
 			}
 		}
+	});
+});
+
+describe("particle simulation, kept states and order", () => {
+	const busy = () =>
+		new ParticleSim(
+			system({
+				looping: true,
+				moveWithTransform: 1,
+				InitialModule: initial({
+					startLifetime: between(0.2, 0.7),
+					startSpeed: between(0, 2),
+				}),
+				EmissionModule: {
+					rateOverTime: constant(9),
+					rateOverDistance: constant(4),
+					m_Bursts: [burst(3, 0.33, 2, 0.21)],
+				},
+				ShapeModule: { type: 0, radius: { value: 0.3 } },
+				TrailModule: { lifetime: constant(0.8) },
+			}),
+		);
+	const all = (sim: ParticleSim) => state(new EffectSim([sim]));
+
+	test("a state kept at any step carries everything the next steps need", () => {
+		for (const at of [17, 41, 73]) {
+			const straight = busy();
+			straight.advance(3, path.bind(null));
+			const resumed = busy();
+			resumed.advance(at * STEP, path.bind(null));
+			const kept = resumed.save();
+			resumed.advance(2.2, path.bind(null));
+			resumed.load(kept);
+			expect(resumed.steps).toBe(at);
+			// `advance` would start over on going back; step on from the state.
+			while (resumed.steps < straight.steps) {
+				resumed.begin(path(resumed.steps * STEP));
+				resumed.step(true);
+			}
+			expect(all(resumed)).toEqual(all(straight));
+		}
+	});
+
+	test("the particle that takes a dead one's slot brings its own trail", () => {
+		const sim = new ParticleSim(
+			system({
+				looping: true,
+				InitialModule: initial({ startLifetime: between(0.1, 1.5) }),
+				EmissionModule: { rateOverTime: constant(40) },
+				ShapeModule: { type: 5, m_Scale: { x: 50, y: 50, z: 50 } },
+				TrailModule: { lifetime: constant(1) },
+			}),
+		);
+		let checked = 0;
+		for (let step = 1; step <= 240; step++) {
+			sim.advance(step * STEP);
+			for (let i = 0; i < sim.count; i++) {
+				// Nothing moves: every point a particle kept is where it stands.
+				for (let k = 0; k < sim.trailCount[i]; k++) {
+					const at = (sim.trailHead[i] - k + sim.trailPoints) % sim.trailPoints;
+					const o = (i * sim.trailPoints + at) * 4;
+					expect(sim.trail[o]).toBe(sim.pos[i * 3]);
+					expect(sim.trail[o + 1]).toBe(sim.pos[i * 3 + 1]);
+					checked++;
+				}
+			}
+		}
+		expect(checked).toBeGreaterThan(1000);
+	});
+
+	test("a system steps after the ones that emit into it, however they are listed", () => {
+		const make = (childFirst: boolean) => {
+			const child = new ParticleSim(
+				system({
+					InitialModule: initial({ startLifetime: constant(9) }),
+					EmissionModule: { rateOverTime: constant(0), m_Bursts: [burst(1)] },
+				}),
+			);
+			child.isSub = true;
+			const parent = new ParticleSim(
+				system({
+					InitialModule: initial({ startLifetime: constant(0.5) }),
+					EmissionModule: { rateOverTime: constant(0), m_Bursts: [burst(1)] },
+				}),
+			);
+			parent.subs = [{ sim: child, type: 2, probability: 1 }];
+			const run = new EffectSim(childFirst ? [child, parent] : [parent, child]);
+			run.advance(1);
+			return child.age[0];
+		};
+		// Born in the step its parent died in, and aged by that same step.
+		expect(make(true)).toBe(make(false));
+		expect(make(true)).toBeCloseTo(0.5 + STEP, 5);
+	});
+
+	test("kept states thin out rather than grow past their budget", () => {
+		const heavy = () =>
+			new ParticleSim(
+				system({
+					looping: true,
+					InitialModule: initial({
+						maxNumParticles: 1500,
+						startLifetime: constant(30),
+					}),
+					EmissionModule: {
+						rateOverTime: constant(0),
+						m_Bursts: [burst(1500)],
+					},
+					TrailModule: { lifetime: constant(1) },
+				}),
+			);
+		const run = new EffectSim([heavy(), heavy()]);
+		run.advance(20);
+		// Forty half-seconds passed; each state of these two weighs over a megabyte.
+		expect(run.keptStates).toBeGreaterThan(0);
+		expect(run.keptStates).toBeLessThan(8);
+		const fresh = new EffectSim([heavy(), heavy()]);
+		fresh.advance(12.3);
+		run.advance(12.3);
+		expect(state(run)).toEqual(state(fresh));
 	});
 });
 
@@ -566,7 +739,8 @@ describe("effect data that is not whole", () => {
 				},
 			},
 		});
-		expect(doc?.systems).toHaveLength(1);
+		// The hole keeps its place: systems name each other by index.
+		expect(doc?.systems.map((system) => system.node)).toEqual([-1, 0]);
 		expect(doc?.materials).toHaveLength(3);
 		for (const material of doc?.materials ?? []) {
 			expect(materialParams(material).samples).toEqual([]);
@@ -590,5 +764,54 @@ describe("effect data that is not whole", () => {
 			],
 		});
 		expect(table["a.glb"].map((play) => play.unplaced)).toEqual([false, true]);
+	});
+});
+
+describe("an effect's own timing", () => {
+	const logic = { delay: 1.5, duration: 4, loop: false };
+
+	test("it starts its delay into the window and is gone its duration later", () => {
+		expect(effectClock(logic, { time: 1, until: null })).toBeNull();
+		expect(effectClock(logic, { time: 2, until: null })).toEqual({
+			time: 0.5,
+			until: 4,
+		});
+		expect(effectClock(logic, { time: 5.4, until: null })?.time).toBeCloseTo(
+			3.9,
+		);
+		expect(effectClock(logic, { time: 5.5, until: null })).toBeNull();
+	});
+
+	test("the window's end still stops it, counted from when it started", () => {
+		expect(effectClock(logic, { time: 2, until: 3 })?.until).toBe(1.5);
+		expect(effectClock(logic, { time: 2, until: 1 })?.until).toBe(0);
+		expect(effectClock(logic, { time: 2, until: 99 })?.until).toBe(4);
+	});
+
+	test("a looping effect, or one with no duration, runs as long as it is played", () => {
+		expect(
+			effectClock({ ...logic, loop: true }, { time: 50, until: null }),
+		).toEqual({ time: 48.5, until: null });
+		expect(
+			effectClock({ ...logic, duration: -1 }, { time: 50, until: 60 }),
+		).toEqual({ time: 48.5, until: 58.5 });
+	});
+
+	test("an effect without timing of its own runs by its window alone", () => {
+		const at = { time: 3, until: 2 };
+		expect(effectClock(null, at)).toEqual(at);
+		const doc = parseEffect({
+			asset: {
+				extras: {
+					effect: {
+						format: 1,
+						nodes: [],
+						systems: [],
+						logic: { delay: -3, duration: "x", loop: 1 },
+					},
+				},
+			},
+		});
+		expect(doc?.logic).toEqual({ delay: 0, duration: 0, loop: false });
 	});
 });

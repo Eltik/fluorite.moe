@@ -39,6 +39,7 @@ import {
 import type { AnimationController } from "@/components/studio/animation";
 import { hasProps } from "@/components/studio/charscreen";
 import { ContactShadows } from "@/components/studio/contact-shadows";
+import type { PoseSampler } from "@/components/studio/fx/effects-rig";
 import {
 	EFFECT_LAYER,
 	makeOverlay,
@@ -1583,14 +1584,21 @@ function CharProps({
 				if (aborter.signal.aborted) return;
 				r.setEnabled(enabled.current.showWeapon, enabled.current.showProps);
 				rig.current = r;
-				if (r.warnings.length) onWarnings(r.warnings);
-				(gl as WebGLRenderer)
+				if (r.warnings.length) onWarnings([...r.warnings]);
+				r.onWarnings = (warnings) => {
+					if (!aborter.signal.aborted) onWarnings([...warnings]);
+				};
+				// The props show at once; the scene counts as ready when their
+				// effects are in too, so a picture taken then has them.
+				const compiled = (gl as WebGLRenderer)
 					.compileAsync(model.content, camera, scene)
-					.catch(() => {})
-					.finally(() => {
-						settle("ready");
-						invalidate();
-					});
+					.catch(() => {});
+				const effects = r.effectsLoaded.catch(() => {});
+				void effects.then(() => invalidate());
+				void Promise.all([compiled, effects]).finally(() => {
+					settle("ready");
+					invalidate();
+				});
 			},
 			() => settle("failed"),
 		);
@@ -1612,12 +1620,21 @@ function CharProps({
 		invalidate();
 	}, [showWeapon, showProps, invalidate]);
 
+	const sampler = React.useMemo<PoseSampler | null>(
+		() =>
+			controller ? (times, visit) => controller.sample(times, visit) : null,
+		[controller],
+	);
+
 	useFrame(() => {
 		const r = rig.current;
 		if (!r) return;
 		const entry = controller?.currentEntry ?? null;
+		// While an earlier clip fades out, the pose at a time is a blend that no
+		// later pass over the clip gives again: nothing is learnt from it.
 		r.setSampler(
-			controller ? (times, visit) => controller.sample(times, visit) : null,
+			controller && !controller.blending ? sampler : null,
+			controller?.state.rootMotion ? "travel" : "inplace",
 		);
 		const changed = r.update(
 			entry?.file ?? null,

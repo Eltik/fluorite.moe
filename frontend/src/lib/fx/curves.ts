@@ -217,6 +217,14 @@ export function evalGradient(
 
 const scratch: Vec4 = [1, 1, 1, 1];
 
+function mixColors(a: Rgba, b: Rgba, r: number, out: Vec4): Vec4 {
+	out[0] = lerp(a.r, b.r, r);
+	out[1] = lerp(a.g, b.g, r);
+	out[2] = lerp(a.b, b.b, r);
+	out[3] = lerp(a.a, b.a, r);
+	return out;
+}
+
 /**
  * A min-max gradient at `t`, `r` picking between its bounds (or along it,
  * for a random colour). Written into `out` when given.
@@ -231,18 +239,11 @@ export function evalMinMaxGradient(
 		out[0] = out[1] = out[2] = out[3] = 1;
 		return out;
 	}
-	const between = (a: Rgba, b: Rgba) => {
-		out[0] = lerp(a.r, b.r, r);
-		out[1] = lerp(a.g, b.g, r);
-		out[2] = lerp(a.b, b.b, r);
-		out[3] = lerp(a.a, b.a, r);
-		return out;
-	};
 	switch (g.minMaxState) {
 		case 1:
 			return evalGradient(g.maxGradient, t, out);
 		case 2:
-			return between(g.minColor ?? WHITE, g.maxColor ?? WHITE);
+			return mixColors(g.minColor ?? WHITE, g.maxColor ?? WHITE, r, out);
 		case 3: {
 			evalGradient(g.minGradient, t, scratch);
 			evalGradient(g.maxGradient, t, out);
@@ -252,6 +253,6 @@ export function evalMinMaxGradient(
 		case 4:
 			return evalGradient(g.maxGradient, r, out);
 		default:
-			return between(g.maxColor ?? WHITE, g.maxColor ?? WHITE);
+			return mixColors(g.maxColor ?? WHITE, g.maxColor ?? WHITE, r, out);
 	}
 }

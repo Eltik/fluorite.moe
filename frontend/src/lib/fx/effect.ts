@@ -35,9 +35,19 @@ export interface EffectMaterial {
 	textures: Record<string, EffectTexture>;
 }
 
+/** An effect's own timing, from the component on its prefab's root. */
+export interface EffectLogic {
+	/** Seconds after it is played before it starts. */
+	delay: number;
+	/** Seconds it then lasts; zero or less: as long as it is played. */
+	duration: number;
+	loop: boolean;
+}
+
 export interface EffectDoc {
 	format: number;
 	name: string;
+	logic?: EffectLogic | null;
 	nodes: EffectNode[];
 	systems: SystemDoc[];
 	materials: EffectMaterial[];
@@ -56,11 +66,24 @@ export function parseEffect(json: unknown): EffectDoc | null {
 			? (v as Record<string, T>)
 			: {};
 	const materials = Array.isArray(effect.materials) ? effect.materials : [];
+	const logic = effect.logic;
 	return {
 		...effect,
+		logic:
+			logic && typeof logic === "object"
+				? {
+						delay: Math.max(0, Number(logic.delay) || 0),
+						duration: Number(logic.duration) || 0,
+						loop: logic.loop === true,
+					}
+				: null,
 		name: typeof effect.name === "string" ? effect.name : "",
-		systems: effect.systems.filter(
-			(system) => system && typeof system === "object",
+		// A hole keeps its place (systems name each other by index) as a
+		// system on no node, which nothing simulates.
+		systems: effect.systems.map((system) =>
+			system && typeof system === "object"
+				? system
+				: ({ node: -1, lengthInSec: 0, looping: false } as SystemDoc),
 		),
 		// A material the exporter could not read comes with holes.
 		materials: materials.map((material) => {
@@ -190,6 +213,29 @@ export function effectTime(
 		window: current,
 		time: time - from,
 		until: to === null ? null : Math.max(0, to - from),
+	};
+}
+
+/**
+ * Where an effect's systems are, given where its play window is (see
+ * `effectTime`) and the effect's own timing: it starts `delay` seconds into
+ * the window and, unless it loops, is taken away `duration` seconds later.
+ * Null while it is not there.
+ */
+export function effectClock(
+	logic: EffectLogic | null | undefined,
+	at: { time: number; until: number | null },
+): { time: number; until: number | null } | null {
+	if (!logic) return at;
+	const time = at.time - logic.delay;
+	if (time < 0) return null;
+	const lasts = !logic.loop && logic.duration > 0 ? logic.duration : null;
+	if (lasts !== null && time >= lasts) return null;
+	const ends = at.until === null ? null : Math.max(0, at.until - logic.delay);
+	return {
+		time,
+		until:
+			ends === null ? lasts : lasts === null ? ends : Math.min(ends, lasts),
 	};
 }
 
