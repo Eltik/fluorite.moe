@@ -81,6 +81,22 @@ fn loads_plain_and_lz4_pool_files() {
 }
 
 #[test]
+fn loads_every_pool_file_however_many_there_are() {
+    // The game shipped 78 pool files by 1.7; a cap of 64 dropped every later string.
+    let dir = temp_dir("pool-many");
+    fs::create_dir_all(&dir).unwrap();
+    for k in 0..80 {
+        let name = format!("s{k}");
+        let file = pool_file(&[name.as_str()], k == 0, false);
+        fs::write(dir.join(format!("StringPool{k}.byte")), file).unwrap();
+    }
+    let pool = StringPool::load(&dir).unwrap();
+    assert_eq!(pool.len(), 80);
+    assert_eq!(pool.get(79), Some("s79"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn rejects_malformed_pool() {
     let mut file = pool_file(&["alpha"], true, false);
     assert!(StringPool::from_files(&[&file[..file.len() - 1]]).is_err());

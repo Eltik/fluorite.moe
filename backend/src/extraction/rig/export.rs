@@ -558,7 +558,7 @@ impl<'a> Exporter<'a> {
         self.stats.skipped_lod_renderers = before - self.renderers.len() + dropped;
     }
 
-    fn decode(&mut self, mesh_ref: ObjRef) -> Option<(Value, DecodedMesh)> {
+    pub(crate) fn decode(&mut self, mesh_ref: ObjRef) -> Option<(Value, DecodedMesh)> {
         let (class, mesh) = self.read(mesh_ref)?;
         if class != CLASS_MESH {
             self.warn(format!(

@@ -20,6 +20,7 @@ pub mod charinfo;
 pub mod chunk;
 pub mod clips;
 pub mod convert;
+pub mod effects;
 pub mod entity;
 pub mod export;
 pub mod gltf;

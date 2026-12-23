@@ -899,11 +899,13 @@ pub fn is_pose_clip(file: &str) -> bool {
 pub const UIMODELS_DIR: &str = super::store::UIMODELS_PREFIX;
 const DECO_DIR: &str = "assets/beyond/dynamicassets/gameplay/prefabs/uimodels/decoitems/";
 const PREFABS_DIR: &str = "assets/beyond/dynamicassets/gameplay/prefabs/";
+const EFFECTS_DIR: &str = "assets/beyond/dynamicassets/gameplay/effects/prefabs/";
 
 const CLASS_GAME_OBJECT: i32 = 1;
 const CLASS_TRANSFORM: i32 = 4;
 const CLASS_ANIMATOR: i32 = 95;
 const CLASS_CONTROLLER: i32 = 91;
+const CLASS_MONO_BEHAVIOUR: i32 = 114;
 
 /// Game tables and configs the character-screen data needs (`Value::Null` when missing).
 #[derive(Debug, Default)]
@@ -946,8 +948,8 @@ impl Tables {
     }
 }
 
-/// Stored UI-model containers and the prefabs performs bring out (lowercase path →
-/// `(cab, path_id)`).
+/// Stored UI-model containers and the prefabs performs bring out or play as effects
+/// (lowercase path → `(cab, path_id)`).
 #[must_use]
 pub fn uimodel_containers(
     records: &[CabRecord],
@@ -963,7 +965,8 @@ pub fn uimodel_containers(
                         .is_some_and(|r| r.starts_with('/'))
                 })
             });
-            if *file_id == 0 && (lower.starts_with(UIMODELS_DIR) || held) && stored(&rec.cab) {
+            let kept = lower.starts_with(UIMODELS_DIR) || lower.starts_with(EFFECTS_DIR) || held;
+            if *file_id == 0 && kept && stored(&rec.cab) {
                 out.entry(lower)
                     .or_insert_with(|| (rec.cab.clone(), *path_id));
             }
@@ -1117,6 +1120,58 @@ pub fn clip_length(clip: &Value) -> Option<f64> {
 /// Scalar curves of a clip the controller references.
 fn clip_curves(ctrl: &LoadedController, clip: ObjRef) -> Result<Vec<(Value, Curve)>, String> {
     scalar_curves(ctrl.clip_values.get(&clip).ok_or("clip not readable")?)
+}
+
+/// The mount points an object declares: the game's mount number to the name of the node it
+/// stands for. Attachments carry them as an `objectMountPoints` table on a script of
+/// theirs; characters do not (their numbers are resolved in the game's code).
+fn mount_points(src: &CabSource, file: usize) -> HashMap<i64, String> {
+    let sf = &src.files.files[file].sf;
+    let read = |class: i32| {
+        sf.objects
+            .iter()
+            .filter(move |o| o.class_id == class)
+            .filter_map(|o| Some((o.path_id, sf.read_object(o).ok()?)))
+    };
+    let tables: Vec<Value> = read(CLASS_MONO_BEHAVIOUR)
+        .filter_map(|(_, b)| b.get("objectMountPoints").cloned())
+        .collect();
+    if tables.is_empty() {
+        return HashMap::new();
+    }
+    let gos: HashMap<i64, Value> = read(CLASS_GAME_OBJECT).collect();
+    let transforms: HashMap<i64, Value> = read(CLASS_TRANSFORM).collect();
+    mount_table(&tables, |transform| {
+        let go = transforms
+            .get(&transform)?
+            .pointer("/m_GameObject/m_PathID")?
+            .as_i64()?;
+        Some(gos.get(&go)?.get("m_Name")?.as_str()?.to_string())
+    })
+}
+
+/// Reads `objectMountPoints` tables (`_keyData` numbers beside `_valueData` Transform
+/// pointers of the same file) into number -> node name; the first table to name a number
+/// keeps it.
+fn mount_table(tables: &[Value], name_of: impl Fn(i64) -> Option<String>) -> HashMap<i64, String> {
+    let mut out = HashMap::new();
+    for table in tables {
+        let keys = arr(table, "_keyData");
+        let values = arr(table, "_valueData");
+        for (key, value) in keys.iter().zip(values) {
+            let (Some(number), Some(0), Some(id)) = (
+                key.as_i64(),
+                value.get("m_FileID").and_then(Value::as_i64),
+                value.get("m_PathID").and_then(Value::as_i64),
+            ) else {
+                continue;
+            };
+            if let Some(name) = name_of(id).filter(|n| !n.is_empty()) {
+                out.entry(number).or_insert(name);
+            }
+        }
+    }
+    out
 }
 
 /// Path (below the root) of every Transform of a prefab, by CRC32 of the path.
@@ -1436,7 +1491,12 @@ pub fn character(
         Props { index, glbs, clips }
     };
     attachments(src, ctx, id, clips, nodes, &mut props, &mut out.warnings);
-    if !arr(&props.index, "items").is_empty() {
+    let plays_effects = props
+        .index
+        .get("fx")
+        .and_then(Value::as_object)
+        .is_some_and(|fx| !fx.is_empty());
+    if !arr(&props.index, "items").is_empty() || plays_effects {
         out.deco = Some((props.index, props.glbs));
         out.prop_clips = props.clips;
     }
@@ -1458,6 +1518,8 @@ struct AttachedProp {
     container: String,
     ctrl: Option<LoadedController>,
     paths: HashMap<u32, String>,
+    /// Its declared mount points: number to node name.
+    mounts: HashMap<i64, String>,
     own: PropClips,
 }
 
@@ -1503,6 +1565,11 @@ fn prop_controller(
 /// [`performs`]), added to a prop index as items of kind `"attachment"`. Each shows only in
 /// the clips its performs play over: `clips.<file>.<n>` holds `"shown"` (a step track of the
 /// whole prop) and, when its own clip starts late, `"at"` (seconds).
+///
+/// The performs' particle effects go in beside them: `fx.<file>` lists what plays over a
+/// clip, `{"effect": "fx-<name>.glb", "plays": [[from, to|null]], "on": <n>|null, "mount":
+/// <node>, "turns": bool, "offset": {"pos", "rot"}}`, each effect written once (see
+/// [`super::effects`]).
 fn attachments(
     src: &mut CabSource,
     ctx: &Context<'_>,
@@ -1520,6 +1587,9 @@ fn attachments(
     let mut next = arr(&props.index, "items").len() + 1;
     let mut items: Vec<Value> = Vec::new();
     let mut per_clip: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    let mut fx_files: HashMap<String, Option<String>> = HashMap::new();
+    let mut fx_clips: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut fx_missing = 0usize;
     for perform in &ctx.tables.performs {
         let Some(kind) = performs::kind_for(&perform.name, name) else {
             continue;
@@ -1539,6 +1609,7 @@ fn attachments(
             continue;
         }
         let mut copies: HashMap<String, usize> = HashMap::new();
+        let mut item_of: HashMap<usize, usize> = HashMap::new();
         for att in &perform.attachments {
             let prefab = att.prefab.to_ascii_lowercase();
             let key = format!("{}/{prefab}@{}", att.folder, att.mount);
@@ -1580,6 +1651,7 @@ fn attachments(
                     container: container.clone(),
                     ctrl: None,
                     paths: HashMap::new(),
+                    mounts: HashMap::new(),
                     own: PropClips {
                         n,
                         ..PropClips::default()
@@ -1611,6 +1683,7 @@ fn attachments(
                         }
                         let file = src.get(&cab).unwrap_or(file);
                         prop.paths = node_paths(src, file, root_go);
+                        prop.mounts = mount_points(src, file);
                         prop.ctrl = prop_controller(src, file, clips);
                     }
                 }
@@ -1623,6 +1696,7 @@ fn attachments(
             if prop.own.glb.is_empty() {
                 continue;
             }
+            item_of.insert(att.index, prop.n);
             let (state, at) = att
                 .state
                 .as_ref()
@@ -1705,6 +1779,102 @@ fn attachments(
                 }
             }
         }
+        for effect in &perform.effects {
+            let on = match effect.on {
+                None => None,
+                Some(object) => match item_of.get(&object) {
+                    Some(n) => Some(*n),
+                    // What it rides on was not exported, so there is nowhere to put it.
+                    None => continue,
+                },
+            };
+            let lower = effect.prefab.to_ascii_lowercase();
+            let file = fx_files.entry(lower.clone()).or_insert_with(|| {
+                let (cab, root_go) = ctx
+                    .containers
+                    .get(&format!("{EFFECTS_DIR}{lower}.prefab"))
+                    .cloned()?;
+                let file = src.get(&cab)?;
+                let root = ObjRef {
+                    file,
+                    path_id: root_go,
+                };
+                let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::effects::export(src, ctx.opts, root, &effect.prefab, warnings)
+                }))
+                .unwrap_or_else(|_| Err("exporter panicked".into()));
+                match exported {
+                    Ok(Some((glb, _))) => {
+                        let name = format!("fx-{lower}.glb");
+                        props.glbs.push((name.clone(), glb));
+                        Some(name)
+                    }
+                    Ok(None) => None,
+                    Err(e) => {
+                        warnings.push(format!("effect {}: {e}", effect.prefab));
+                        None
+                    }
+                }
+            });
+            let Some(file) = file.clone() else {
+                fx_missing += 1;
+                continue;
+            };
+            // On an object the number names one of its own nodes: by the mount points the
+            // object declares, else by the node an effect made for one is named after.
+            let own_nodes = on.and_then(|n| by_prefab.values().find(|p| p.n == n));
+            let named = match own_nodes {
+                Some(prop) => {
+                    performs::named_mount(&lower, prop.paths.values().map(String::as_str))
+                }
+                None => performs::named_mount(&lower, nodes.iter().map(String::as_str)),
+            };
+            let declared = own_nodes.and_then(|p| p.mounts.get(&effect.mount).cloned());
+            let mount = if on.is_some() {
+                declared
+                    .or(named)
+                    .or_else(|| (effect.mount == 0).then(String::new))
+            } else if effect.mount == 0 {
+                Some(String::new())
+            } else {
+                performs::mount_node(effect.mount)
+                    .map(str::to_string)
+                    .or(named)
+            };
+            let mut entry = Map::new();
+            entry.insert("effect".into(), json!(file));
+            let plays: Vec<Value> = effect
+                .plays
+                .iter()
+                .map(|(from, to)| json!([from, to.is_finite().then_some(*to)]))
+                .collect();
+            entry.insert("plays".into(), Value::Array(plays));
+            entry.insert("on".into(), json!(on));
+            if mount.is_none() {
+                entry.insert("mountPoint".into(), json!(effect.mount));
+            }
+            entry.insert("mount".into(), json!(mount.unwrap_or_default()));
+            entry.insert("turns".into(), json!(effect.turns));
+            if let Some((pos, rot)) = effect.offset {
+                entry.insert("offset".into(), json!({"pos": pos, "rot": rot}));
+            }
+            for (_, clip_file) in &files {
+                fx_clips
+                    .entry(clip_file.clone())
+                    .or_default()
+                    .push(Value::Object(entry.clone()));
+            }
+        }
+    }
+    if fx_missing > 0 {
+        warnings.push(format!(
+            "{fx_missing} effect(s) of its performs are not stored or hold no particle system"
+        ));
+    }
+    if !fx_clips.is_empty()
+        && let Some(index) = props.index.as_object_mut()
+    {
+        index.insert("fx".into(), json!(fx_clips));
     }
     if let Some(list) = props.index.get_mut("items").and_then(Value::as_array_mut) {
         list.extend(items);
@@ -1904,6 +2074,26 @@ fn deco(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mount_points_are_read_from_an_objects_own_table() {
+        let ptr = |file: i64, id: i64| json!({"m_FileID": file, "m_PathID": id});
+        let tables = [
+            json!({"_keyData": [0, 160, 151, 7, 9],
+                   "_valueData": [ptr(0, 1), ptr(0, 2), ptr(0, 3), ptr(1, 4), ptr(0, 99)]}),
+            json!({"_keyData": [151, 200], "_valueData": [ptr(0, 2), ptr(0, 5)]}),
+            json!({"_keyData": [3]}),
+        ];
+        let names: HashMap<i64, &str> =
+            [(1, "root"), (2, "tip_jnt"), (3, "brush_jnt"), (5, "")].into();
+        let got = mount_table(&tables, |id| names.get(&id).map(|n| (*n).to_string()));
+        // Another file's transform, an unknown one and a nameless one are left out.
+        let want: HashMap<i64, String> = [(0, "root"), (160, "tip_jnt"), (151, "brush_jnt")]
+            .into_iter()
+            .map(|(k, v)| (k, v.to_string()))
+            .collect();
+        assert_eq!(got, want);
+    }
 
     fn pptr_list(n: usize) -> Vec<Option<String>> {
         (0..n)

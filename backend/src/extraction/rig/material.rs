@@ -547,7 +547,7 @@ fn fallback_material(exp: &mut Exporter, name_hint: &str) -> Value {
     json!({"name": format!("fallback_{base}"), "pbrMetallicRoughness": pbr, "extras": {"fallback": true}})
 }
 
-fn shader_name(exp: &mut Exporter, shader: ObjRef) -> Option<String> {
+pub(crate) fn shader_name(exp: &mut Exporter, shader: ObjRef) -> Option<String> {
     if let Some(name) = exp.shader_cache.get(&shader) {
         return Some(name.clone());
     }

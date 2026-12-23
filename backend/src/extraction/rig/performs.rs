@@ -34,6 +34,23 @@ pub struct Attachment {
     pub state: Option<(String, f64)>,
     /// The game's mount point number; 0 is the character root.
     pub mount: i64,
+    /// Its place among the perform's temporary objects, which effects refer to.
+    pub index: usize,
+}
+
+/// One particle effect of a perform (`effects[i].effectPath`, an effect prefab's name).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effect {
+    pub prefab: String,
+    /// When it plays, `(from, to)` in seconds; `to` is infinite when nothing stops it.
+    pub plays: Vec<(f64, f64)>,
+    /// The temporary object it rides on (see [`Attachment::index`]); `None` is the character.
+    pub on: Option<usize>,
+    pub mount: i64,
+    /// Whether it turns with what it rides on.
+    pub turns: bool,
+    /// Offset from the mount: position and Euler degrees, when either is set.
+    pub offset: Option<([f64; 3], [f64; 3])>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -43,7 +60,12 @@ pub struct Perform {
     /// The character animation the perform plays itself, if it does.
     pub anim: Option<String>,
     pub attachments: Vec<Attachment>,
+    pub effects: Vec<Effect>,
 }
+
+/// `attachedActorType` of an effect: the character, or a temporary object.
+const ON_CHARACTER: i64 = 1;
+const ON_OBJECT: i64 = 3;
 
 fn num(v: &Value, key: &str) -> f64 {
     v.get(key).and_then(Value::as_f64).unwrap_or(0.0)
@@ -53,7 +75,7 @@ fn int(v: &Value, key: &str) -> i64 {
     v.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
-/// The perform of one config file; `None` when it shows no attachment.
+/// The perform of one config file; `None` when it shows no attachment and plays no effect.
 ///
 /// The phases are read as one timeline from the start of the clip: every per-character
 /// perform with attachments keeps its actions in a single phase.
@@ -109,7 +131,7 @@ pub fn parse(name: &str, config: &Value) -> Option<Perform> {
                 hides.push(at);
             }
         }
-        let shown = shown_track(windows, &hides);
+        let shown = shown_track(open_windows(windows, &hides));
         if shown.is_empty() {
             continue;
         }
@@ -124,19 +146,102 @@ pub fn parse(name: &str, config: &Value) -> Option<Perform> {
             shown,
             state,
             mount,
+            index: i,
         });
     }
-    (!attachments.is_empty()).then(|| Perform {
+    let effects = effects(config, &actions);
+    (!attachments.is_empty() || !effects.is_empty()).then(|| Perform {
         name: name.to_string(),
         anim,
         attachments,
+        effects,
     })
 }
 
-/// The step track of an object's show windows `(from, to)`: shown while any window is open
+fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
+    let Some(list) = config.get("effects").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (i, entry) in list.iter().enumerate() {
+        let Some(prefab) = entry
+            .get("effectPath")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+        else {
+            continue;
+        };
+        let shows = |a: &Value| a.get("show").and_then(Value::as_bool) == Some(true);
+        let mine: Vec<&Value> = actions
+            .iter()
+            .copied()
+            .filter(|a| a.get("$type").and_then(Value::as_str) == Some("EffectPlayActData"))
+            .filter(|a| usize::try_from(int(a, "actorIndex")).ok() == Some(i))
+            .collect();
+        let Some(first) = mine.iter().copied().find(|a| shows(a)) else {
+            continue;
+        };
+        let on = match int(first, "attachedActorType") {
+            ON_CHARACTER => None,
+            ON_OBJECT => match usize::try_from(int(first, "charIndex")) {
+                Ok(i) => Some(i),
+                Err(_) => continue,
+            },
+            _ => continue,
+        };
+        let windows = mine
+            .iter()
+            .filter(|a| shows(a))
+            .map(|a| {
+                let at = num(a, "delay").max(0.0);
+                let lasts = num(a, "duration");
+                (
+                    at,
+                    if lasts > 0.0 {
+                        at + lasts
+                    } else {
+                        f64::INFINITY
+                    },
+                )
+            })
+            .collect();
+        let hides: Vec<f64> = mine
+            .iter()
+            .filter(|a| !shows(a))
+            .map(|a| num(a, "delay").max(0.0))
+            .collect();
+        let offset = first.get("mountPointOffset").and_then(|o| {
+            let v = |k: &str, used: &str| {
+                let on = o.get(used).and_then(Value::as_bool).unwrap_or(false);
+                let at = |axis: &str| {
+                    o.get(k)
+                        .and_then(|p| p.get(axis))
+                        .and_then(Value::as_f64)
+                        .filter(|_| on)
+                        .unwrap_or(0.0)
+                };
+                [at("x"), at("y"), at("z")]
+            };
+            let (pos, rot) = (v("pos", "usePos"), v("rot", "useRot"));
+            (pos != [0.0; 3] || rot != [0.0; 3]).then_some((pos, rot))
+        });
+        out.push(Effect {
+            prefab: prefab.to_string(),
+            plays: open_windows(windows, &hides),
+            on,
+            mount: int(first, "mountPoint"),
+            turns: first.get("notRotFollow").and_then(Value::as_bool) != Some(true),
+            offset,
+        });
+    }
+    out.retain(|e| !e.plays.is_empty());
+    out
+}
+
+/// The times an object is out, from its show windows `(from, to)`: while any window is open
 /// (two shows of one object overlap in the game's own configs), a hide closing every window
 /// opened before it.
-fn shown_track(mut windows: Vec<(f64, f64)>, hides: &[f64]) -> Vec<[f64; 2]> {
+fn open_windows(mut windows: Vec<(f64, f64)>, hides: &[f64]) -> Vec<(f64, f64)> {
     for w in &mut windows {
         for &h in hides {
             if h >= w.0 {
@@ -153,6 +258,11 @@ fn shown_track(mut windows: Vec<(f64, f64)>, hides: &[f64]) -> Vec<[f64; 2]> {
             _ => merged.push(w),
         }
     }
+    merged
+}
+
+/// The step track `[seconds, 0|1]` of the times an object is out.
+fn shown_track(merged: Vec<(f64, f64)>) -> Vec<[f64; 2]> {
     let mut track = Vec::new();
     if merged.first().is_some_and(|w| w.0 > 0.0) {
         track.push([0.0, 0.0]);
@@ -254,6 +364,24 @@ pub fn mount_node(mount: i64) -> Option<&'static str> {
         175 => "wpn_R_slot_02",
         _ => return None,
     })
+}
+
+/// The node an effect is named for: the longest of `nodes` whose name ends the effect's
+/// (`p_fx_x_sit_sp_acc_m_cup_a_01_jnt` rides on `acc_m_cup_a_01_jnt`), the node's last path
+/// part compared without case. A bare `_jnt` or a name under four letters is no match.
+#[must_use]
+pub fn named_mount<'a>(effect: &str, nodes: impl Iterator<Item = &'a str>) -> Option<String> {
+    let effect = effect.to_ascii_lowercase();
+    nodes
+        .filter_map(|path| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            let lower = name.to_ascii_lowercase();
+            let bare = lower.strip_suffix("_jnt").unwrap_or(&lower);
+            let ends = |n: &str| n.len() >= 4 && effect.ends_with(&format!("_{n}"));
+            (ends(&lower) || ends(&format!("{bare}_jnt")) || (bare != lower && ends(bare)))
+                .then(|| name.to_string())
+        })
+        .max_by_key(|name| (name.len(), std::cmp::Reverse(name.clone())))
 }
 
 /// What is left of a perform's name once the character's is taken out (`Jsspsi_SpdashL` →
@@ -395,6 +523,67 @@ mod tests {
             p.attachments[2].shown,
             vec![[0.0, 0.0], [3.0, 1.0], [4.0, 0.0], [6.0, 1.0]]
         );
+    }
+
+    #[test]
+    fn a_perform_lists_its_effects_with_what_they_ride_on() {
+        let play = |actor: i64, kind: i64, on: i64, delay: f64, lasts: f64, mount: i64| {
+            json!({"$type": "EffectPlayActData", "actorIndex": actor, "attachedActorType": kind,
+                "charIndex": on, "delay": delay, "duration": lasts, "show": true,
+                "mountPoint": mount, "notRotFollow": actor == 1,
+                "mountPointOffset": {"pos": {"x": 0.0, "y": 0.5, "z": 0.0},
+                    "rot": {"x": 0.0, "y": 0.0, "z": 0.0}, "usePos": actor == 0, "useRot": true}})
+        };
+        let config = json!({
+            "tmpObjects": [],
+            "effects": [
+                {"effectPath": "P_fx_a"}, {"effectPath": "P_fx_b"},
+                {"effectPath": null}, {"effectPath": "P_fx_npc"}, {"effectPath": "P_fx_unused"},
+            ],
+            "loopActions": [
+                play(0, 1, 0, 1.0, -1.0, 0),
+                play(1, 3, 2, 0.0, 2.0, 190),
+                play(3, 2, 0, 0.0, -1.0, 0),
+            ],
+        });
+        let p = parse("X_Snapshot_m_1", &config).unwrap();
+        assert!(p.attachments.is_empty());
+        assert_eq!(p.effects.len(), 2);
+        let (a, b) = (&p.effects[0], &p.effects[1]);
+        assert_eq!(
+            (a.prefab.as_str(), a.on, a.mount, a.turns),
+            ("P_fx_a", None, 0, true)
+        );
+        assert_eq!(a.plays, vec![(1.0, f64::INFINITY)]);
+        assert_eq!(a.offset, Some(([0.0, 0.5, 0.0], [0.0; 3])));
+        assert_eq!(
+            (b.prefab.as_str(), b.on, b.mount, b.turns),
+            ("P_fx_b", Some(2), 190, false)
+        );
+        assert_eq!(b.plays, vec![(0.0, 2.0)]);
+        assert_eq!(b.offset, None);
+    }
+
+    #[test]
+    fn an_effect_named_for_a_node_rides_on_it() {
+        let nodes = [
+            "Root/Bip001",
+            "Root/acc_m_cup_a_01_jnt",
+            "Root/a_01_jnt",
+            "jnt",
+            "Root/Tip",
+        ];
+        let on = |effect: &str| named_mount(effect, nodes.into_iter());
+        assert_eq!(
+            on("p_fx_jsspsi_sit_sp_acc_m_cup_a_01_jnt").as_deref(),
+            Some("acc_m_cup_a_01_jnt")
+        );
+        assert_eq!(
+            on("P_fx_jsspsi_dash_sp_bip001_jnt").as_deref(),
+            Some("Bip001")
+        );
+        assert_eq!(on("p_fx_jsspsi_dash_sp_start_06"), None);
+        assert_eq!(on("p_fx_tip"), None);
     }
 
     #[test]
