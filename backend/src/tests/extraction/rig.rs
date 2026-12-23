@@ -1377,9 +1377,45 @@ mod store_rules {
         assert!(keeps_resources(&mesh, &containers(PROP)));
         assert!(keeps_resources(&mesh, &containers(ENTITY)));
         assert!(!keeps_resources(&mesh, &containers(SCENE)));
-        assert!(gained_resources(&rec(PROP, &[43, 142], &[])));
-        assert!(!gained_resources(&rec(ENTITY, &[43, 142], &[])));
-        assert!(!gained_resources(&rec(PROP, &[21, 142], &[])));
+        assert!(gained_resources(&rec(PROP, &[43, 142], &[]), 0));
+        assert!(!gained_resources(&rec(ENTITY, &[43, 142], &[]), 0));
+        assert!(!gained_resources(&rec(PROP, &[21, 142], &[]), 0));
+    }
+
+    const EFFECT: &str =
+        "assets/beyond/dynamicassets/gameplay/effects/prefabs/p_fxui_liino_relax_sp_01.prefab";
+    const SHAPE: &str = "assets/beyond/arts/effects/commonassets/arts/s_mesh/s_fx_sashui_02.fbx";
+    const DIALOG: &str = "assets/beyond/arts/effects/dialog/s_fx_dialog_01.fbx";
+
+    #[test]
+    fn effect_meshes_keep_their_streams_and_a_texture_bundle_does_not() {
+        let mesh: BTreeMap<i32, usize> = [(43, 1), (142, 1)].into();
+        let texture: BTreeMap<i32, usize> = [(28, 1), (142, 1)].into();
+        let containers = |p: &str| vec![(p.to_string(), 0, 1)];
+        assert!(keeps_resources(&mesh, &containers(EFFECT)));
+        assert!(keeps_resources(&mesh, &containers(SHAPE)));
+        assert!(!keeps_resources(&mesh, &containers(DIALOG)));
+        assert!(!keeps_resources(&texture, &containers(SHAPE)));
+    }
+
+    #[test]
+    fn a_chunk_is_scanned_again_only_for_what_rules_after_its_own_began_keeping() {
+        // Scanned under rules 1: effect meshes are new, gameplay props are not.
+        assert!(gained_resources(&rec(EFFECT, &[43, 142], &[]), 1));
+        assert!(gained_resources(&rec(SHAPE, &[43, 142], &[]), 1));
+        assert!(!gained_resources(&rec(PROP, &[43, 142], &[]), 1));
+        assert!(!gained_resources(
+            &rec(EFFECT, &[43, 142], &[]),
+            STORE_RULES
+        ));
+        let prop = Store::new("prop-at-1", &[rec(PROP, &[43, 142], &[])]);
+        std::fs::write(prop.0.join("index/C.rules"), "1\n").unwrap();
+        assert!(is_current(&prop.0, "C"));
+        let effect = Store::new("effect-at-1", &[rec(EFFECT, &[43, 142], &[])]);
+        std::fs::write(effect.0.join("index/C.rules"), "1\n").unwrap();
+        assert!(needs_rescan(&effect.0, "C"));
+        std::fs::write(effect.0.join("index/C.rules"), format!("{STORE_RULES}\n")).unwrap();
+        assert!(is_current(&effect.0, "C"));
     }
 
     /// A store directory of its own, removed when the test ends.
