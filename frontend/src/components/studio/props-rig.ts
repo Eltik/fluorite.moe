@@ -18,6 +18,10 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { fetchBytes } from "@/components/studio/bytes";
 import { fetchClip } from "@/components/studio/clip-library";
 import {
+	EffectsRig,
+	type PoseSampler,
+} from "@/components/studio/fx/effects-rig";
+import {
 	disposeObject,
 	type LoadedModel,
 	resolveDataTextures,
@@ -130,6 +134,8 @@ export class PropsRig {
 	private disposed = false;
 	/** Every root the rig added to the model, for shading and disposal. */
 	private roots: Object3D[] = [];
+	private effects: EffectsRig | null = null;
+	private sampler: PoseSampler | null = null;
 
 	constructor(model: LoadedModel) {
 		this.model = model;
@@ -214,6 +220,24 @@ export class PropsRig {
 			}
 		}
 		await Promise.all(jobs);
+		// After the props: an effect can ride on one.
+		if (cs.deco && cs.decoDir !== null && Object.keys(cs.deco.fx).length) {
+			const dir = cs.decoDir;
+			const effects = new EffectsRig(this.model.content);
+			this.effects = effects;
+			await effects.load(
+				cs.deco.fx,
+				(file) => modelFileUrl(dir ? `${dir}/${file}` : file),
+				(play) => {
+					if (play.on === null) return this.mountNode(play.mount);
+					const prop = this.decos.find((d) => d.item.n === play.on)?.root;
+					if (!prop || !play.mount) return prop ?? null;
+					return prop.getObjectByName(play.mount) ?? null;
+				},
+				signal,
+			);
+			this.warnings.push(...effects.warnings);
+		}
 	}
 
 	private mountNode(name: string): Object3D | null {
@@ -312,6 +336,14 @@ export class PropsRig {
 		return out;
 	}
 
+	/**
+	 * Gives the rig a way to pose the character at other times of its clip,
+	 * for effects that trail behind what moves.
+	 */
+	setSampler(sampler: PoseSampler | null): void {
+		this.sampler = sampler;
+	}
+
 	setEnabled(weapon: boolean, props: boolean): void {
 		this.weaponOn = weapon;
 		this.propsOn = props;
@@ -394,7 +426,49 @@ export class PropsRig {
 				}
 			}
 		}
+		// After the props are posed and shown: effects ride on them.
+		if (
+			this.effects?.update(clip, time, this.propsOn, this.sampling(clip, state))
+		) {
+			changed = true;
+		}
 		return changed;
+	}
+
+	/**
+	 * The character's pose sampler, with the props posed along: an effect on
+	 * a prop trails behind the prop's own motion too.
+	 */
+	private sampling(
+		clip: string | null,
+		state: string | null,
+	): PoseSampler | null {
+		const sampler = this.sampler;
+		const deco = this.model.charscreen?.deco;
+		if (!sampler) return null;
+		const poseProps = (time: number) => {
+			if (!deco) return;
+			for (const prop of this.decos) {
+				const own = decoClip(deco, prop.item, clip, state);
+				const playing = own ? prop.clips.get(own.file) : undefined;
+				if (!own || !playing || !prop.playing || !prop.mixer) continue;
+				prop.playing.time = ownClipTime(
+					own,
+					prop.clock + (time - this.lastTime),
+					time,
+					playing.duration,
+				);
+				prop.mixer.update(0);
+			}
+		};
+		return (times, visit) => {
+			if (!times.length) return;
+			sampler(times, (time) => {
+				poseProps(time);
+				visit(time);
+			});
+			poseProps(this.lastTime);
+		};
 	}
 
 	/**
@@ -429,6 +503,8 @@ export class PropsRig {
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		this.effects?.dispose();
+		this.effects = null;
 		for (const deco of this.decos) deco.mixer?.stopAllAction();
 		for (const root of this.roots) {
 			root.parent?.remove(root);

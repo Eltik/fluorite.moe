@@ -168,6 +168,25 @@ describe("parseDecoIndex / decoVisibility", () => {
 		expect(deco.items[1]).toMatchObject({ n: 2, file: null, mount: "" });
 	});
 
+	test("carries the effects a clip plays, and none when the index has none", () => {
+		expect(deco.fx).toEqual({});
+		const withFx = parseDecoIndex({
+			...DECO_RAW,
+			fx: {
+				"a.glb": [
+					{ effect: "fx-a.glb", plays: [[0.5, null]], on: 1, mount: "tip" },
+				],
+			},
+		}) as DecoIndex;
+		expect(withFx.fx["a.glb"]).toHaveLength(1);
+		expect(withFx.fx["a.glb"][0]).toMatchObject({
+			effect: "fx-a.glb",
+			plays: [[0.5, null]],
+			on: 1,
+			mount: "tip",
+		});
+	});
+
 	test("resolves per-node visibility at a time", () => {
 		const [one, two] = deco.items;
 		expect(

@@ -37,6 +37,7 @@ import {
 	type WebGLRenderer,
 } from "three";
 import type { AnimationController } from "@/components/studio/animation";
+import { hasProps } from "@/components/studio/charscreen";
 import { ContactShadows } from "@/components/studio/contact-shadows";
 import {
 	makeOverlay,
@@ -1566,7 +1567,7 @@ function CharProps({
 		rig.current = null;
 		settled.current = { model, state: "ready" };
 		const cs = model?.charscreen;
-		if (!model || !cs || (!cs.weapon?.glb && !cs.deco?.items.length)) return;
+		if (!model || !cs || (!cs.weapon?.glb && !hasProps(model))) return;
 		settled.current = { model, state: "loading" };
 		const r = new PropsRig(model);
 		const aborter = new AbortController();
@@ -1611,6 +1612,9 @@ function CharProps({
 		const r = rig.current;
 		if (!r) return;
 		const entry = controller?.currentEntry ?? null;
+		r.setSampler(
+			controller ? (times, visit) => controller.sample(times, visit) : null,
+		);
 		const changed = r.update(
 			entry?.file ?? null,
 			entry?.source ?? null,

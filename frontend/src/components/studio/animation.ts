@@ -492,6 +492,23 @@ export class AnimationController {
 		for (const l of this.listeners) l();
 	}
 
+	/**
+	 * Poses the model at each of `times` of the current clip for `visit`,
+	 * then puts the pose back: for what has to know where a node was earlier
+	 * in the clip (an effect that leaves a trail).
+	 */
+	sample(times: number[], visit: (time: number) => void): void {
+		if (!this.action || !times.length) return;
+		const back = this.action.time;
+		for (const time of times) {
+			this.action.time = Math.max(0, Math.min(time, this.snapshot.duration));
+			this.mixer.update(0);
+			visit(time);
+		}
+		this.action.time = back;
+		this.mixer.update(0);
+	}
+
 	step(frames: number): void {
 		if (!this.action) return;
 		this.pause();

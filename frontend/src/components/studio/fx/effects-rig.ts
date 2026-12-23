@@ -1,0 +1,657 @@
+/**
+ * Plays the particle effects a clip brings out (see `lib/fx/effect` for
+ * what a clip lists and `lib/fx/sim` for the simulation): loads each
+ * effect file once, hangs an instance on its mount per clip that plays it,
+ * and steps it to the clip's time.
+ *
+ * An effect's data is in the game's left-handed space, so each instance
+ * sits under a group mirrored in X; particles that stay in the scene are
+ * drawn under one such group at the model's root.
+ */
+import {
+	Box3,
+	BufferAttribute,
+	BufferGeometry,
+	ClampToEdgeWrapping,
+	DynamicDrawUsage,
+	Euler,
+	Group,
+	InstancedBufferAttribute,
+	InstancedBufferGeometry,
+	Matrix4,
+	Mesh,
+	MirroredRepeatWrapping,
+	Object3D,
+	Quaternion,
+	RepeatWrapping,
+	type ShaderMaterial,
+	SRGBColorSpace,
+	type Texture,
+} from "three";
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { fetchBytes } from "@/components/studio/bytes";
+import {
+	type DrawMode,
+	effectMaterial,
+	type MaterialTextures,
+} from "@/components/studio/fx/material";
+import { markHelper } from "@/components/studio/helpers";
+import {
+	type EffectDoc,
+	type EffectMaterial,
+	effectTime,
+	type FxPlay,
+	materialParams,
+	nodeActive,
+	parseEffect,
+	textureWraps,
+} from "@/lib/fx/effect";
+import { CATCH_UP, ParticleSim, type SystemDoc } from "@/lib/fx/sim";
+import {
+	buildTrails,
+	type TrailBuffers,
+	trailBuffers,
+	trailInWorld,
+} from "@/lib/fx/trails";
+
+let loader: GLTFLoader | null = null;
+function getLoader(): GLTFLoader {
+	if (!loader) {
+		loader = new GLTFLoader();
+		loader.setMeshoptDecoder(MeshoptDecoder);
+	}
+	return loader;
+}
+
+// Unity's wrap modes; three has no mirror-once, which mirrored comes closest to.
+const WRAPS = [
+	RepeatWrapping,
+	ClampToEdgeWrapping,
+	MirroredRepeatWrapping,
+	MirroredRepeatWrapping,
+];
+
+/** One loaded effect file: what instances share. */
+interface Template {
+	doc: EffectDoc;
+	/** Per GLB texture index, and `<index>:srgb` for its colour copy. */
+	textures: Map<string, Texture>;
+	meshes: Map<number, BufferGeometry>;
+}
+
+async function loadTemplate(
+	url: string,
+	signal: AbortSignal,
+): Promise<Template | null> {
+	const buf = await fetchBytes(url, { signal, onProgress: () => {} });
+	const gltf = await getLoader().parseAsync(buf, "");
+	const doc = parseEffect(gltf.parser.json);
+	if (!doc) return null;
+	const textures = new Map<string, Texture>();
+	const wraps = textureWraps(doc);
+	const wanted = new Set<number>();
+	for (const material of doc.materials) {
+		for (const slot of Object.values(material.textures)) {
+			if (slot.texture !== null) wanted.add(slot.texture);
+		}
+	}
+	await Promise.all(
+		[...wanted].map(async (index) => {
+			const texture: Texture = await gltf.parser.getDependency(
+				"texture",
+				index,
+			);
+			const [u, v] = wraps.get(index) ?? [0, 0];
+			texture.wrapS = WRAPS[u] ?? RepeatWrapping;
+			texture.wrapT = WRAPS[v] ?? RepeatWrapping;
+			textures.set(`${index}`, texture);
+			const colour = texture.clone();
+			colour.colorSpace = SRGBColorSpace;
+			textures.set(`${index}:srgb`, colour);
+		}),
+	);
+	const meshes = new Map<number, BufferGeometry>();
+	gltf.scene.traverse((node) => {
+		// The loader drops the colon of `mesh:<i>` from the name it gives.
+		const match = /^mesh:?(\d+)$/.exec(node.name);
+		if (!match) return;
+		node.traverse((child) => {
+			const mesh = child as Mesh;
+			if (mesh.isMesh && !meshes.has(Number(match[1]))) {
+				meshes.set(Number(match[1]), mesh.geometry);
+			}
+		});
+	});
+	return { doc, textures, meshes };
+}
+
+function disposeTemplate(template: Template): void {
+	for (const texture of template.textures.values()) texture.dispose();
+	for (const geometry of template.meshes.values()) geometry.dispose();
+}
+
+function materialTextures(
+	template: Template,
+	material: EffectMaterial,
+): MaterialTextures {
+	const params = materialParams(material);
+	const pick = (slot: string, colour: boolean) => {
+		const entry = material.textures[slot];
+		if (!entry || entry.texture === null) return null;
+		const texture = template.textures.get(
+			colour ? `${entry.texture}:srgb` : `${entry.texture}`,
+		);
+		if (!texture) return null;
+		const st: [number, number, number, number] = [
+			entry.scale?.x ?? 1,
+			entry.scale?.y ?? 1,
+			entry.offset?.x ?? 0,
+			entry.offset?.y ?? 0,
+		];
+		return { texture, st };
+	};
+	const main = pick("_MainTex", true);
+	const disturb = params.samples.find((s) => s.use === "disturb");
+	const blend = params.samples.find((s) => s.use === "blend");
+	const dissolve = params.samples.find((s) => s.use === "dissolve");
+	return {
+		blend: blend && params.blendTint ? pick(blend.slot, true) : null,
+		dissolve: dissolve && params.dissolve ? pick(dissolve.slot, false) : null,
+		main: main?.texture ?? null,
+		mainST: main?.st ?? [1, 1, 0, 0],
+		disturb: disturb ? pick(disturb.slot, false) : null,
+		masks: params.samples
+			.filter((s) => s.use === "mask")
+			.map((s) => pick(s.slot, false)),
+	};
+}
+
+/** Whether a material can draw: one whose main texture has no pixels would draw a slab. */
+function drawable(
+	material: EffectMaterial | undefined,
+): material is EffectMaterial {
+	if (!material) return false;
+	const main = material.textures._MainTex;
+	return !main?.name || main.texture !== null;
+}
+
+const QUAD_POSITIONS = new Float32Array([
+	-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0,
+]);
+const QUAD_UVS = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
+const QUAD_INDEX = [0, 1, 2, 0, 2, 3];
+
+interface Draw {
+	sim: ParticleSim;
+	/** The emitter's node in the instance's tree. */
+	node: Object3D;
+	particles: Mesh<InstancedBufferGeometry, ShaderMaterial> | null;
+	trail: Mesh<BufferGeometry, ShaderMaterial> | null;
+	trailData: TrailBuffers | null;
+}
+
+/** Draw order among effects: the material's queue, then the renderer's order. */
+function renderOrder(material: EffectMaterial, system: SystemDoc): number {
+	const queue = material.queue > 0 ? material.queue : 3000;
+	return 100 + (queue - 3000) / 100 + (system.renderer?.m_SortingOrder ?? 0);
+}
+
+function particleMesh(
+	template: Template,
+	sim: ParticleSim,
+	system: SystemDoc,
+): Mesh<InstancedBufferGeometry, ShaderMaterial> | null {
+	const renderer = system.renderer;
+	const index = renderer?.materials[0];
+	if (!renderer || renderer.m_RenderMode === 5 || typeof index !== "number") {
+		return null;
+	}
+	const material = template.doc.materials[index];
+	if (!drawable(material)) return null;
+	const mode = Math.min(Math.max(renderer.m_RenderMode, 0), 4) as DrawMode;
+	const geometry = new InstancedBufferGeometry();
+	let source: BufferGeometry | undefined;
+	if (mode === 4) {
+		const mesh = renderer.meshes.find((m) => typeof m === "number");
+		source = typeof mesh === "number" ? template.meshes.get(mesh) : undefined;
+		if (!source) return null;
+		geometry.setIndex(source.index);
+		for (const name of ["position", "uv", "uv1", "color"]) {
+			const attribute = source.getAttribute(name);
+			if (attribute) geometry.setAttribute(name, attribute);
+		}
+	} else {
+		geometry.setIndex(QUAD_INDEX);
+		geometry.setAttribute("position", new BufferAttribute(QUAD_POSITIONS, 3));
+		geometry.setAttribute("uv", new BufferAttribute(QUAD_UVS, 2));
+	}
+	const instanced = (name: string, array: Float32Array, size: number) => {
+		const attribute = new InstancedBufferAttribute(array, size);
+		attribute.setUsage(DynamicDrawUsage);
+		geometry.setAttribute(name, attribute);
+	};
+	instanced("iPos", sim.pos, 3);
+	instanced("iSize", sim.size, 3);
+	instanced("iRot", sim.rot, 3);
+	instanced("iColor", sim.color, 4);
+	instanced("iVel", sim.velocity, 3);
+	instanced("iFrame", sim.frame, 1);
+	instanced("iCustom", sim.custom, 4);
+	geometry.instanceCount = 0;
+	const uv = system.UVModule;
+	const pivot = renderer.m_Pivot;
+	const drawn = new Mesh(
+		geometry,
+		effectMaterial(
+			materialParams(material),
+			materialTextures(template, material),
+			{
+				mode,
+				localAligned: mode === 0 && renderer.m_RenderAlignment === 2,
+				tiles: uv ? [uv.tilesX, uv.tilesY] : [1, 1],
+				lengthScale: renderer.m_LengthScale ?? 1,
+				velocityScale: renderer.m_VelocityScale ?? 0,
+				pivot: pivot ? [pivot.x, pivot.y, pivot.z] : [0, 0, 0],
+				vertexColors: Boolean(source?.getAttribute("color")),
+				secondUv: Boolean(source?.getAttribute("uv1")),
+			},
+		),
+	);
+	drawn.renderOrder = renderOrder(material, system);
+	return drawn;
+}
+
+function trailMesh(
+	template: Template,
+	system: SystemDoc,
+	data: TrailBuffers,
+): Mesh<BufferGeometry, ShaderMaterial> | null {
+	const index = system.renderer?.materials[1];
+	if (typeof index !== "number") return null;
+	const material = template.doc.materials[index];
+	if (!drawable(material)) return null;
+	const geometry = new BufferGeometry();
+	const dynamic = (name: string, array: Float32Array, size: number) => {
+		const attribute = new BufferAttribute(array, size);
+		attribute.setUsage(DynamicDrawUsage);
+		geometry.setAttribute(name, attribute);
+	};
+	dynamic("position", data.position, 3);
+	dynamic("aTangent", data.tangent, 3);
+	dynamic("aSide", data.side, 1);
+	dynamic("aColor", data.color, 4);
+	dynamic("uv", data.uv, 2);
+	const indices = new BufferAttribute(data.index, 1);
+	indices.setUsage(DynamicDrawUsage);
+	geometry.setIndex(indices);
+	geometry.setDrawRange(0, 0);
+	const drawn = new Mesh(
+		geometry,
+		effectMaterial(
+			materialParams(material),
+			materialTextures(template, material),
+			{
+				mode: 5,
+				localAligned: false,
+				tiles: [1, 1],
+				lengthScale: 1,
+				velocityScale: 0,
+				pivot: [0, 0, 0],
+				vertexColors: false,
+				secondUv: false,
+			},
+		),
+	);
+	drawn.renderOrder = renderOrder(material, system);
+	return drawn;
+}
+
+const PARTICLE_ATTRIBUTES = [
+	"iPos",
+	"iSize",
+	"iRot",
+	"iColor",
+	"iVel",
+	"iFrame",
+	"iCustom",
+];
+const TRAIL_ATTRIBUTES = ["position", "aTangent", "aSide", "aColor", "uv"];
+
+/**
+ * Poses the model at each of the given clip times and calls back, so an
+ * effect can learn where its emitters were before the time it is asked for.
+ */
+export type PoseSampler = (
+	times: number[],
+	visit: (time: number) => void,
+) => void;
+
+/** Emitter positions are kept this many times a second of the effect. */
+const PATH_RATE = 30;
+/** A step forward longer than this is a seek: the path between is asked for. */
+const SEEK = 0.1;
+
+const scratch = new Matrix4();
+const inverse = new Matrix4();
+const turn = new Quaternion();
+const upright = new Quaternion();
+
+/** One effect on its mount, for one clip. */
+class Instance {
+	readonly play: FxPlay;
+	readonly mount: Object3D;
+	private readonly content: Object3D;
+	/** Mirrored group on the mount: everything inside is in the game's space. */
+	readonly holder = new Group();
+	/** Particles that stay in the scene, under the rig's mirrored root. */
+	readonly loose = new Group();
+	private readonly draws: Draw[] = [];
+	private time = 0;
+	/**
+	 * Where each emitter stood, per `PATH_RATE` tick of the effect's time:
+	 * sixteen numbers per draw. A clip moves its nodes the same way each
+	 * time, so a tick is recorded once.
+	 */
+	private readonly path = new Map<number, Float32Array>();
+
+	constructor(
+		template: Template,
+		play: FxPlay,
+		mount: Object3D,
+		content: Object3D,
+	) {
+		this.play = play;
+		this.mount = mount;
+		this.content = content;
+		this.holder.name = `fx:${template.doc.name}`;
+		this.holder.scale.set(-1, 1, 1);
+		this.holder.visible = false;
+		this.loose.visible = false;
+		const placed = new Group();
+		const { pos, rot } = play.offset ?? { pos: null, rot: null };
+		if (pos) placed.position.set(...pos);
+		if (rot) {
+			const rad = Math.PI / 180;
+			// Unity turns about Z, then X, then Y.
+			placed.setRotationFromEuler(
+				new Euler(rot[0] * rad, rot[1] * rad, rot[2] * rad, "YXZ"),
+			);
+		}
+		this.holder.add(placed);
+		const nodes = template.doc.nodes.map((n) => {
+			const node = new Object3D();
+			node.name = n.name;
+			node.position.set(...n.t);
+			node.quaternion.set(...n.r);
+			node.scale.set(...n.s);
+			return node;
+		});
+		template.doc.nodes.forEach((n, i) => {
+			(n.parent === null ? placed : (nodes[n.parent] ?? placed)).add(nodes[i]);
+		});
+		const sims = template.doc.systems.map((system) =>
+			nodeActive(template.doc.nodes, system.node) && nodes[system.node]
+				? new ParticleSim(system)
+				: null,
+		);
+		template.doc.systems.forEach((system, i) => {
+			const sim = sims[i];
+			if (!sim) return;
+			for (const sub of system.subEmitters ?? []) {
+				const child = sub.system === null ? null : sims[sub.system];
+				if (!child || child === sim) continue;
+				child.isSub = true;
+				sim.subs.push({ sim: child, type: sub.type });
+			}
+		});
+		template.doc.systems.forEach((system, i) => {
+			const sim = sims[i];
+			if (!sim) return;
+			const node = nodes[system.node];
+			const shown = system.renderer?.m_Enabled !== false;
+			const particles = shown ? particleMesh(template, sim, system) : null;
+			const trailData = shown && system.TrailModule ? trailBuffers(sim) : null;
+			const trail = trailData ? trailMesh(template, system, trailData) : null;
+			if (particles) (sim.world ? this.loose : node).add(particles);
+			if (trail) (trailInWorld(sim) ? this.loose : node).add(trail);
+			for (const mesh of [particles, trail]) {
+				if (!mesh) continue;
+				mesh.frustumCulled = false;
+				// An empty box: nothing frames the view on an effect.
+				mesh.geometry.boundingBox = new Box3();
+				markHelper(mesh);
+			}
+			this.draws.push({ sim, node, particles, trail, trailData });
+		});
+		// Systems others emit into step after the ones that feed them.
+		this.draws.sort((a, b) => Number(a.sim.isSub) - Number(b.sim.isSub));
+		mount.add(this.holder);
+	}
+
+	/** Records where every emitter stands now, as the effect's `tick`. */
+	private record(tick: number, root: Object3D): void {
+		let at = this.path.get(tick);
+		if (!at) {
+			at = new Float32Array(this.draws.length * 16);
+			this.path.set(tick, at);
+		}
+		if (!this.play.turns) this.keepUpright();
+		inverse.copy(root.matrixWorld).invert();
+		this.draws.forEach((draw, i) => {
+			draw.node.updateWorldMatrix(true, false);
+			scratch.multiplyMatrices(inverse, draw.node.matrixWorld);
+			at.set(scratch.elements, i * 16);
+		});
+	}
+
+	/** Keeps the scene's orientation whatever the mount does. */
+	private keepUpright(): void {
+		this.mount.getWorldQuaternion(turn).invert();
+		this.holder.quaternion.copy(
+			turn.multiply(this.content.getWorldQuaternion(upright)),
+		);
+	}
+
+	/** Steps to `time` of the clip; false when the effect does not show. */
+	update(time: number, root: Object3D, sample: PoseSampler | null): boolean {
+		const content = this.content;
+		const at = effectTime(this.play.plays, time);
+		let shown = at !== null;
+		for (let o: Object3D | null = this.mount; shown && o; o = o.parent) {
+			if (!o.visible) shown = false;
+			if (o === content) break;
+		}
+		this.holder.visible = shown;
+		this.loose.visible = shown;
+		if (!at || !shown) {
+			this.time = Number.POSITIVE_INFINITY;
+			return false;
+		}
+		let from = this.time;
+		if (at.time < this.time - 1e-6 || at.time - this.time > CATCH_UP) {
+			from = Math.max(0, at.time - CATCH_UP);
+			for (const draw of this.draws) draw.sim.restart(from);
+		}
+		if (sample && at.time - from > SEEK) {
+			// A seek: ask where the emitters were on the way here.
+			const started = time - at.time;
+			const ticks: number[] = [];
+			const last = Math.floor(at.time * PATH_RATE);
+			for (let tick = Math.ceil(from * PATH_RATE); tick < last; tick++) {
+				if (!this.path.has(tick)) ticks.push(tick);
+			}
+			sample(
+				ticks.map((tick) => started + tick / PATH_RATE),
+				(clipTime) =>
+					this.record(Math.round((clipTime - started) * PATH_RATE), root),
+			);
+		}
+		this.time = at.time;
+		const now = Math.floor(at.time * PATH_RATE);
+		this.record(now, root);
+		this.draws.forEach((draw, i) => {
+			const stood = (simTime: number): ArrayLike<number> => {
+				const tick = Math.min(now, Math.floor(simTime * PATH_RATE));
+				const at = this.path.get(tick) ?? this.path.get(now);
+				return (at as Float32Array).subarray(i * 16, i * 16 + 16);
+			};
+			const here = stood(at.time);
+			draw.sim.advance(at.time, stood, at.emitting);
+			if (draw.particles) {
+				const geometry = draw.particles.geometry;
+				geometry.instanceCount = draw.sim.count;
+				for (const name of PARTICLE_ATTRIBUTES) {
+					geometry.getAttribute(name).needsUpdate = true;
+				}
+				draw.particles.visible = draw.sim.count > 0;
+				draw.particles.material.uniforms.uTime.value = at.time;
+			}
+			if (draw.trail && draw.trailData) {
+				const count = buildTrails(draw.sim, draw.trailData, here);
+				const geometry = draw.trail.geometry;
+				geometry.setDrawRange(0, count);
+				for (const name of TRAIL_ATTRIBUTES) {
+					geometry.getAttribute(name).needsUpdate = true;
+				}
+				if (geometry.index) geometry.index.needsUpdate = true;
+				draw.trail.visible = count > 0;
+				draw.trail.material.uniforms.uTime.value = at.time;
+			}
+		});
+		return true;
+	}
+
+	hide(): void {
+		this.holder.visible = false;
+		this.loose.visible = false;
+		this.time = Number.POSITIVE_INFINITY;
+	}
+
+	dispose(): void {
+		this.holder.parent?.remove(this.holder);
+		this.loose.parent?.remove(this.loose);
+		for (const draw of this.draws) {
+			for (const mesh of [draw.particles, draw.trail]) {
+				if (!mesh) continue;
+				mesh.geometry.dispose();
+				mesh.material.dispose();
+			}
+		}
+	}
+}
+
+/** The effects of one model's clips. Dispose before the model goes away. */
+export class EffectsRig {
+	readonly warnings: string[] = [];
+	private readonly content: Object3D;
+	/** Mirrored root for particles that stay in the scene. */
+	private readonly root = new Group();
+	private templates: Template[] = [];
+	private byClip = new Map<string, Instance[]>();
+	private active: Instance[] = [];
+	private disposed = false;
+
+	constructor(content: Object3D) {
+		this.content = content;
+		this.root.name = "fx:scene";
+		this.root.scale.set(-1, 1, 1);
+	}
+
+	/**
+	 * Loads the effects `table` lists per clip file and hangs each on what
+	 * `mountOf` finds for it. Resolves even when some files fail.
+	 */
+	async load(
+		table: Record<string, FxPlay[]>,
+		urlOf: (file: string) => string,
+		mountOf: (play: FxPlay) => Object3D | null,
+		signal: AbortSignal,
+	): Promise<void> {
+		const files = new Set<string>();
+		for (const plays of Object.values(table)) {
+			for (const play of plays) files.add(play.effect);
+		}
+		const loaded = new Map<string, Template>();
+		let failed = 0;
+		await Promise.all(
+			[...files].map((file) =>
+				loadTemplate(urlOf(file), signal).then(
+					(template) => {
+						if (template) loaded.set(file, template);
+						else failed++;
+					},
+					(error: unknown) => {
+						if (signal.aborted) throw error;
+						failed++;
+					},
+				),
+			),
+		);
+		this.templates = [...loaded.values()];
+		if (signal.aborted || this.disposed) {
+			this.dispose();
+			return;
+		}
+		if (failed) this.warnings.push(`${failed} effect(s) couldn't be loaded.`);
+		let unmounted = 0;
+		this.content.add(this.root);
+		for (const [clip, plays] of Object.entries(table)) {
+			const instances: Instance[] = [];
+			for (const play of plays) {
+				const template = loaded.get(play.effect);
+				if (!template) continue;
+				const mount = mountOf(play);
+				if (!mount) {
+					unmounted++;
+					continue;
+				}
+				const instance = new Instance(template, play, mount, this.content);
+				this.root.add(instance.loose);
+				instances.push(instance);
+			}
+			if (instances.length) this.byClip.set(clip, instances);
+		}
+		if (unmounted) {
+			this.warnings.push(`${unmounted} effect(s) have nothing to ride on.`);
+		}
+	}
+
+	/** Steps the effects of `clip` to `time`; true when any shows or stopped showing. */
+	update(
+		clip: string | null,
+		time: number,
+		enabled: boolean,
+		sample: PoseSampler | null = null,
+	): boolean {
+		if (this.disposed) return false;
+		const next = (enabled && clip && this.byClip.get(clip)) || [];
+		let changed = false;
+		for (const instance of this.active) {
+			if (!next.includes(instance)) {
+				instance.hide();
+				changed = true;
+			}
+		}
+		this.active = next;
+		if (!next.length) return changed;
+		this.content.updateWorldMatrix(true, false);
+		this.root.updateWorldMatrix(false, false);
+		for (const instance of next) {
+			if (instance.update(time, this.root, sample)) changed = true;
+		}
+		return changed;
+	}
+
+	dispose(): void {
+		this.disposed = true;
+		for (const instances of this.byClip.values()) {
+			for (const instance of instances) instance.dispose();
+		}
+		this.byClip.clear();
+		this.active = [];
+		this.root.parent?.remove(this.root);
+		for (const template of this.templates) disposeTemplate(template);
+		this.templates = [];
+	}
+}

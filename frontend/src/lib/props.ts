@@ -7,6 +7,7 @@
  *
  * Tracks are step functions `[[time, 0|1], …]` in clip seconds (1 = shown).
  */
+import { type FxPlay, parseFxTable } from "@/lib/fx/effect";
 
 export type VisibilityTrack = [number, number][];
 
@@ -74,6 +75,8 @@ export interface DecoIndex {
 	 * is asked before its clip.
 	 */
 	states: Record<string, DecoClipTracks> | null;
+	/** Particle effects per clip file. */
+	fx: Record<string, FxPlay[]>;
 }
 
 function num(value: unknown): number | undefined {
@@ -169,6 +172,7 @@ export function parseDecoIndex(json: unknown): DecoIndex | null {
 		items,
 		clips: decoTable(r.clips) ?? {},
 		states: decoTable(r.states),
+		fx: parseFxTable(r.fx),
 	};
 }
 

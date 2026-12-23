@@ -1,0 +1,275 @@
+/**
+ * What an exported effect (`fx-<name>.glb`, see
+ * `backend/src/extraction/rig/effects.rs`) holds and when a clip plays it:
+ * called by `components/studio/fx/effects-rig.ts` and `lib/props.ts`. The
+ * material half reads the game's effect shader settings by their names.
+ */
+import type { SystemDoc } from "@/lib/fx/sim";
+
+export interface EffectNode {
+	name: string;
+	parent: number | null;
+	active: boolean;
+	t: [number, number, number];
+	r: [number, number, number, number];
+	s: [number, number, number];
+}
+
+export interface EffectTexture {
+	/** Index into the GLB's textures; null when its pixels were not exported. */
+	texture: number | null;
+	name: string;
+	/** Unity's wrap along U and V: 0 repeat, 1 clamp, 2 mirror, 3 mirror once. */
+	wrap?: [number, number] | null;
+	scale?: { x: number; y: number };
+	offset?: { x: number; y: number };
+}
+
+export interface EffectMaterial {
+	name: string;
+	shader: string;
+	keywords: string[];
+	queue: number;
+	floats: Record<string, number>;
+	colors: Record<string, [number, number, number, number]>;
+	textures: Record<string, EffectTexture>;
+}
+
+export interface EffectDoc {
+	format: number;
+	name: string;
+	nodes: EffectNode[];
+	systems: SystemDoc[];
+	materials: EffectMaterial[];
+}
+
+/** The effect a GLB's `asset.extras` carries; null when it is not one this player reads. */
+export function parseEffect(json: unknown): EffectDoc | null {
+	const effect = (json as { asset?: { extras?: { effect?: EffectDoc } } })
+		?.asset?.extras?.effect;
+	if (!effect || effect.format !== 1) return null;
+	if (!Array.isArray(effect.nodes) || !Array.isArray(effect.systems)) {
+		return null;
+	}
+	return { ...effect, materials: effect.materials ?? [] };
+}
+
+/** Whether a node and everything above it is switched on. */
+export function nodeActive(nodes: EffectNode[], index: number): boolean {
+	let at: number | null = index;
+	for (let guard = 0; at !== null && guard <= nodes.length; guard++) {
+		const node: EffectNode | undefined = nodes[at];
+		if (!node?.active) return false;
+		at = node.parent;
+	}
+	return at === null;
+}
+
+// ------------------------------------------------------------- plays
+
+/** One effect a clip of the character plays. */
+export interface FxPlay {
+	/** The effect's file, beside the index. */
+	effect: string;
+	/** Seconds of the clip it runs over; an open end runs to the clip's. */
+	plays: [number, number | null][];
+	/** The prop (`n`) it rides on; null for the character. */
+	on: number | null;
+	/** Node of what it rides on; empty = its root. */
+	mount: string;
+	/** Whether it turns with its mount. */
+	turns: boolean;
+	/** Unity-space position and Euler degrees on the mount. */
+	offset: {
+		pos: [number, number, number] | null;
+		rot: [number, number, number] | null;
+	} | null;
+}
+
+const num = (v: unknown): number | null =>
+	typeof v === "number" && Number.isFinite(v) ? v : null;
+
+function vec3(v: unknown): [number, number, number] | null {
+	if (!Array.isArray(v) || v.length < 3) return null;
+	const out = v.slice(0, 3).map(num);
+	return out.every((n) => n !== null)
+		? (out as [number, number, number])
+		: null;
+}
+
+/** The `fx` table of a deco index: effects per clip file. */
+export function parseFxTable(raw: unknown): Record<string, FxPlay[]> {
+	const table: Record<string, FxPlay[]> = {};
+	if (!raw || typeof raw !== "object") return table;
+	for (const [clip, list] of Object.entries(raw as Record<string, unknown>)) {
+		if (!Array.isArray(list)) continue;
+		const plays: FxPlay[] = [];
+		for (const entry of list) {
+			const e = (entry ?? {}) as Record<string, unknown>;
+			if (typeof e.effect !== "string" || !e.effect) continue;
+			const windows: [number, number | null][] = [];
+			for (const w of Array.isArray(e.plays) ? e.plays : []) {
+				const from = Array.isArray(w) ? num(w[0]) : null;
+				if (from === null) continue;
+				windows.push([from, num((w as unknown[])[1])]);
+			}
+			if (!windows.length) continue;
+			windows.sort((a, b) => a[0] - b[0]);
+			const offset = (e.offset ?? null) as Record<string, unknown> | null;
+			plays.push({
+				effect: e.effect,
+				plays: windows,
+				on: num(e.on),
+				mount: typeof e.mount === "string" ? e.mount : "",
+				turns: e.turns !== false,
+				offset: offset
+					? { pos: vec3(offset.pos), rot: vec3(offset.rot) }
+					: null,
+			});
+		}
+		if (plays.length) table[clip] = plays;
+	}
+	return table;
+}
+
+/**
+ * Where an effect is at `time` of the clip: seconds since it started and
+ * whether it still emits (past its window, what lives dies out). Null
+ * before it first starts.
+ */
+export function effectTime(
+	plays: [number, number | null][],
+	time: number,
+): { time: number; emitting: boolean } | null {
+	let current: [number, number | null] | null = null;
+	for (const window of plays) {
+		if (window[0] <= time) current = window;
+	}
+	if (!current) return null;
+	return {
+		time: time - current[0],
+		emitting: current[1] === null || time < current[1],
+	};
+}
+
+// ------------------------------------------------------------- material
+
+/** What a sampled texture is for. */
+export type SampleUse = "disturb" | "mask" | "blend" | "dissolve" | "other";
+
+/** How each of an effect's textures wraps, by its index in the file. */
+export function textureWraps(doc: EffectDoc): Map<number, [number, number]> {
+	const wraps = new Map<number, [number, number]>();
+	for (const material of doc.materials) {
+		for (const entry of Object.values(material.textures ?? {})) {
+			if (entry.texture === null || entry.texture === undefined) continue;
+			if (Array.isArray(entry.wrap)) wraps.set(entry.texture, entry.wrap);
+		}
+	}
+	return wraps;
+}
+
+export interface SampleParams {
+	/** Slot name in the material's textures. */
+	slot: string;
+	use: SampleUse;
+	/** 0 first UV, 1 second UV, 2 polar, 3 screen. */
+	uvSet: number;
+	/** Scroll a second, and scroll per unit of the particle's custom data. */
+	speed: [number, number, number, number];
+	/** Whether its brightness (not its alpha) is what counts. */
+	asAlpha: boolean;
+}
+
+export interface MaterialParams {
+	/** 0 alpha, 1 additive, 2 multiply; all drawn premultiplied. */
+	blend: 0 | 1 | 2;
+	/** Unity's cull: 0 neither side, 1 back, 2 front. */
+	cull: number;
+	depthWrite: boolean;
+	depthTest: boolean;
+	queue: number;
+	tint: [number, number, number, number];
+	intensity: number;
+	alpha: number;
+	/** Whether the main texture's brightness is its alpha. */
+	mainAsAlpha: boolean;
+	mainUvSet: number;
+	mainSpeed: [number, number, number, number];
+	/** Row-major 2x2 the main UV turns by, about its centre. */
+	mainRotate: [number, number, number, number];
+	disturb: [number, number];
+	/** The colour a blend texture lays over the main one, or null without one. */
+	blendTint: [number, number, number, number] | null;
+	/** How hard a dissolve texture's edge is and where it starts, or null. */
+	dissolve: { sharp: number; offset: number } | null;
+	samples: SampleParams[];
+}
+
+// The first four sample slots and the last two number their uses differently.
+const USES_A: SampleUse[] = [
+	"disturb",
+	"other",
+	"other",
+	"mask",
+	"blend",
+	"dissolve",
+];
+const USES_B: SampleUse[] = [
+	"other",
+	"other",
+	"mask",
+	"blend",
+	"other",
+	"dissolve",
+];
+
+/** The settings of the game's effect shader this player draws with. */
+export function materialParams(m: EffectMaterial): MaterialParams {
+	const f = (name: string, fallback: number) => m.floats[name] ?? fallback;
+	const c = (name: string): [number, number, number, number] =>
+		m.colors[name] ?? [0, 0, 0, 0];
+	const samples: SampleParams[] = [];
+	for (let i = 0; i < 6; i++) {
+		if (!m.keywords.includes(`_SAMPLE_TEX${i}`)) continue;
+		if (!m.textures[`_SampleTex${i}`]) continue;
+		const use = (i < 4 ? USES_A : USES_B)[f(`_SampleTex${i}Use`, -1)];
+		if (!use || use === "other") continue;
+		samples.push({
+			slot: `_SampleTex${i}`,
+			use,
+			uvSet: f(`_SampleTex${i}UVSet`, 0),
+			speed: c(`_SampleTex${i}UVSpeed`),
+			asAlpha: f(`_UseSampleTex${i}AsAlpha`, 1) !== 0,
+		});
+	}
+	const mode = f("_BlendMode", 0);
+	const disturbs = f("_MainTexUseDisturb", 0) !== 0;
+	return {
+		blend: mode === 1 ? 1 : mode === 2 ? 2 : 0,
+		cull: f("_CullMode", 0),
+		depthWrite: f("_ZWrite", 0) !== 0 && f("_SurfaceType", 1) === 0,
+		depthTest: f("_DisableZTest", 0) === 0,
+		queue: m.queue,
+		tint: m.colors._TintColor ?? [1, 1, 1, 1],
+		intensity: f("_TintColorIntensity", 1),
+		alpha: f("_TintColorAlpha", 1),
+		mainAsAlpha: f("_UseMainTexAsAlpha", 0) !== 0,
+		mainUvSet: f("_MainUVSet", 0),
+		mainSpeed: c("_MainTexUVSpeed"),
+		mainRotate: m.colors._MainTexUVRotateMat ?? [1, 0, 0, 1],
+		disturb: disturbs
+			? [f("_DisturbUIntensity1", 0), f("_DisturbVIntensity1", 0)]
+			: [0, 0],
+		blendTint:
+			f("_UseBlend", 0) !== 0 ? (m.colors._BlendTint ?? [1, 1, 1, 1]) : null,
+		dissolve:
+			f("_UseDissolve", 0) !== 0
+				? {
+						sharp: f("_DissolveEdgeSharp", 1),
+						offset: f("_DissolveScheduleOffset", 0),
+					}
+				: null,
+		samples,
+	};
+}
