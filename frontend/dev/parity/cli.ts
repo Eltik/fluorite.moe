@@ -129,6 +129,9 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 	let local = 0;
 	if (o.files) {
 		const root = o.files;
+		if (!existsSync(root) || !statSync(root).isDirectory()) {
+			throw new Error(`ours: --files ${root} is not a folder`);
+		}
 		await page.route(
 			(url) => modelFilePath(url.href) !== null,
 			(route) => {
@@ -180,7 +183,9 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			);
 		}
 		if (o.files && local === 0) {
-			throw new Error("ours: the page asked for no file that --files holds");
+			console.warn(
+				"ours: the page asked for no file that --files holds, so this is the published character",
+			);
 		}
 		if (tweak && pass !== "parts") await page.evaluate(tweak);
 		// Textures decode and shaders compile for a few frames after the pose lands.
