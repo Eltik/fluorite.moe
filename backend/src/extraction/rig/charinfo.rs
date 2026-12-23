@@ -1402,11 +1402,6 @@ pub fn character(
     out
 }
 
-/// Deco props: `{"format": 1, "id", "items": [{"n", "prefab", "file", "mount", "kind": "deco"}],
-/// "clips": {clipFile: {"<n>": {"visible": {"<node path>": [[t, 0|1]]}, "clip", "loop"}}},
-/// "states": {state: {"<n>": …}}}` (`clip` and `loop` are added by [`attach_prop_clips`] once
-/// the prop's clips are written). `states` is what a prop does in each state of the
-/// character's controller; `clips` is the same by character clip, for a clip played outside
 /// The character's menu clips, as the props are matched against them.
 struct MenuClips<'a> {
     /// Clip file → its clip and the state that speaks for it.
@@ -1415,6 +1410,11 @@ struct MenuClips<'a> {
     states: &'a BTreeMap<String, String>,
 }
 
+/// Deco props: `{"format": 1, "id", "items": [{"n", "prefab", "file", "mount", "kind": "deco"}],
+/// "clips": {clipFile: {"<n>": {"visible": {"<node path>": [[t, 0|1]]}, "clip", "loop"}}},
+/// "states": {state: {"<n>": …}}}` (`clip` and `loop` are added by [`attach_prop_clips`] once
+/// the prop's clips are written). `states` is what a prop does in each state of the
+/// character's controller; `clips` is the same by character clip, for a clip played outside
 /// the menu, taken from the state that speaks for the clip.
 fn deco(
     src: &mut CabSource,
