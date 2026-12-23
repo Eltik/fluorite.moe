@@ -36,6 +36,9 @@ pub struct Attachment {
     pub mount: i64,
     /// Its place among the perform's temporary objects, which effects refer to.
     pub index: usize,
+    /// When it lets go of its mount (`detachAttach`) and stays where it is while the
+    /// character moves on, in seconds.
+    pub free: Option<f64>,
 }
 
 /// One particle effect of a perform (`effects[i].effectPath`, an effect prefab's name).
@@ -114,6 +117,7 @@ pub fn parse(name: &str, config: &Value) -> Option<Perform> {
         let mut windows: Vec<(f64, f64)> = Vec::new();
         let mut hides: Vec<f64> = Vec::new();
         let mut mount = 0;
+        let mut free: Option<f64> = None;
         for a in actions
             .iter()
             .filter(|a| of(a, "ObjectShowActData"))
@@ -129,6 +133,10 @@ pub fn parse(name: &str, config: &Value) -> Option<Perform> {
                 };
                 windows.push((at, end));
                 mount = int(a, "mountPoint");
+                if a.get("detachAttach").and_then(Value::as_bool) == Some(true) {
+                    let lets_go = at + num(a, "detachAttachTime").max(0.0);
+                    free = Some(free.map_or(lets_go, |f| f.min(lets_go)));
+                }
             } else {
                 hides.push(at);
             }
@@ -149,6 +157,7 @@ pub fn parse(name: &str, config: &Value) -> Option<Perform> {
             state,
             mount,
             index: i,
+            free,
         });
     }
     let effects = effects(config, &actions);
@@ -569,10 +578,32 @@ mod tests {
         assert_eq!(a.shown, vec![[0.0, 1.0], [16.667, 0.0]]);
         assert_eq!(a.state, Some(("SitSp".into(), 0.0)));
         assert_eq!(a.mount, 0);
+        assert_eq!(a.free, None);
         let b = &p.attachments[1];
         assert_eq!(b.shown, vec![[0.0, 0.0], [1.5, 1.0], [3.5, 0.0]]);
         assert_eq!(b.state, Some(("Hold".into(), 1.5)));
         assert_eq!(b.mount, 63);
+    }
+
+    #[test]
+    fn an_object_that_lets_go_of_its_mount_says_when() {
+        let lets_go = |delay: f64, detach: bool, after: f64| {
+            json!({"$type": "ObjectShowActData", "actorIndex": 0, "delay": delay,
+                "duration": 4.633, "show": true, "mountPoint": 0,
+                "detachAttach": detach, "detachAttachTime": after})
+        };
+        let free = |actions: Value| {
+            let config = json!({
+                "tmpObjects": [{"tmpObjectPath": "Weapons/wpn_misc_0065"}],
+                "endActions": actions,
+            });
+            parse("X_SpdashL", &config).unwrap().attachments[0].free
+        };
+        assert_eq!(free(json!([lets_go(0.0, true, 3.333)])), Some(3.333));
+        // Counted from when it is shown.
+        assert_eq!(free(json!([lets_go(1.0, true, 3.333)])), Some(4.333));
+        // A time alone is not the switch.
+        assert_eq!(free(json!([lets_go(0.0, false, 2.2833)])), None);
     }
 
     #[test]

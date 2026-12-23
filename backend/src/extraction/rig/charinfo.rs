@@ -1631,7 +1631,7 @@ fn perform_clips(
 /// the clips its performs play over: `clips.<file>.<n>` holds `"shown"` (a step track of the
 /// whole prop) and, when its own clip does not start with the character's, `"at"` (seconds
 /// into the character's clip; below zero when it began in the clip before, see
-/// [`perform_clips`]).
+/// [`perform_clips`]) and, when it lets go of its mount there, `"free"` (seconds).
 ///
 /// The performs' particle effects go in beside them: `fx.<file>` lists what plays over a
 /// clip, `{"effect": "fx-<name>.glb", "plays": [[from, to|null]], "on": <n>|null, "mount":
@@ -1863,6 +1863,11 @@ fn attachments(
                 let at = round4(at - already);
                 if at != 0.0 {
                     entry.insert("at".into(), json!(at));
+                }
+                // One that let go in the clip before is taken as letting go as this starts:
+                // how far the character left it behind by then is not known here.
+                if let Some(free) = att.free {
+                    entry.insert("free".into(), json!(round4(free - already).max(0.0)));
                 }
                 per_clip
                     .entry(file.clone())
