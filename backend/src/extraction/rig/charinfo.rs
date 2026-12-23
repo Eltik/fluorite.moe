@@ -1118,6 +1118,51 @@ fn node_paths(src: &CabSource, file: usize, root_go: i64) -> HashMap<u32, String
 /// A prop GLB: file name (`<n>.glb`) and bytes.
 pub type PropGlb = (String, Vec<u8>);
 
+/// What a prop's own Animator plays while the character plays its menu clips. A prop
+/// with no mount point (a companion beside the character) is placed by these clips alone.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PropClips {
+    /// The prop's number in the index.
+    pub n: usize,
+    /// The prop's GLB, beside the index.
+    pub glb: String,
+    /// `(container, cab, path_id)` of each distinct clip, as [`super::clips::EntityJob`] takes them.
+    pub sources: Vec<(String, String, i64)>,
+    /// Character clip file → name of the prop's clip in the same state.
+    pub by_menu_clip: BTreeMap<String, String>,
+}
+
+/// Name the written file of each prop clip in a deco index: `clips.<character clip>.<n>`
+/// gains `"clip"` (a path beside the index) and `"loop"`. `written` maps a prop clip's name
+/// to its file below `dir` and whether it loops; clips that were not written are left out.
+pub fn attach_prop_clips(
+    index: &mut Value,
+    prop: &PropClips,
+    dir: &str,
+    written: &HashMap<String, (String, bool)>,
+) {
+    let Some(clips) = index.get_mut("clips").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for (menu_clip, name) in &prop.by_menu_clip {
+        let Some((file, looping)) = written.get(name) else {
+            continue;
+        };
+        let per_item = clips
+            .entry(menu_clip.clone())
+            .or_insert_with(|| json!({}))
+            .as_object_mut();
+        let Some(per_item) = per_item else { continue };
+        let item = per_item
+            .entry(prop.n.to_string())
+            .or_insert_with(|| json!({"visible": {}}));
+        if let Some(item) = item.as_object_mut() {
+            item.insert("clip".into(), json!(format!("{dir}/{file}")));
+            item.insert("loop".into(), json!(looping));
+        }
+    }
+}
+
 /// Everything written for one operator.
 #[derive(Debug, Default)]
 pub struct CharacterData {
@@ -1127,6 +1172,8 @@ pub struct CharacterData {
     pub weapon: Option<Value>,
     /// `charinfo/deco/<id>/index.json` and its prop GLBs.
     pub deco: Option<(Value, Vec<PropGlb>)>,
+    /// The props' own clips, for the caller to write (see [`attach_prop_clips`]).
+    pub prop_clips: Vec<PropClips>,
     pub warnings: Vec<String>,
 }
 
@@ -1300,7 +1347,7 @@ pub fn character(
         })
         .collect();
     if !deco_items.is_empty() {
-        out.deco = Some(deco(
+        let (index, glbs, prop_clips) = deco(
             src,
             ctx,
             id,
@@ -1308,14 +1355,17 @@ pub fn character(
             &clip_files,
             clips,
             &mut out.warnings,
-        ));
+        );
+        out.deco = Some((index, glbs));
+        out.prop_clips = prop_clips;
     }
     out.menu = Some(menu);
     out
 }
 
 /// Deco props: `{"format": 1, "id", "items": [{"n", "prefab", "file", "mount", "kind": "deco"}],
-/// "clips": {clipFile: {"<n>": {"visible": {"<node path>": [[t, 0|1]]}}}}}`.
+/// "clips": {clipFile: {"<n>": {"visible": {"<node path>": [[t, 0|1]]}, "clip", "loop"}}}}`
+/// (`clip` and `loop` are added by [`attach_prop_clips`] once the prop's clips are written).
 fn deco(
     src: &mut CabSource,
     ctx: &Context<'_>,
@@ -1324,13 +1374,15 @@ fn deco(
     menu_clips: &BTreeMap<String, (ObjRef, String)>,
     clips: &ClipIndex,
     warnings: &mut Vec<String>,
-) -> (Value, Vec<(String, Vec<u8>)>) {
+) -> (Value, Vec<PropGlb>, Vec<PropClips>) {
     let mut out_items = Vec::new();
     let mut glbs = Vec::new();
+    let mut prop_clips = Vec::new();
     let mut per_clip: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     for (i, (prefab, mount)) in items.iter().enumerate() {
         let n = i + 1;
         let container = format!("{DECO_DIR}{}.prefab", prefab.to_ascii_lowercase());
+        let mut glb_name = None;
         let mut item = Map::new();
         item.insert("n".into(), json!(n));
         item.insert("prefab".into(), json!(prefab));
@@ -1365,6 +1417,7 @@ fn deco(
                 let name = format!("{n}.glb");
                 item.insert("file".into(), json!(name));
                 item.insert("meshes".into(), json!(r.stats.meshes));
+                glb_name = Some(name.clone());
                 glbs.push((name, r.glb));
             }
             Ok(_) => {
@@ -1394,10 +1447,30 @@ fn deco(
             out_items.push(Value::Object(item));
             continue;
         };
+        let mut own = PropClips {
+            n,
+            glb: glb_name.unwrap_or_default(),
+            ..PropClips::default()
+        };
         for (clip_file, (_, state)) in menu_clips {
             let Some(deco_clip) = deco_ctrl.state_clips.get(state) else {
                 continue;
             };
+            // Only clips that move the prop: the plain ones switch it on or off.
+            if let Some(value) = deco_ctrl.clip_values.get(deco_clip)
+                && super::anim::decode_clip(value).is_ok()
+                && let Some(name) = value.get("m_Name").and_then(Value::as_str)
+            {
+                own.by_menu_clip.insert(clip_file.clone(), name.to_string());
+                let source = (
+                    container.clone(),
+                    src.files.files[deco_clip.file].cab.clone(),
+                    deco_clip.path_id,
+                );
+                if !own.sources.contains(&source) {
+                    own.sources.push(source);
+                }
+            }
             let curves = match clip_curves(&deco_ctrl, *deco_clip) {
                 Ok(c) => c,
                 Err(e) => {
@@ -1421,6 +1494,9 @@ fn deco(
                 .or_default()
                 .insert(n.to_string(), json!({"visible": visible}));
         }
+        if !own.glb.is_empty() && !own.sources.is_empty() {
+            prop_clips.push(own);
+        }
         out_items.push(Value::Object(item));
     }
     let index = json!({
@@ -1429,7 +1505,7 @@ fn deco(
         "items": out_items,
         "clips": per_clip,
     });
-    (index, glbs)
+    (index, glbs, prop_clips)
 }
 
 #[cfg(test)]
@@ -1633,6 +1709,45 @@ mod tests {
         ];
         let keys = streamed_keys(&words);
         assert_eq!(keys[&0], vec![(0.0, 0.0), (0.5, 1.0)]);
+    }
+
+    #[test]
+    fn prop_clips_are_named_in_the_index() {
+        let mut index = json!({"format": 1, "id": "chr_0025_ardelia", "items": [], "clips": {
+            "loop.glb": {"1": {"visible": {"Mesh_all": [[0.0, 1.0]]}}},
+        }});
+        let prop = PropClips {
+            n: 1,
+            glb: "1.glb".into(),
+            sources: vec![],
+            by_menu_clip: BTreeMap::from([
+                ("loop.glb".to_string(), "A_sheep_loop".to_string()),
+                ("start.glb".to_string(), "A_sheep_start".to_string()),
+                ("skill.glb".to_string(), "A_sheep_unwritten".to_string()),
+            ]),
+        };
+        let written = HashMap::from([
+            (
+                "A_sheep_loop".to_string(),
+                ("a_sheep_loop.glb".to_string(), true),
+            ),
+            (
+                "A_sheep_start".to_string(),
+                ("a_sheep_start.glb".to_string(), false),
+            ),
+        ]);
+        attach_prop_clips(&mut index, &prop, "clips/1", &written);
+        // An existing entry keeps its visibility tracks.
+        assert_eq!(
+            index["clips"]["loop.glb"]["1"],
+            json!({"visible": {"Mesh_all": [[0.0, 1.0]]}, "clip": "clips/1/a_sheep_loop.glb", "loop": true})
+        );
+        assert_eq!(
+            index["clips"]["start.glb"]["1"],
+            json!({"visible": {}, "clip": "clips/1/a_sheep_start.glb", "loop": false})
+        );
+        // A clip that was not written names nothing.
+        assert!(index["clips"].get("skill.glb").is_none());
     }
 
     #[test]
