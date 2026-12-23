@@ -350,6 +350,98 @@ fn bc5_normal_maps_get_reconstructed_z() {
     assert!(normal_map(&img, "BC7").is_none());
 }
 
+/// Checks an export made by `endfield-models clips` and then `charinfo` (with the perform
+/// configs): the steps between a clip's events and what a perform brings out are only run
+/// by the binary, against game data.
+///
+/// `RIG_FIXTURE_MODELS=<models dir> cargo test --features acl -- --ignored exported_performs`
+#[test]
+#[ignore = "needs an export (endfield-models clips, then charinfo) in RIG_FIXTURE_MODELS"]
+fn exported_performs_follow_their_clips_events() {
+    use serde_json::Value;
+    let Ok(models) = std::env::var("RIG_FIXTURE_MODELS") else {
+        eprintln!("RIG_FIXTURE_MODELS not set");
+        return;
+    };
+    let models = std::path::PathBuf::from(models);
+    let read = |path: std::path::PathBuf| -> Value {
+        serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")))
+            .unwrap()
+    };
+    let end = "a_actor_minghe_sprint_dash_sp_l_end.glb";
+
+    let clips = read(models.join("clips/operator/chr_0037_minghe/index.json"));
+    let entry = clips
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["file"] == end)
+        .expect("the end clip is exported");
+    let fired = |name: &str| {
+        entry["events"]
+            .as_array()
+            .and_then(|events| events.iter().find(|e| e[1] == name))
+            .and_then(|e| e[0].as_f64())
+            .unwrap_or_else(|| panic!("the end clip fires {name}"))
+    };
+    let (dash_end, detach, broke) = (fired("DashEnd"), fired("HorseDetach"), fired("HorseBreak"));
+
+    let deco = read(models.join("charinfo/deco/chr_0037_minghe/index.json"));
+    let plays = |effect: &str| -> Vec<(f64, Option<f64>)> {
+        deco["fx"][end]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["effect"].as_str().is_some_and(|f| f.ends_with(effect)))
+            .unwrap_or_else(|| panic!("{effect} is in the end clip"))["plays"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w[0].as_f64().unwrap(), w[1].as_f64()))
+            .collect()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    // Began in the clip before, stopped by the end clip's event.
+    let riding = plays("_l_02.glb");
+    assert!(riding[0].0 < 0.0 && riding[0].1.is_some_and(|to| near(to, dash_end)));
+    // Started by the end clip's event, never stopped.
+    let burst = plays("_l_03.glb");
+    assert!(near(burst[0].0, broke) && burst[0].1.is_none());
+    let free: Vec<f64> = deco["clips"][end]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter_map(|item| item["free"].as_f64())
+        .collect();
+    assert!(free.iter().any(|at| near(*at, detach)), "{free:?}");
+
+    // Every effect that rides on an object is in a clip that the object is in.
+    let mut riders = 0;
+    for dir in std::fs::read_dir(models.join("charinfo/deco")).unwrap() {
+        let index = dir.unwrap().path().join("index.json");
+        if !index.exists() {
+            continue;
+        }
+        let deco = read(index.clone());
+        let Some(fx) = deco["fx"].as_object() else {
+            continue;
+        };
+        for (file, effects) in fx {
+            for effect in effects.as_array().unwrap() {
+                let Some(on) = effect["on"].as_u64() else {
+                    continue;
+                };
+                riders += 1;
+                assert!(
+                    deco["clips"][file].get(on.to_string()).is_some(),
+                    "{index:?}: {file} has an effect on object {on}, which is not in it"
+                );
+            }
+        }
+    }
+    assert!(riders > 0);
+}
+
 /// Exports every prefab of a store directory and checks structure and skin weights.
 ///
 /// `RIG_FIXTURE_STORE=<store dir> RIG_FIXTURE_FILTER=<substring> cargo test -- --ignored rig_fixture`
