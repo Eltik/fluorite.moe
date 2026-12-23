@@ -1393,16 +1393,23 @@ fn cmd_clips(args: &ClipsArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// What [`write_prop_clips`] wrote for one prop.
+struct WrittenPropClips {
+    /// Clip name → `(file, loops)`.
+    files: HashMap<String, (String, bool)>,
+    /// Clips left out: another skeleton, additive, no avatar, unreadable.
+    left_out: usize,
+}
+
 /// Write the clips a prop's own Animator plays into `<dir>/<sub>/`, bound by node name to
-/// the prop's GLB in `dir`. Returns clip name → `(file, loops)`.
-#[cfg(feature = "acl")]
+/// the prop's GLB in `dir`.
 fn write_prop_clips(
     source: &mut rig::store::CabSource,
     avatars: &[(String, String)],
     dir: &Path,
     sub: &str,
     prop: &rig::charinfo::PropClips,
-) -> Result<HashMap<String, (String, bool)>, String> {
+) -> Result<WrittenPropClips, String> {
     let doc = rig::clips::read_glb_json(&dir.join(&prop.glb))?;
     let mut model = rig::clips::ModelRig::from_document(&doc)?;
     let human = rig::humanoid::find_avatar(source, avatars, &doc)
@@ -1428,11 +1435,13 @@ fn write_prop_clips(
         rig::clips::export_entity(source, &job)
     }))
     .unwrap_or_else(|_| Err("clip export panicked".into()))?;
-    Ok(report
+    let left_out = report.additive + report.other_skeleton + report.failed + report.no_avatar;
+    let files = report
         .entries
         .into_iter()
         .map(|e| (e.clip, (e.file, e.looping)))
-        .collect())
+        .collect();
+    Ok(WrittenPropClips { files, left_out })
 }
 
 /// Character-screen data of every exported operator (see `Commands::Charinfo`).
@@ -1544,9 +1553,15 @@ fn cmd_charinfo(
             for prop in &data.prop_clips {
                 let sub = format!("clips/{}", prop.n);
                 match write_prop_clips(&mut source, &avatars, &dir, &sub, prop) {
-                    Ok(written) => {
-                        prop_clips += written.len();
-                        charinfo::attach_prop_clips(&mut deco, prop, &sub, &written);
+                    Ok(WrittenPropClips { files, left_out }) => {
+                        if left_out > 0 {
+                            warnings.push(format!(
+                                "prop {}: {left_out} clip(s) of its own not written, so it stays hidden where it plays them",
+                                prop.n
+                            ));
+                        }
+                        prop_clips += files.len();
+                        charinfo::attach_prop_clips(&mut deco, prop, &sub, &files);
                     }
                     Err(e) => warnings.push(format!("prop {} clips: {e}", prop.n)),
                 }
