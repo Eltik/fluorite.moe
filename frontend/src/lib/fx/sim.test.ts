@@ -18,7 +18,7 @@ import {
 	parseFxTable,
 	textureWraps,
 } from "@/lib/fx/effect";
-import { ParticleSim, type SystemDoc } from "@/lib/fx/sim";
+import { EffectSim, ParticleSim, type SystemDoc } from "@/lib/fx/sim";
 import { buildTrails, trailBuffers, trailInWorld } from "@/lib/fx/trails";
 
 const flat: Curve = { m_Curve: [] };
@@ -333,11 +333,11 @@ describe("particle simulation", () => {
 				EmissionModule: { rateOverTime: constant(0), m_Bursts: [burst(1)] },
 			}),
 		);
-		parent.subs = [{ sim: child, type: 2 }];
-		parent.advance(0.4);
-		child.advance(0.4);
+		parent.subs = [{ sim: child, type: 2, probability: 1 }];
+		const effect = new EffectSim([child, parent]);
+		effect.advance(0.4);
 		expect(child.count).toBe(0);
-		parent.advance(0.7);
+		effect.advance(0.7);
 		expect(child.count).toBe(3);
 		expect(child.pos[2]).toBeCloseTo(1, 1);
 	});
@@ -417,9 +417,8 @@ describe("particle simulation, motion", () => {
 				EmissionModule: { rateOverTime: constant(0), m_Bursts: [burst(1)] },
 			}),
 		);
-		parent.subs = [{ sim: child, type: 0 }];
-		parent.advance(1, at(5));
-		child.advance(1, at(5));
+		parent.subs = [{ sim: child, type: 0, probability: 1 }];
+		new EffectSim([child, parent]).advance(1, () => at(5));
 		// Two metres at ten a metre, give or take the rounding.
 		expect(child.count).toBeGreaterThan(14);
 		expect(child.count).toBeLessThan(26);
@@ -606,6 +605,7 @@ describe("effect data", () => {
 				],
 				on: 5,
 				mount: "tip",
+				unplaced: false,
 				turns: false,
 				offset: { pos: [1, 2, 3], rot: null },
 			},
@@ -619,9 +619,9 @@ describe("effect data", () => {
 			[5, null],
 		];
 		expect(effectTime(plays, 0.5)).toBeNull();
-		expect(effectTime(plays, 1.5)).toEqual({ time: 0.5, emitting: true });
-		expect(effectTime(plays, 3)).toEqual({ time: 2, emitting: false });
-		expect(effectTime(plays, 6)).toEqual({ time: 1, emitting: true });
+		expect(effectTime(plays, 1.5)).toEqual({ window: 0, time: 0.5, until: 1 });
+		expect(effectTime(plays, 3)).toEqual({ window: 0, time: 2, until: 1 });
+		expect(effectTime(plays, 6)).toEqual({ window: 1, time: 1, until: null });
 	});
 
 	test("material settings are read by the game's names", () => {

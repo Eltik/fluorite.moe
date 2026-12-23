@@ -36,8 +36,10 @@ import {
 	effectMaterial,
 	type MaterialTextures,
 } from "@/components/studio/fx/material";
-import { markHelper } from "@/components/studio/helpers";
+import { EFFECT_LAYER, markHelper } from "@/components/studio/helpers";
+import { reach } from "@/lib/fx/curves";
 import {
+	EFFECT_SHADER,
 	type EffectDoc,
 	type EffectMaterial,
 	effectTime,
@@ -47,7 +49,7 @@ import {
 	parseEffect,
 	textureWraps,
 } from "@/lib/fx/effect";
-import { CATCH_UP, ParticleSim, type SystemDoc } from "@/lib/fx/sim";
+import { EffectSim, ParticleSim, type SystemDoc } from "@/lib/fx/sim";
 import {
 	buildTrails,
 	type TrailBuffers,
@@ -98,10 +100,11 @@ async function loadTemplate(
 	}
 	await Promise.all(
 		[...wanted].map(async (index) => {
-			const texture: Texture = await gltf.parser.getDependency(
-				"texture",
-				index,
-			);
+			// One picture that cannot be read costs the systems drawn with it.
+			const texture: Texture | null = await gltf.parser
+				.getDependency("texture", index)
+				.catch(() => null);
+			if (!texture) return;
 			const [u, v] = wraps.get(index) ?? [0, 0];
 			texture.wrapS = WRAPS[u] ?? RepeatWrapping;
 			texture.wrapT = WRAPS[v] ?? RepeatWrapping;
@@ -167,11 +170,15 @@ function materialTextures(
 	};
 }
 
-/** Whether a material can draw: one whose main texture has no pixels would draw a slab. */
+/**
+ * Whether a material can draw. Only the one effect shader is rebuilt here:
+ * another's settings mean other things. A main texture without pixels
+ * would draw a slab.
+ */
 function drawable(
 	material: EffectMaterial | undefined,
 ): material is EffectMaterial {
-	if (!material) return false;
+	if (!material || material.shader !== EFFECT_SHADER) return false;
 	const main = material.textures._MainTex;
 	return !main?.name || main.texture !== null;
 }
@@ -203,7 +210,7 @@ function particleMesh(
 	system: SystemDoc,
 ): Mesh<InstancedBufferGeometry, ShaderMaterial> | null {
 	const renderer = system.renderer;
-	const index = renderer?.materials[0];
+	const index = renderer?.materials?.[0];
 	if (!renderer || renderer.m_RenderMode === 5 || typeof index !== "number") {
 		return null;
 	}
@@ -213,7 +220,7 @@ function particleMesh(
 	const geometry = new InstancedBufferGeometry();
 	let source: BufferGeometry | undefined;
 	if (mode === 4) {
-		const mesh = renderer.meshes.find((m) => typeof m === "number");
+		const mesh = renderer.meshes?.find((m) => typeof m === "number");
 		source = typeof mesh === "number" ? template.meshes.get(mesh) : undefined;
 		if (!source) return null;
 		geometry.setIndex(source.index);
@@ -249,7 +256,9 @@ function particleMesh(
 			{
 				mode,
 				localAligned: mode === 0 && renderer.m_RenderAlignment === 2,
-				tiles: uv ? [uv.tilesX, uv.tilesY] : [1, 1],
+				tiles: uv
+					? [Math.max(1, uv.tilesX | 0), Math.max(1, uv.tilesY | 0)]
+					: [1, 1],
 				lengthScale: renderer.m_LengthScale ?? 1,
 				velocityScale: renderer.m_VelocityScale ?? 0,
 				pivot: pivot ? [pivot.x, pivot.y, pivot.z] : [0, 0, 0],
@@ -267,7 +276,7 @@ function trailMesh(
 	system: SystemDoc,
 	data: TrailBuffers,
 ): Mesh<BufferGeometry, ShaderMaterial> | null {
-	const index = system.renderer?.materials[1];
+	const index = system.renderer?.materials?.[1];
 	if (typeof index !== "number") return null;
 	const material = template.doc.materials[index];
 	if (!drawable(material)) return null;
@@ -318,6 +327,14 @@ const PARTICLE_ATTRIBUTES = [
 ];
 const TRAIL_ATTRIBUTES = ["position", "aTangent", "aSide", "aColor", "uv"];
 
+/** Sends only the first `items` items of a buffer to the GPU. */
+function upload(attribute: BufferAttribute, items: number): void {
+	if (items <= 0) return;
+	attribute.clearUpdateRanges();
+	attribute.addUpdateRange(0, items * attribute.itemSize);
+	attribute.needsUpdate = true;
+}
+
 /**
  * Poses the model at each of the given clip times and calls back, so an
  * effect can learn where its emitters were before the time it is asked for.
@@ -327,10 +344,8 @@ export type PoseSampler = (
 	visit: (time: number) => void,
 ) => void;
 
-/** Emitter positions are kept this many times a second of the effect. */
-const PATH_RATE = 30;
-/** A step forward longer than this is a seek: the path between is asked for. */
-const SEEK = 0.1;
+/** Emitter positions are kept this many times a second of the clip. */
+export const PATH_RATE = 30;
 
 const scratch = new Matrix4();
 const inverse = new Matrix4();
@@ -347,11 +362,21 @@ class Instance {
 	/** Particles that stay in the scene, under the rig's mirrored root. */
 	readonly loose = new Group();
 	private readonly draws: Draw[] = [];
-	private time = 0;
+	private readonly sim: EffectSim;
 	/**
-	 * Where each emitter stood, per `PATH_RATE` tick of the effect's time:
-	 * sixteen numbers per draw. A clip moves its nodes the same way each
-	 * time, so a tick is recorded once.
+	 * Whether what the effect shows depends on where its emitters were on
+	 * the way, not only on where they are: particles or trails left in the
+	 * scene, emission by distance, systems feeding each other.
+	 */
+	private readonly pathed: boolean;
+	private window = -1;
+	/** Where each emitter stands at the pose shown: sixteen numbers per draw. */
+	private readonly live: Float32Array;
+	private readonly liveOf: Float32Array[];
+	private readonly between: Float32Array[];
+	/**
+	 * Where each emitter stood, per `PATH_RATE` tick of the clip's time. A
+	 * clip moves its nodes the same way each time, so a tick is recorded once.
 	 */
 	private readonly path = new Map<number, Float32Array>();
 
@@ -390,22 +415,34 @@ class Instance {
 		template.doc.nodes.forEach((n, i) => {
 			(n.parent === null ? placed : (nodes[n.parent] ?? placed)).add(nodes[i]);
 		});
-		const sims = template.doc.systems.map((system) =>
+		const systems = template.doc.systems;
+		const fed = new Set<number>();
+		for (const system of systems) {
+			for (const sub of system.subEmitters ?? []) {
+				if (typeof sub.system === "number") fed.add(sub.system);
+			}
+		}
+		const sims = systems.map((system, i) =>
 			nodeActive(template.doc.nodes, system.node) && nodes[system.node]
-				? new ParticleSim(system)
+				? new ParticleSim(system, i)
 				: null,
 		);
-		template.doc.systems.forEach((system, i) => {
+		systems.forEach((system, i) => {
 			const sim = sims[i];
 			if (!sim) return;
 			for (const sub of system.subEmitters ?? []) {
 				const child = sub.system === null ? null : sims[sub.system];
 				if (!child || child === sim) continue;
 				child.isSub = true;
-				sim.subs.push({ sim: child, type: sub.type });
+				sim.subs.push({
+					sim: child,
+					type: sub.type,
+					probability: sub.emitProbability ?? 1,
+				});
 			}
 		});
-		template.doc.systems.forEach((system, i) => {
+		let pathed = false;
+		systems.forEach((system, i) => {
 			const sim = sims[i];
 			if (!sim) return;
 			const node = nodes[system.node];
@@ -420,28 +457,37 @@ class Instance {
 				mesh.frustumCulled = false;
 				// An empty box: nothing frames the view on an effect.
 				mesh.geometry.boundingBox = new Box3();
+				// Light, not a body: it casts nothing on the floor.
+				mesh.layers.set(EFFECT_LAYER);
 				markHelper(mesh);
 			}
+			pathed ||=
+				sim.world ||
+				trailInWorld(sim) ||
+				sim.subs.length > 0 ||
+				fed.has(i) ||
+				reach(system.EmissionModule?.rateOverDistance) > 0;
 			this.draws.push({ sim, node, particles, trail, trailData });
 		});
-		// Systems others emit into step after the ones that feed them.
-		this.draws.sort((a, b) => Number(a.sim.isSub) - Number(b.sim.isSub));
+		this.pathed = pathed;
+		this.sim = new EffectSim(this.draws.map((draw) => draw.sim));
+		const n = this.draws.length;
+		this.live = new Float32Array(n * 16);
+		this.liveOf = this.draws.map((_, i) =>
+			this.live.subarray(i * 16, i * 16 + 16),
+		);
+		this.between = this.draws.map(() => new Float32Array(16));
 		mount.add(this.holder);
 	}
 
-	/** Records where every emitter stands now, as the effect's `tick`. */
-	private record(tick: number, root: Object3D): void {
-		let at = this.path.get(tick);
-		if (!at) {
-			at = new Float32Array(this.draws.length * 16);
-			this.path.set(tick, at);
-		}
+	/** Writes where every emitter stands at the pose the model is in. */
+	private stand(root: Object3D, into: Float32Array): void {
 		if (!this.play.turns) this.keepUpright();
 		inverse.copy(root.matrixWorld).invert();
 		this.draws.forEach((draw, i) => {
 			draw.node.updateWorldMatrix(true, false);
 			scratch.multiplyMatrices(inverse, draw.node.matrixWorld);
-			at.set(scratch.elements, i * 16);
+			into.set(scratch.elements, i * 16);
 		});
 	}
 
@@ -451,6 +497,50 @@ class Instance {
 		this.holder.quaternion.copy(
 			turn.multiply(this.content.getWorldQuaternion(upright)),
 		);
+	}
+
+	/**
+	 * Has the clip's ticks from `from` to `to` seconds recorded, posing the
+	 * model at each one that is not yet.
+	 */
+	private learn(
+		from: number,
+		to: number,
+		root: Object3D,
+		sample: PoseSampler,
+	): void {
+		const missing: number[] = [];
+		const last = Math.floor(to * PATH_RATE) + 1;
+		for (let tick = Math.floor(from * PATH_RATE); tick <= last; tick++) {
+			if (!this.path.has(tick)) missing.push(tick);
+		}
+		if (!missing.length) return;
+		let next = 0;
+		sample(
+			missing.map((tick) => tick / PATH_RATE),
+			() => {
+				const at = new Float32Array(this.draws.length * 16);
+				this.stand(root, at);
+				this.path.set(missing[next++], at);
+			},
+		);
+	}
+
+	/** Where emitter `index` stood at `clipTime`: between the two ticks around it. */
+	private stood(index: number, clipTime: number): Float32Array {
+		const at = clipTime * PATH_RATE;
+		const tick = Math.floor(at);
+		const a = this.path.get(tick);
+		const b = this.path.get(tick + 1);
+		if (!a || !b)
+			return (
+				(a ?? b)?.subarray(index * 16, index * 16 + 16) ?? this.liveOf[index]
+			);
+		const w = at - tick;
+		const out = this.between[index];
+		const o = index * 16;
+		for (let k = 0; k < 16; k++) out[k] = a[o + k] + (b[o + k] - a[o + k]) * w;
+		return out;
 	}
 
 	/** Steps to `time` of the clip; false when the effect does not show. */
@@ -464,57 +554,49 @@ class Instance {
 		}
 		this.holder.visible = shown;
 		this.loose.visible = shown;
-		if (!at || !shown) {
-			this.time = Number.POSITIVE_INFINITY;
-			return false;
+		if (!at || !shown) return false;
+		if (at.window !== this.window) {
+			// Another window is another stretch of the clip: nothing kept holds.
+			this.window = at.window;
+			this.sim.restart();
 		}
-		let from = this.time;
-		if (at.time < this.time - 1e-6 || at.time - this.time > CATCH_UP) {
-			from = Math.max(0, at.time - CATCH_UP);
-			for (const draw of this.draws) draw.sim.restart(from);
+		const started = time - at.time;
+		const walked = this.pathed && sample !== null;
+		if (walked) {
+			this.learn(started + this.sim.resumeTime(at.time), time, root, sample);
 		}
-		if (sample && at.time - from > SEEK) {
-			// A seek: ask where the emitters were on the way here.
-			const started = time - at.time;
-			const ticks: number[] = [];
-			const last = Math.floor(at.time * PATH_RATE);
-			for (let tick = Math.ceil(from * PATH_RATE); tick < last; tick++) {
-				if (!this.path.has(tick)) ticks.push(tick);
-			}
-			sample(
-				ticks.map((tick) => started + tick / PATH_RATE),
-				(clipTime) =>
-					this.record(Math.round((clipTime - started) * PATH_RATE), root),
-			);
-		}
-		this.time = at.time;
-		const now = Math.floor(at.time * PATH_RATE);
-		this.record(now, root);
+		this.stand(root, this.live);
+		this.sim.advance(
+			at.time,
+			walked
+				? (index, simTime) => this.stood(index, started + simTime)
+				: (index) => this.liveOf[index],
+			at.until,
+		);
 		this.draws.forEach((draw, i) => {
-			const stood = (simTime: number): ArrayLike<number> => {
-				const tick = Math.min(now, Math.floor(simTime * PATH_RATE));
-				const at = this.path.get(tick) ?? this.path.get(now);
-				return (at as Float32Array).subarray(i * 16, i * 16 + 16);
-			};
-			const here = stood(at.time);
-			draw.sim.advance(at.time, stood, at.emitting);
 			if (draw.particles) {
 				const geometry = draw.particles.geometry;
 				geometry.instanceCount = draw.sim.count;
 				for (const name of PARTICLE_ATTRIBUTES) {
-					geometry.getAttribute(name).needsUpdate = true;
+					upload(
+						geometry.getAttribute(name) as BufferAttribute,
+						draw.sim.count,
+					);
 				}
 				draw.particles.visible = draw.sim.count > 0;
 				draw.particles.material.uniforms.uTime.value = at.time;
 			}
 			if (draw.trail && draw.trailData) {
-				const count = buildTrails(draw.sim, draw.trailData, here);
+				const count = buildTrails(draw.sim, draw.trailData, this.liveOf[i]);
 				const geometry = draw.trail.geometry;
 				geometry.setDrawRange(0, count);
 				for (const name of TRAIL_ATTRIBUTES) {
-					geometry.getAttribute(name).needsUpdate = true;
+					upload(
+						geometry.getAttribute(name) as BufferAttribute,
+						draw.trailData.vertices,
+					);
 				}
-				if (geometry.index) geometry.index.needsUpdate = true;
+				if (geometry.index) upload(geometry.index, count);
 				draw.trail.visible = count > 0;
 				draw.trail.material.uniforms.uTime.value = at.time;
 			}
@@ -525,7 +607,6 @@ class Instance {
 	hide(): void {
 		this.holder.visible = false;
 		this.loose.visible = false;
-		this.time = Number.POSITIVE_INFINITY;
 	}
 
 	dispose(): void {
@@ -541,6 +622,15 @@ class Instance {
 	}
 }
 
+/** One effect a clip plays, built when the clip first shows. */
+interface Slot {
+	template: Template;
+	play: FxPlay;
+	mount: Object3D;
+	instance: Instance | null;
+	failed: boolean;
+}
+
 /** The effects of one model's clips. Dispose before the model goes away. */
 export class EffectsRig {
 	readonly warnings: string[] = [];
@@ -548,8 +638,8 @@ export class EffectsRig {
 	/** Mirrored root for particles that stay in the scene. */
 	private readonly root = new Group();
 	private templates: Template[] = [];
-	private byClip = new Map<string, Instance[]>();
-	private active: Instance[] = [];
+	private byClip = new Map<string, Slot[]>();
+	private active: Slot[] = [];
 	private disposed = false;
 
 	constructor(content: Object3D) {
@@ -559,8 +649,9 @@ export class EffectsRig {
 	}
 
 	/**
-	 * Loads the effects `table` lists per clip file and hangs each on what
-	 * `mountOf` finds for it. Resolves even when some files fail.
+	 * Loads the effects `table` lists per clip file and notes what each
+	 * hangs on (`mountOf`). Resolves even when some files fail: an effect
+	 * that cannot play costs a warning, never the model.
 	 */
 	async load(
 		table: Record<string, FxPlay[]>,
@@ -597,7 +688,7 @@ export class EffectsRig {
 		let unmounted = 0;
 		this.content.add(this.root);
 		for (const [clip, plays] of Object.entries(table)) {
-			const instances: Instance[] = [];
+			const slots: Slot[] = [];
 			for (const play of plays) {
 				const template = loaded.get(play.effect);
 				if (!template) continue;
@@ -606,15 +697,39 @@ export class EffectsRig {
 					unmounted++;
 					continue;
 				}
-				const instance = new Instance(template, play, mount, this.content);
-				this.root.add(instance.loose);
-				instances.push(instance);
+				slots.push({ template, play, mount, instance: null, failed: false });
 			}
-			if (instances.length) this.byClip.set(clip, instances);
+			if (slots.length) this.byClip.set(clip, slots);
 		}
 		if (unmounted) {
 			this.warnings.push(`${unmounted} effect(s) have nothing to ride on.`);
 		}
+	}
+
+	/** The slot's instance, built on first use; null when it cannot be. */
+	private instance(slot: Slot): Instance | null {
+		if (slot.instance || slot.failed) return slot.instance;
+		try {
+			slot.instance = new Instance(
+				slot.template,
+				slot.play,
+				slot.mount,
+				this.content,
+			);
+			this.root.add(slot.instance.loose);
+		} catch (error) {
+			this.fail(slot, error);
+		}
+		return slot.instance;
+	}
+
+	private fail(slot: Slot, error: unknown): void {
+		slot.failed = true;
+		slot.instance?.dispose();
+		slot.instance = null;
+		console.warn(`effect ${slot.play.effect} cannot play`, error);
+		const said = "Some effects couldn't be played.";
+		if (!this.warnings.includes(said)) this.warnings.push(said);
 	}
 
 	/** Steps the effects of `clip` to `time`; true when any shows or stopped showing. */
@@ -627,9 +742,9 @@ export class EffectsRig {
 		if (this.disposed) return false;
 		const next = (enabled && clip && this.byClip.get(clip)) || [];
 		let changed = false;
-		for (const instance of this.active) {
-			if (!next.includes(instance)) {
-				instance.hide();
+		for (const slot of this.active) {
+			if (!next.includes(slot) && slot.instance) {
+				slot.instance.hide();
 				changed = true;
 			}
 		}
@@ -637,16 +752,23 @@ export class EffectsRig {
 		if (!next.length) return changed;
 		this.content.updateWorldMatrix(true, false);
 		this.root.updateWorldMatrix(false, false);
-		for (const instance of next) {
-			if (instance.update(time, this.root, sample)) changed = true;
+		for (const slot of next) {
+			try {
+				if (this.instance(slot)?.update(time, this.root, sample)) {
+					changed = true;
+				}
+			} catch (error) {
+				this.fail(slot, error);
+				changed = true;
+			}
 		}
 		return changed;
 	}
 
 	dispose(): void {
 		this.disposed = true;
-		for (const instances of this.byClip.values()) {
-			for (const instance of instances) instance.dispose();
+		for (const slots of this.byClip.values()) {
+			for (const slot of slots) slot.instance?.dispose();
 		}
 		this.byClip.clear();
 		this.active = [];

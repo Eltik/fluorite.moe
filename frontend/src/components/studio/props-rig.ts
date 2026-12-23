@@ -229,6 +229,8 @@ export class PropsRig {
 				cs.deco.fx,
 				(file) => modelFileUrl(dir ? `${dir}/${file}` : file),
 				(play) => {
+					// Placed on a guess it would show in the wrong spot.
+					if (play.unplaced) return null;
 					if (play.on === null) return this.mountNode(play.mount);
 					const prop = this.decos.find((d) => d.item.n === play.on)?.root;
 					if (!prop || !play.mount) return prop ?? null;

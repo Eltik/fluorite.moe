@@ -279,15 +279,24 @@ void main() {
 #endif
 	rgb *= uIntensity * vColor.rgb;
 	alpha = clamp(alpha * uTint.a * uAlpha * vColor.a, 0.0, 1.0);
-#if FX_BLEND == 1
-	gl_FragColor = vec4(rgb * alpha, 0.0);
-#elif FX_BLEND == 2
-	gl_FragColor = vec4(mix(vec3(1.0), rgb, alpha), 1.0);
+#if FX_BLEND == 2
+	// A factor the picture is multiplied by, not light: no tone curve, and
+	// where there is nothing it stays exactly one.
+	gl_FragColor = vec4(mix(vec3(1.0), clamp(rgb, 0.0, 1.0), alpha), 1.0);
+	#include <colorspace_fragment>
 #else
-	gl_FragColor = vec4(rgb * alpha, alpha);
-#endif
+	// The colour goes through the tone curve and the encoding before it is
+	// weighted by its alpha: weighted first, soft edges come out too bright.
+	gl_FragColor = vec4(rgb, 1.0);
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
+	gl_FragColor.rgb *= alpha;
+#if FX_BLEND == 1
+	gl_FragColor.a = 0.0;
+#else
+	gl_FragColor.a = alpha;
+#endif
+#endif
 }
 `;
 
@@ -380,10 +389,16 @@ export function effectMaterial(
 		transparent: true,
 		depthWrite: params.depthWrite,
 		depthTest: params.depthTest,
-		// Effects sit under a mirror (the game's space is left-handed), which
-		// swaps what three calls front and back.
+		// Only a mesh has sides of its own: a billboard or a ribbon is built
+		// facing the view, and culling one would hide it whole.
 		side:
-			params.cull === 1 ? BackSide : params.cull === 2 ? FrontSide : DoubleSide,
+			draw.mode !== 4
+				? DoubleSide
+				: params.cull === 1
+					? BackSide
+					: params.cull === 2
+						? FrontSide
+						: DoubleSide,
 		blending: CustomBlending,
 		blendSrc: params.blend === 2 ? DstColorFactor : OneFactor,
 		blendDst: params.blend === 2 ? ZeroFactor : OneMinusSrcAlphaFactor,

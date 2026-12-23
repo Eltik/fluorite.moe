@@ -51,8 +51,44 @@ export function parseEffect(json: unknown): EffectDoc | null {
 	if (!Array.isArray(effect.nodes) || !Array.isArray(effect.systems)) {
 		return null;
 	}
-	return { ...effect, materials: effect.materials ?? [] };
+	const record = <T>(v: unknown): Record<string, T> =>
+		v && typeof v === "object" && !Array.isArray(v)
+			? (v as Record<string, T>)
+			: {};
+	const materials = Array.isArray(effect.materials) ? effect.materials : [];
+	return {
+		...effect,
+		name: typeof effect.name === "string" ? effect.name : "",
+		systems: effect.systems.filter(
+			(system) => system && typeof system === "object",
+		),
+		// A material the exporter could not read comes with holes.
+		materials: materials.map((material) => {
+			const m = record<unknown>(material);
+			const textures: Record<string, EffectTexture> = {};
+			for (const [slot, entry] of Object.entries(record<unknown>(m.textures))) {
+				if (!entry || typeof entry !== "object") continue;
+				const texture = (entry as EffectTexture).texture;
+				textures[slot] = {
+					...(entry as EffectTexture),
+					texture: typeof texture === "number" ? texture : null,
+				};
+			}
+			return {
+				name: typeof m.name === "string" ? m.name : "",
+				shader: typeof m.shader === "string" ? m.shader : "",
+				keywords: Array.isArray(m.keywords) ? (m.keywords as string[]) : [],
+				queue: typeof m.queue === "number" ? m.queue : 0,
+				floats: record<number>(m.floats),
+				colors: record<[number, number, number, number]>(m.colors),
+				textures,
+			};
+		}),
+	};
 }
+
+/** The one shader of the game's effects this player draws. */
+export const EFFECT_SHADER = "HGRP/Effect/VFXBaseV2";
 
 /** Whether a node and everything above it is switched on. */
 export function nodeActive(nodes: EffectNode[], index: number): boolean {
@@ -77,6 +113,8 @@ export interface FxPlay {
 	on: number | null;
 	/** Node of what it rides on; empty = its root. */
 	mount: string;
+	/** Whether the exporter could not tell which node the game mounts it on. */
+	unplaced: boolean;
 	/** Whether it turns with its mount. */
 	turns: boolean;
 	/** Unity-space position and Euler degrees on the mount. */
@@ -121,6 +159,7 @@ export function parseFxTable(raw: unknown): Record<string, FxPlay[]> {
 				plays: windows,
 				on: num(e.on),
 				mount: typeof e.mount === "string" ? e.mount : "",
+				unplaced: e.mountPoint !== undefined && e.mountPoint !== null,
 				turns: e.turns !== false,
 				offset: offset
 					? { pos: vec3(offset.pos), rot: vec3(offset.rot) }
@@ -133,22 +172,24 @@ export function parseFxTable(raw: unknown): Record<string, FxPlay[]> {
 }
 
 /**
- * Where an effect is at `time` of the clip: seconds since it started and
- * whether it still emits (past its window, what lives dies out). Null
- * before it first starts.
+ * Where an effect is at `time` of the clip: the window that has started
+ * most recently, seconds into it, and when in those seconds it stops
+ * emitting (null: it runs on). Null before the first window.
  */
 export function effectTime(
 	plays: [number, number | null][],
 	time: number,
-): { time: number; emitting: boolean } | null {
-	let current: [number, number | null] | null = null;
-	for (const window of plays) {
-		if (window[0] <= time) current = window;
+): { window: number; time: number; until: number | null } | null {
+	let current = -1;
+	for (let i = 0; i < plays.length; i++) {
+		if (plays[i][0] <= time) current = i;
 	}
-	if (!current) return null;
+	if (current < 0) return null;
+	const [from, to] = plays[current];
 	return {
-		time: time - current[0],
-		emitting: current[1] === null || time < current[1],
+		window: current,
+		time: time - from,
+		until: to === null ? null : Math.max(0, to - from),
 	};
 }
 

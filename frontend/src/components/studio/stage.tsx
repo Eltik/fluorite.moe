@@ -40,6 +40,7 @@ import type { AnimationController } from "@/components/studio/animation";
 import { hasProps } from "@/components/studio/charscreen";
 import { ContactShadows } from "@/components/studio/contact-shadows";
 import {
+	EFFECT_LAYER,
 	makeOverlay,
 	NormalsHelper,
 	selectionMaterials,
@@ -730,6 +731,9 @@ function ModelMount({
 	const size = useThree((s) => s.size);
 	const sizeRef = React.useRef(size);
 	sizeRef.current = size;
+	React.useLayoutEffect(() => {
+		camera.layers.enable(EFFECT_LAYER);
+	}, [camera]);
 	const outer = React.useRef<Group>(null);
 	const turn = React.useRef<Group>(null);
 	const [current, setCurrent] = React.useState<LoadedModel | null>(null);

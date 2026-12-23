@@ -5,7 +5,7 @@
  * born. Each point gives two vertices the shader pushes apart across the
  * view by `side`.
  */
-import { evalMinMax, evalMinMaxGradient } from "@/lib/fx/curves";
+import { evalMinMax, evalMinMaxGradient, type Vec4 } from "@/lib/fx/curves";
 import type { Mat4, ParticleSim } from "@/lib/fx/sim";
 
 export interface TrailBuffers {
@@ -15,6 +15,10 @@ export interface TrailBuffers {
 	color: Float32Array;
 	uv: Float32Array;
 	index: Uint32Array;
+	/** Ribbon mode: the particles, newest first. */
+	order: Uint32Array;
+	/** How many vertices the last build filled. */
+	vertices: number;
 }
 
 /** Points a strip can hold: the kept trail points and the particle itself. */
@@ -32,6 +36,8 @@ export function trailBuffers(sim: ParticleSim): TrailBuffers {
 		color: new Float32Array(points * 8),
 		uv: new Float32Array(points * 4),
 		index: new Uint32Array(points * 6),
+		order: new Uint32Array(ribbon ? sim.capacity : 0),
+		vertices: 0,
 	};
 }
 
@@ -60,19 +66,25 @@ export function buildTrails(
 	// One strip: `count` points read through `point`, which fills `p` with
 	// x, y, z, how far along the strip (0 head, 1 tail) and the particle.
 	const p = [0, 0, 0, 0, 0];
+	const over: Vec4 = [1, 1, 1, 1];
+	const along: Vec4 = [1, 1, 1, 1];
 	const strip = (count: number, point: (j: number) => void) => {
 		if (count < 2) return;
 		const first = vertex;
 		for (let j = 0; j < count; j++) {
 			point(j);
-			const [x, y, z, u, i] = p;
+			const x = p[0];
+			const y = p[1];
+			const z = p[2];
+			const u = p[3];
+			const i = p[4];
 			const n = sim.age[i] / sim.life[i];
 			const r = sim.rand[i * 4];
 			const width =
 				(trail.widthOverTrail ? evalMinMax(trail.widthOverTrail, u, r) : 1) *
 				(sized ? sim.size[i * 3] : 1);
-			const over = evalMinMaxGradient(trail.colorOverLifetime, n, r);
-			const along = evalMinMaxGradient(trail.colorOverTrail, u, r);
+			evalMinMaxGradient(trail.colorOverLifetime, n, r, over);
+			evalMinMaxGradient(trail.colorOverTrail, u, r, along);
 			for (let side = 0; side < 2; side++) {
 				const v = vertex++;
 				out.position[v * 3] = x;
@@ -119,20 +131,25 @@ export function buildTrails(
 	};
 
 	if (trail.mode === 1) {
-		const order = Array.from({ length: sim.count }, (_, i) => i).sort(
-			(a, b) => sim.born[b] - sim.born[a],
-		);
-		strip(order.length, (j) => {
+		const count = Math.min(sim.count, out.order.length);
+		const order = out.order.subarray(0, count);
+		for (let i = 0; i < count; i++) order[i] = i;
+		order.sort((a, b) => sim.born[b] - sim.born[a]);
+		strip(count, (j) => {
 			const i = order[j];
 			place(sim.pos[i * 3], sim.pos[i * 3 + 1], sim.pos[i * 3 + 2]);
-			p[3] = order.length > 1 ? j / (order.length - 1) : 0;
+			p[3] = count > 1 ? j / (count - 1) : 0;
 			p[4] = i;
 		});
+		out.vertices = vertex;
 		return index;
 	}
 
 	const ring = sim.trailPoints;
+	const ratio = trail.ratio ?? 1;
 	for (let i = 0; i < sim.count; i++) {
+		// Only that share of the particles leaves a trail.
+		if (ratio < 1 && sim.rand[i * 4 + 1] >= ratio) continue;
 		const n = sim.age[i] / sim.life[i];
 		const length = evalMinMax(trail.lifetime, n, sim.rand[i * 4]) * sim.life[i];
 		if (!(length > 0)) continue;
@@ -159,5 +176,6 @@ export function buildTrails(
 			p[3] = Math.min(1, (sim.time - sim.trail[o + 3]) / length);
 		});
 	}
+	out.vertices = vertex;
 	return index;
 }
