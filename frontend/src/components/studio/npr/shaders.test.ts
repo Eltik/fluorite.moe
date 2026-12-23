@@ -85,3 +85,43 @@ describe("highlight saturation", () => {
 		expect(calls[2]).not.toMatch(/color = (max|clamp)\(color/);
 	});
 });
+
+/** Uniform-style names (`uName`) a shader uses without declaring them. */
+function undeclaredUniforms(source: string): string[] {
+	const code = source.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+	const declared = new Set(
+		[...code.matchAll(/\buniform\s+(?:\w+\s+)+(u[A-Z]\w*)/g)].map((m) => m[1]),
+	);
+	const used = new Set([...code.matchAll(/\bu[A-Z]\w*/g)].map((m) => m[0]));
+	return [...used].filter((name) => !declared.has(name)).sort();
+}
+
+describe("uniforms", () => {
+	test("every shader declares the uniforms it reads", () => {
+		// The outline shares the base sampler, whose fur branches sit under
+		// switches the outline never sets.
+		const unreached = new Set(["uExtraAlpha", "uFurDye", "uFurDyeIntensity"]);
+		const shaders = {
+			NPR_FRAGMENT,
+			NPR_VERTEX,
+			OUTLINE_FRAGMENT,
+			OUTLINE_VERTEX,
+			GROUND_SHADOW_FRAGMENT,
+			GROUND_SHADOW_VERTEX,
+		};
+		for (const [name, source] of Object.entries(shaders)) {
+			const missing = undeclaredUniforms(source).filter(
+				(u) => !(name === "OUTLINE_FRAGMENT" && unreached.has(u)),
+			);
+			expect({ name, missing }).toEqual({ name, missing: [] });
+		}
+	});
+
+	test("the check sees a uniform that is used and not declared", () => {
+		expect(
+			undeclaredUniforms(
+				"uniform float uA;\nvoid main() { float x = uA + uB; }",
+			),
+		).toEqual(["uB"]);
+	});
+});

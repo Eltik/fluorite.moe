@@ -103,6 +103,7 @@ uniform sampler2D uFurDye;
 uniform float uFurDyeIntensity;
 #endif
 uniform float uAlphaTest;
+uniform float uShadowReceive;
 uniform sampler2D uDiffRamp;
 uniform sampler2D uSpecRamp;
 uniform sampler2D uMetalGloss;
@@ -856,7 +857,6 @@ uniform sampler2D uMap;
 uniform vec3 uBaseColor;
 uniform float uOpacity;
 uniform float uAlphaTest;
-uniform float uShadowReceive;
 uniform float uOutlineBrightness;
 uniform float uOutlineSaturation;
 varying vec2 vUv;
