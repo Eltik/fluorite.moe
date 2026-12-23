@@ -1388,8 +1388,10 @@ pub fn character(
             ctx,
             id,
             &deco_items,
-            &clip_files,
-            &state_files,
+            &MenuClips {
+                speakers: &clip_files,
+                states: &state_files,
+            },
             clips,
             &mut out.warnings,
         );
@@ -1405,14 +1407,21 @@ pub fn character(
 /// "states": {state: {"<n>": …}}}` (`clip` and `loop` are added by [`attach_prop_clips`] once
 /// the prop's clips are written). `states` is what a prop does in each state of the
 /// character's controller; `clips` is the same by character clip, for a clip played outside
+/// The character's menu clips, as the props are matched against them.
+struct MenuClips<'a> {
+    /// Clip file → its clip and the state that speaks for it.
+    speakers: &'a BTreeMap<String, (ObjRef, String)>,
+    /// State → clip file.
+    states: &'a BTreeMap<String, String>,
+}
+
 /// the menu, taken from the state that speaks for the clip.
 fn deco(
     src: &mut CabSource,
     ctx: &Context<'_>,
     id: &str,
     items: &[(String, String)],
-    menu_clips: &BTreeMap<String, (ObjRef, String)>,
-    states: &BTreeMap<String, String>,
+    menu: &MenuClips<'_>,
     clips: &ClipIndex,
     warnings: &mut Vec<String>,
 ) -> (Value, Vec<PropGlb>, Vec<PropClips>) {
@@ -1496,7 +1505,7 @@ fn deco(
         };
         // What the prop's Animator does in each state of the character's.
         let mut unreadable: HashSet<ObjRef> = HashSet::new();
-        for state in states.keys() {
+        for state in menu.states.keys() {
             let Some(deco_clip) = deco_ctrl.state_clips.get(state) else {
                 continue;
             };
@@ -1542,7 +1551,7 @@ fn deco(
                 .or_default()
                 .insert(n.to_string(), json!({"visible": visible}));
         }
-        for (clip_file, (_, state)) in menu_clips {
+        for (clip_file, (_, state)) in menu.speakers {
             let Some(entry) = per_state.get(state).and_then(|s| s.get(&n.to_string())) else {
                 continue;
             };
