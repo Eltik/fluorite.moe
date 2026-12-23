@@ -230,7 +230,8 @@ pub fn parse_timed(
         .collect();
     awaits.sort();
     awaits.dedup();
-    (!attachments.is_empty() || !effects.is_empty()).then(|| Perform {
+    // One whose actions all wait for events brings out nothing until those are known.
+    (!attachments.is_empty() || !effects.is_empty() || !awaits.is_empty()).then(|| Perform {
         name: name.to_string(),
         anim,
         attachments,
@@ -333,7 +334,8 @@ fn effects(config: &Value, actions: &[&Value], when: &dyn Fn(&str) -> Option<f64
                 let stopped = event_time(a, "useEventStop", "stopEventId", when);
                 (
                     at,
-                    // Whichever comes first of its own length and the event that stops it.
+                    // Whichever comes first of its own length and the event that stops it;
+                    // an event that falls no later than the start is from before it began.
                     stopped
                         .filter(|s| *s > at)
                         .unwrap_or(f64::INFINITY)
@@ -780,6 +782,27 @@ mod tests {
         both["endActions"][0]["detachAttachTime"] = json!(3.333);
         let p = parse_timed("X_SpdashL", &both, &when).unwrap();
         assert_eq!(p.attachments[0].free, Some(3.32));
+        // The earlier of the two also when the show's own time is the earlier, and a
+        // detach is of its own object alone.
+        both["endActions"][0]["detachAttachTime"] = json!(1.0);
+        both["tmpObjects"] = json!([{"tmpObjectPath": "Weapons/wpn_misc_0065"},
+            {"tmpObjectPath": "Weapons/wpn_misc_0068"}]);
+        both["endActions"]
+            .as_array_mut()
+            .unwrap()
+            .push(show(1, 0.0, 4.0, 63));
+        let p = parse_timed("X_SpdashL", &both, &when).unwrap();
+        assert_eq!(p.attachments[0].free, Some(1.0));
+        assert_eq!(p.attachments[1].free, None);
+        // Nothing but actions that wait: read once their events are known.
+        let waits = json!({
+            "effects": [{"effectPath": "P_a"}],
+            "endActions": [play(0, json!({"useEvent": true, "eventId": "DashSlap"}))],
+        });
+        let p = parse("X_SpdashL", &waits).unwrap();
+        assert!(p.effects.is_empty());
+        let slap = |event: &str| (event == "DashSlap").then_some(1.0);
+        assert_eq!(p.timed(&slap).unwrap().effects[0].plays, [(1.0, open)]);
         // A stop alone is waited for too.
         let stop_only = json!({
             "effects": [{"effectPath": "P_a"}, {"effectPath": "P_b"}],

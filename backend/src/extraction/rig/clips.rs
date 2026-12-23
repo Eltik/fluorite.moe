@@ -1147,7 +1147,8 @@ pub struct ClipEntry {
 
 /// The animation events of an AnimationClip that interact performs wait for: those calling
 /// `CharPerform`, by the name they pass, in the order they fire, in seconds from the clip's
-/// first sample (its start time is where the exported clip begins).
+/// first sample (its start time is where the exported clip begins). One set outside the
+/// clip's span never fires.
 #[must_use]
 pub fn perform_events(clip: &Value) -> Vec<(f32, String)> {
     let start = clip
@@ -1155,6 +1156,12 @@ pub fn perform_events(clip: &Value) -> Vec<(f32, String)> {
         .and_then(Value::as_f64)
         .filter(|s| s.is_finite())
         .unwrap_or(0.0);
+    let stop = clip
+        .pointer("/m_MuscleClip/m_StopTime")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite())
+        .unwrap_or(f64::INFINITY);
+    let span = (start - 1e-3)..=(stop + 1e-3);
     let mut events: Vec<(f32, String)> = clip
         .get("m_Events")
         .and_then(Value::as_array)
@@ -1164,7 +1171,7 @@ pub fn perform_events(clip: &Value) -> Vec<(f32, String)> {
         .filter(|e| e.get("functionName").and_then(Value::as_str) == Some("CharPerform"))
         .filter_map(|e| {
             let name = e.get("data")?.as_str().filter(|n| !n.is_empty())?;
-            let time = e.get("time")?.as_f64().filter(|t| t.is_finite())?;
+            let time = e.get("time")?.as_f64().filter(|t| span.contains(t))?;
             #[allow(clippy::cast_possible_truncation)]
             Some((
                 (((time - start).max(0.0) * 1e4).round() / 1e4) as f32,
@@ -1518,7 +1525,6 @@ mod tests {
         assert_eq!(
             perform_events(&clip),
             [
-                (0.0, "Early".to_string()),
                 (0.01, "DashEnd".to_string()),
                 (0.22, "HorseDetach".to_string())
             ]
@@ -1526,10 +1532,23 @@ mod tests {
         assert!(perform_events(&serde_json::json!({})).is_empty());
         // A clip cut from a longer take starts later than zero.
         let cut = serde_json::json!({
-            "m_MuscleClip": {"m_StartTime": 2.0},
-            "m_Events": [{"functionName": "CharPerform", "data": "DashEnd", "time": 2.25}],
+            "m_MuscleClip": {"m_StartTime": 2.0, "m_StopTime": 4.0},
+            "m_Events": [
+                {"functionName": "CharPerform", "data": "DashEnd", "time": 2.25},
+                {"functionName": "CharPerform", "data": "First", "time": 2.0},
+                {"functionName": "CharPerform", "data": "Last", "time": 4.0},
+                {"functionName": "CharPerform", "data": "Before", "time": 1.5},
+                {"functionName": "CharPerform", "data": "After", "time": 4.5},
+            ],
         });
-        assert_eq!(perform_events(&cut), [(0.25, "DashEnd".to_string())]);
+        assert_eq!(
+            perform_events(&cut),
+            [
+                (0.0, "First".to_string()),
+                (0.25, "DashEnd".to_string()),
+                (2.0, "Last".to_string())
+            ]
+        );
     }
 
     #[test]

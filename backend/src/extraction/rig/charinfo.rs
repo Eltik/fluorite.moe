@@ -1588,6 +1588,20 @@ fn prop_controller(
 
 use performs::FRAME;
 
+/// The latest time a perform sets, counting the actions that wait for an event its own
+/// clips fire (see [`perform_clips`], which this is for).
+fn perform_last(clips: &ClipIndex, name: &str, suffixes: &[String], perform: &Perform) -> f64 {
+    let last = perform.last_time();
+    if perform.awaits.is_empty() {
+        return last;
+    }
+    let own = perform_clips(clips, name, suffixes.to_vec(), 0.0, &[]);
+    let events = events_over(clips, name, &own);
+    perform
+        .timed(&|event| events.get(event).copied())
+        .map_or(last, |timed| last.max(timed.last_time()))
+}
+
 /// When each event a perform's clips fire falls, in seconds from the perform's start: the
 /// first time, for one fired more than once. `files` are those of [`perform_clips`].
 fn events_over(
@@ -1814,13 +1828,9 @@ fn attachments(
         let Some(kind) = performs::kind_for(&perform.name, name) else {
             continue;
         };
-        let files = perform_clips(
-            clips,
-            name,
-            performs::clip_suffixes(&kind, perform.anim.as_deref()),
-            perform.last_time(),
-            &perform.awaits,
-        );
+        let suffixes = performs::clip_suffixes(&kind, perform.anim.as_deref());
+        let last = perform_last(clips, name, &suffixes, perform);
+        let files = perform_clips(clips, name, suffixes, last, &perform.awaits);
         if files.is_empty() {
             warnings.push(format!(
                 "perform {}: no clip of the character",
@@ -2451,6 +2461,38 @@ mod tests {
         let one = events_over(&clips, "x", &[file("l.glb", 0.0)]);
         assert_eq!(one.get("DashEnd"), None);
         assert_eq!(one.len(), 2);
+    }
+
+    #[test]
+    fn a_perform_outlasts_its_clip_by_what_an_event_starts_too() {
+        let clips = ClipIndex::from_entries(&[
+            json!({"clip": "A_actor_x_sprint_dash_sp_l", "file": "l.glb", "duration": 3.1,
+                   "events": [[2.0, "Go"]]}),
+            json!({"clip": "A_actor_x_sprint_dash_sp_l_end", "file": "l_end.glb", "duration": 1.7}),
+        ]);
+        let config =
+            |play: Value| json!({"effects": [{"effectPath": "P_a"}], "endActions": [play]});
+        let suffixes = ["sprint_dash_sp_l".to_string()];
+        let by_event = performs::parse(
+            "X_SpdashL",
+            &config(json!({"$type": "EffectPlayActData", "actorIndex": 0,
+                "attachedActorType": 1, "delay": 0.0, "duration": 3.0, "show": true,
+                "useEvent": true, "eventId": "Go"})),
+        )
+        .unwrap();
+        assert_eq!(by_event.last_time(), 0.0);
+        let last = perform_last(&clips, "x", &suffixes, &by_event);
+        assert_eq!(last, 5.0);
+        let files = perform_clips(&clips, "x", suffixes.to_vec(), last, &by_event.awaits);
+        assert_eq!(files.len(), 2);
+        // One that waits for nothing is as it reads.
+        let by_delay = performs::parse(
+            "X_SpdashL",
+            &config(json!({"$type": "EffectPlayActData", "actorIndex": 0,
+                "attachedActorType": 1, "delay": 1.0, "duration": 1.5, "show": true})),
+        )
+        .unwrap();
+        assert_eq!(perform_last(&clips, "x", &suffixes, &by_delay), 2.5);
     }
 
     #[test]
