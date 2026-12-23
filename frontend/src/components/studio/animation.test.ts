@@ -174,14 +174,29 @@ describe("AnimationController", () => {
 		await controller.select("a_x_battle_walk");
 		controller.update(0.05);
 		controller.pause();
-		controller.seek(1);
 		// Still blended with the idle, whose root rests at 0.
-		expect(bone.position.z).toBeGreaterThan(0.01);
-		expect(bone.position.z).toBeLessThan(0.49);
+		const blended = bone.position.z;
+		expect(controller.blending).toBe(true);
 		controller.cut();
+		expect(controller.blending).toBe(false);
+		expect(bone.position.z).toBeGreaterThan(blended);
+		controller.seek(1);
 		expect(bone.position.z).toBeCloseTo(0.5);
 		// Nothing left to fade: more time changes nothing while paused.
 		controller.update(1);
+		expect(bone.position.z).toBeCloseTo(0.5);
+		controller.dispose();
+	});
+
+	test("a seek while paused inside a crossfade shows the clip alone", async () => {
+		const { controller, bone } = setup(true);
+		await controller.select("a_x_uiteam_idle_01");
+		controller.update(0.5);
+		await controller.select("a_x_battle_walk");
+		controller.update(0.05);
+		controller.pause();
+		controller.seek(1);
+		expect(controller.blending).toBe(false);
 		expect(bone.position.z).toBeCloseTo(0.5);
 		controller.dispose();
 	});

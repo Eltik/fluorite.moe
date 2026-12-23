@@ -138,17 +138,6 @@ export function parseEffect(json: unknown): EffectDoc | null {
 /** The one shader of the game's effects this player draws. */
 export const EFFECT_SHADER = "HGRP/Effect/VFXBaseV2";
 
-/** Whether a node and everything above it is switched on. */
-export function nodeActive(nodes: EffectNode[], index: number): boolean {
-	let at: number | null = index;
-	for (let guard = 0; at !== null && guard <= nodes.length; guard++) {
-		const node: EffectNode | undefined = nodes[at];
-		if (!node?.active) return false;
-		at = node.parent;
-	}
-	return at === null;
-}
-
 // ------------------------------------------------------------- plays
 
 /** One effect a clip of the character plays. */

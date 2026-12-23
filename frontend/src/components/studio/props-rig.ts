@@ -140,6 +140,11 @@ export class PropsRig {
 	private lastClip: string | null | undefined;
 	private lastState: string | null = null;
 	private lastTime = Number.NaN;
+	/** What the effects were last stepped with besides the clip and its time. */
+	private lastPoseKey = "";
+	private lastSampled = false;
+	/** Set to step once more at a time already shown. */
+	private restep = false;
 	private lastWeaponVisible: boolean | null = null;
 	private disposed = false;
 	/** Every root the rig added to the model, for shading and disposal. */
@@ -250,10 +255,9 @@ export class PropsRig {
 					},
 					signal,
 				)
-				// A clip held still while they loaded is stepped again to show
-				// them: as after a toggle, a step of no length.
+				// A clip held still while they loaded is stepped again to show them.
 				.finally(() => {
-					this.lastClip = undefined;
+					this.restep = true;
 				});
 		}
 	}
@@ -398,7 +402,15 @@ export class PropsRig {
 	): boolean {
 		if (this.disposed) return false;
 		const sameClip = clip === this.lastClip && state === this.lastState;
-		if (sameClip && time === this.lastTime) return false;
+		const sampled = this.sampler !== null;
+		const sameWalk =
+			this.poseKey === this.lastPoseKey && sampled === this.lastSampled;
+		if (sameClip && time === this.lastTime && sameWalk && !this.restep) {
+			return false;
+		}
+		this.restep = false;
+		this.lastPoseKey = this.poseKey;
+		this.lastSampled = sampled;
 		// `lastClip` is unset after a remount or a toggle, not a change of clip.
 		const step =
 			this.lastClip === undefined
@@ -497,7 +509,7 @@ export class PropsRig {
 				}
 			}
 		}
-		return `${this.poseKey}|${this.ownJumps}`;
+		return `${this.poseKey}|${state ?? ""}|${this.ownJumps}`;
 	}
 
 	/**

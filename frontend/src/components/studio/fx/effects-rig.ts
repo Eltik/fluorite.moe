@@ -703,6 +703,11 @@ class Instance {
 		this.sim.restart();
 	}
 
+	/** Whether it is in the scene at the time last begun. */
+	get showing(): boolean {
+		return this.holder.visible;
+	}
+
 	/** The systems, for tests. */
 	get sims(): ParticleSim[] {
 		return this.draws.map((draw) => draw.sim);
@@ -1114,7 +1119,9 @@ export class EffectsRig {
 				// Built when its window is first reached, not with the clip.
 				if (!slot.instance && !effectTime(slot.play.plays, time)) continue;
 				const instance = this.instance(slot);
+				const was = instance?.showing ?? false;
 				const span = instance?.begin(time);
+				if (was && !instance?.showing) changed = true;
 				if (!instance || !span || !sample) continue;
 				spans.push([slot, instance, span[0], span[1]]);
 				for (let tick = span[0]; tick <= span[1]; tick++) {

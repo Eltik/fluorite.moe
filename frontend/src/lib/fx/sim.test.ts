@@ -13,7 +13,6 @@ import {
 import {
 	effectTime,
 	materialParams,
-	nodeActive,
 	parseEffect,
 	parseFxTable,
 	textureWraps,
@@ -715,26 +714,6 @@ describe("effect data", () => {
 		expect(doc).not.toBeNull();
 		if (!doc) return;
 		expect([...textureWraps(doc)]).toEqual([[0, [1, 0]]]);
-	});
-
-	test("a node is on only when everything above it is", () => {
-		const node = (parent: number | null, active: boolean) => ({
-			name: "n",
-			parent,
-			active,
-			t: [0, 0, 0] as [number, number, number],
-			r: [0, 0, 0, 1] as [number, number, number, number],
-			s: [1, 1, 1] as [number, number, number],
-		});
-		const nodes = [
-			node(null, true),
-			node(0, false),
-			node(1, true),
-			node(0, true),
-		];
-		expect(nodeActive(nodes, 3)).toBe(true);
-		expect(nodeActive(nodes, 2)).toBe(false);
-		expect(nodeActive(nodes, 9)).toBe(false);
 	});
 
 	test("the table of a clip's effects keeps what is usable", () => {

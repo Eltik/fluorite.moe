@@ -254,7 +254,9 @@ describe("effects rig, play windows", () => {
 		expect(run.rig.simsOf("clip")[0][0].count).toBe(0);
 		expect(run.update(1.5)).toBe(true);
 		expect(run.rig.simsOf("clip")[0][0].count).toBe(10);
-		expect(run.update(3.5)).toBe(false);
+		// Gone: the frame it left has to be drawn once more, then nothing changes.
+		expect(run.update(3.5)).toBe(true);
+		expect(run.update(3.6)).toBe(false);
 	});
 });
 
@@ -1320,5 +1322,148 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(rig.simsOf("clip")[0]).toHaveLength(0);
 		expect(rig.simsOf("clip")[1][0].count).toBeGreaterThan(0);
 		expect(world.walks).toBeGreaterThan(0);
+	});
+
+	test("an effect on a hidden mount is out of the scene, its scene-space particles too, and is given back when the clip is left", () => {
+		const t = emitter([], { moveWithTransform: 1 });
+		const { rig, mount, update } = stage([{ template: t }], still);
+		update(0.5);
+		const root = mount.parent as Object3D;
+		const [mesh] = sprites(root, 0);
+		const chain = () => {
+			for (let o: Object3D | null = mesh; o; o = o.parent) {
+				if (!o.visible) return false;
+			}
+			return true;
+		};
+		expect(chain()).toBe(true);
+		mount.visible = false;
+		update(0.6);
+		expect(chain()).toBe(false);
+		expect(mount.children.every((child) => !child.visible)).toBe(true);
+		mount.visible = true;
+		update(0.7);
+		expect(chain()).toBe(true);
+		const gone = { geometry: 0, material: 0 };
+		mesh.geometry.addEventListener("dispose", () => gone.geometry++);
+		mesh.material.addEventListener("dispose", () => gone.material++);
+		rig.update("another", 0, true, null, "a");
+		expect(gone).toEqual({ geometry: 1, material: 1 });
+	});
+
+	test("a clip changes a material's strength, its disturbance and how its textures run", () => {
+		const material: EffectMaterial = {
+			...panelMaterial,
+			keywords: ["_SAMPLE_TEX0", "_SAMPLE_TEX1", "_SAMPLE_TEX2"],
+			floats: {
+				_TintColorIntensity: 1,
+				_MainTexUseDisturb: 1,
+				_DisturbUIntensity1: 0,
+				_SampleTex0Use: 0,
+				_SampleTex1Use: 4,
+				_SampleTex2Use: 5,
+				_UseBlend: 1,
+				_UseDissolve: 1,
+			},
+			colors: {
+				_SampleTex1UVSpeed: [0, 0, 0, 0],
+				_SampleTex1UVWeights: [1, 0, 0, 0],
+				_SampleTex2UVSpeed: [0, 0, 0, 0],
+			},
+			textures: {
+				_MainTex: { texture: 0, name: "t" },
+				_SampleTex0: { texture: 0, name: "disturb" },
+				_SampleTex1: { texture: 0, name: "over" },
+				_SampleTex2: { texture: 0, name: "dissolve" },
+			},
+		};
+		const to = (
+			prop: "float" | "vector",
+			name: string,
+			channel: number,
+			value: number,
+		) => ({
+			node: 1,
+			prop,
+			name,
+			channel,
+			values: [value, value],
+		});
+		const anim: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					to("float", "_TintColorIntensity", 0, 3),
+					to("float", "_DisturbUIntensity1", 0, 0.5),
+					to("vector", "_SampleTex1UVSpeed", 0, 6),
+					to("vector", "_SampleTex1UVWeights", 0, 0),
+					to("vector", "_SampleTex1UVWeights", 1, 1),
+					to("vector", "_SampleTex2UVSpeed", 1, 7),
+				],
+			},
+			loop: null,
+		};
+		const { mount, update } = stage(
+			[{ template: panel([anim], material) }],
+			still,
+		);
+		update(0.5);
+		const u = drawn(mount)[0].material.uniforms;
+		expect(u.uIntensity.value).toBe(3);
+		expect(u.uDisturbAmount.value.x).toBe(0.5);
+		expect(u.uBlendSpeed.value.x).toBe(6);
+		expect(u.uBlendUvSet.value).toBe(1);
+		expect(u.uDissolveSpeed.value.y).toBe(7);
+	});
+
+	test("a clip that turns a mask into something else leaves the other mask its own numbers", () => {
+		const material: EffectMaterial = {
+			...panelMaterial,
+			keywords: ["_SAMPLE_TEX0", "_SAMPLE_TEX1"],
+			floats: { _SampleTex0Use: 3, _SampleTex1Use: 3 },
+			colors: {
+				_SampleTex0UVSpeed: [1, 0, 0, 0],
+				_SampleTex1UVSpeed: [2, 0, 0, 0],
+			},
+			textures: {
+				_MainTex: { texture: 0, name: "t" },
+				_SampleTex0: { texture: 0, name: "a" },
+				_SampleTex1: { texture: 0, name: "b" },
+			},
+		};
+		const anim: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{
+						node: 1,
+						prop: "float",
+						name: "_SampleTex0Use",
+						channel: 0,
+						values: [1, 1],
+					},
+					{
+						node: 1,
+						prop: "vector",
+						name: "_SampleTex1UVSpeed",
+						channel: 0,
+						values: [5, 5],
+					},
+				],
+			},
+			loop: null,
+		};
+		const { mount, update } = stage(
+			[{ template: panel([anim], material) }],
+			still,
+		);
+		update(0.5);
+		const u = drawn(mount)[0].material.uniforms;
+		expect(u.uMask0Speed.value.x).toBe(1);
+		expect(u.uMask1Speed.value.x).toBe(5);
 	});
 });

@@ -112,26 +112,6 @@ export function parseAnims(raw: unknown, nodes: number): EffectAnim[] {
 const length = (clip: EffectClip) => (clip.samples - 1) / clip.rate;
 
 /**
- * Which clip plays `time` seconds after the effect started, and where in
- * it: the start clip once (held on its last frame when nothing follows),
- * then the loop clip over and over.
- */
-export function animAt(
-	anim: EffectAnim,
-	time: number,
-): { clip: EffectClip; time: number } | null {
-	const t = Math.max(0, time);
-	const { start, loop } = anim;
-	if (start && (!loop || t < length(start))) {
-		return { clip: start, time: Math.min(t, length(start)) };
-	}
-	if (!loop) return null;
-	const span = length(loop);
-	const into = t - (start ? length(start) : 0);
-	return { clip: loop, time: span > 0 ? into % span : 0 };
-}
-
-/**
  * Every clip that has a say `time` seconds after the effect started, in
  * the order they are laid over the rest pose: the start clip (on its last
  * frame once it is over), then the loop clip. What the loop clip does not

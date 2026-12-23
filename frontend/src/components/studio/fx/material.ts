@@ -439,6 +439,7 @@ export function effectMaterial(
 		};
 	}
 	let slot = 0;
+	const maskSlots: string[] = [];
 	maskParams.forEach((mask, i) => {
 		const loaded = textures.masks[i];
 		if (!loaded || slot > 1) return;
@@ -449,6 +450,7 @@ export function effectMaterial(
 		uniforms[`uMask${slot}Rotate`] = { value: new Vector4(...mask.rotate) };
 		uniforms[`uMask${slot}UvSet`] = { value: mask.uvSet };
 		uniforms[`uMask${slot}AsAlpha`] = { value: mask.asAlpha ? 1 : 0 };
+		maskSlots.push(mask.slot);
 		slot++;
 	});
 	const material = new ShaderMaterial({
@@ -474,6 +476,7 @@ export function effectMaterial(
 		blendSrc: params.blend === 2 ? DstColorFactor : OneFactor,
 		blendDst: params.blend === 2 ? ZeroFactor : OneMinusSrcAlphaFactor,
 	});
+	material.userData.maskSlots = maskSlots;
 	material.onBeforeRender = (renderer) => {
 		renderer.getDrawingBufferSize(material.uniforms.uResolution.value);
 	};
@@ -535,20 +538,19 @@ export function refreshMaterial(
 		u.uDissolveUvSet.value = dissolve.uvSet;
 		u.uDissolveRotate.value.set(...dissolve.rotate);
 	}
-	// The masks in the order the material was built with.
-	let slot = 0;
-	params.samples
-		.filter((s) => s.use === "mask")
-		.forEach((mask, i) => {
-			const loaded = textures.masks[i];
-			if (!loaded || slot > 1) return;
-			u[`uMask${slot}ST`]?.value.set(...loaded.st);
-			u[`uMask${slot}Speed`]?.value.set(...mask.speed);
-			u[`uMask${slot}Rotate`]?.value.set(...mask.rotate);
-			if (u[`uMask${slot}UvSet`]) {
-				u[`uMask${slot}UvSet`].value = mask.uvSet;
-				u[`uMask${slot}AsAlpha`].value = mask.asAlpha ? 1 : 0;
-			}
-			slot++;
-		});
+	// Each mask by the texture it was built from: a clip that changes what a
+	// texture is used for must not hand one mask the numbers of another.
+	const masks = params.samples.filter((s) => s.use === "mask");
+	const built: string[] = material.userData.maskSlots ?? [];
+	built.forEach((name, slot) => {
+		const i = masks.findIndex((mask) => mask.slot === name);
+		const loaded = textures.masks[i];
+		if (i < 0 || !loaded) return;
+		const mask = masks[i];
+		u[`uMask${slot}ST`].value.set(...loaded.st);
+		u[`uMask${slot}Speed`].value.set(...mask.speed);
+		u[`uMask${slot}Rotate`].value.set(...mask.rotate);
+		u[`uMask${slot}UvSet`].value = mask.uvSet;
+		u[`uMask${slot}AsAlpha`].value = mask.asAlpha ? 1 : 0;
+	});
 }

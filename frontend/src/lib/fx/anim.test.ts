@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-	animAt,
 	type EffectClip,
 	type EffectTrack,
 	eachClipAt,
@@ -77,32 +76,6 @@ describe("effect clips, reading", () => {
 	});
 });
 
-describe("effect clips, time", () => {
-	const start = clip(3);
-	const loop = clip(5);
-
-	test("a start clip plays once and holds its last frame", () => {
-		const anim = { node: 0, start, loop: null };
-		expect(animAt(anim, 0.25)).toEqual({ clip: start, time: 0.25 });
-		expect(animAt(anim, 7)).toEqual({ clip: start, time: 1 });
-		expect(animAt(anim, -3)).toEqual({ clip: start, time: 0 });
-	});
-
-	test("a loop clip follows the start clip and goes round", () => {
-		const anim = { node: 0, start, loop };
-		expect(animAt(anim, 0.5)).toEqual({ clip: start, time: 0.5 });
-		expect(animAt(anim, 1.5)).toEqual({ clip: loop, time: 0.5 });
-		expect(animAt(anim, 1 + 2 + 0.5)).toEqual({ clip: loop, time: 0.5 });
-		expect(animAt({ node: 0, start: null, loop }, 4.5)).toEqual({
-			clip: loop,
-			time: 0.5,
-		});
-		// A loop of one sample has no length to go round.
-		expect(animAt({ node: 0, start: null, loop: clip(1) }, 9)?.time).toBe(0);
-		expect(animAt({ node: 0, start: null, loop: null }, 1)).toBeNull();
-	});
-});
-
 describe("effect clips, what has a say at a time", () => {
 	const start = clip(3);
 	const loop = clip(5);
@@ -130,6 +103,9 @@ describe("effect clips, what has a say at a time", () => {
 		expect(said({ node: 0, start: null, loop }, 2.5)).toEqual([[loop, 0.5]]);
 		expect(said({ node: 0, start: null, loop: null }, 1)).toEqual([]);
 		expect(said({ node: 0, start, loop: null }, -4)).toEqual([[start, 0]]);
+		// A loop of one sample has no length to go round.
+		const one = clip(1);
+		expect(said({ node: 0, start: null, loop: one }, 9)).toEqual([[one, 0]]);
 	});
 });
 

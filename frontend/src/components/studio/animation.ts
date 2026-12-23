@@ -492,6 +492,9 @@ export class AnimationController {
 	seek(time: number): void {
 		if (!this.action) return;
 		const t = Math.max(0, Math.min(time, this.snapshot.duration));
+		// A fade stands still while paused: sought then, the clip alone is
+		// shown at the time asked for, not a blend that depends on the pause.
+		if (!this.snapshot.playing && this.retiring.length) this.cut();
 		this.action.time = t;
 		this.action.paused = !this.snapshot.playing;
 		this.prevTime = t;
