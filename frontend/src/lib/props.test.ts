@@ -478,9 +478,12 @@ describe("attachments", () => {
 		expect(leftBehind(travel, 1, 1, false)).toEqual([0, 0, 0]);
 		expect(leftBehind(travel, 3, 1, false)).toEqual([-2, 0, -4]);
 		// A time that is not a number leaves it on its mount.
-		expect(leftBehind(() => [0, 0, 4], Number.NaN, 1, false)).toEqual([
-			0, 0, 0,
-		]);
+		const held = (t: number): [number, number, number] => [
+			0,
+			0,
+			Number.isFinite(t) ? 4 * t : 0,
+		];
+		expect(leftBehind(held, Number.NaN, 1, false)).toEqual([0, 0, 0]);
 		// Travelling: carried along until it lets go, left there after.
 		expect(leftBehind(travel, 0.5, 1, true)).toEqual([0.5, 0, 1]);
 		expect(leftBehind(travel, 3, 1, true)).toEqual([1, 0, 2]);
