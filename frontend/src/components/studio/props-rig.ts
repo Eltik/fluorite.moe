@@ -402,19 +402,25 @@ export class PropsRig {
 		travel: ((time: number) => Vector3 | null) | null,
 		travelling: boolean,
 	): void {
+		// A clip held still is stepped again: where such a prop stands has changed.
+		if (travel !== this.travel || travelling !== this.travelling) {
+			this.restep = true;
+		}
 		this.travel = travel;
 		this.travelling = travelling;
 	}
 
 	/**
 	 * Puts a prop where its mount has it, or, once it has let go of the
-	 * character, where that left it. Returns whether it moved.
+	 * character, where that left it. Returns whether it moved. Only a prop
+	 * that hangs on the model itself is left behind: one on a bone would have
+	 * to stop following the bone too, and stays on it.
 	 */
 	private place(deco: MountedDeco, free: number | null, time: number): boolean {
 		const to = this.placed.copy(deco.home);
 		const travel = this.travel;
 		const frame = deco.root.parent;
-		if (free !== null && travel && frame && travel(0)) {
+		if (free !== null && travel && frame === this.model.content && travel(0)) {
 			const step = leftBehind(
 				(t) => (travel(t) ?? this.nowhere).toArray(),
 				time,

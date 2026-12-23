@@ -145,7 +145,7 @@ describe("props rig, a prop that lets go of the character", () => {
 		];
 		// The game carries the character four world units a second along z.
 		const travel = (time: number) => new Vector3(0, 0, 4 * time);
-		return { rig, root, travel };
+		return { rig, root, travel, content };
 	}
 
 	test("shown in place, the character stays and the prop falls behind from when it let go", () => {
@@ -186,6 +186,33 @@ describe("props rig, a prop that lets go of the character", () => {
 		rig.setEnabled(true, false);
 		rig.update("dash.glb", null, 2);
 		expect(root.position.toArray()).toEqual([0, 1, 0]);
+	});
+
+	test("a change of how the character is shown is seen at a time held still", () => {
+		const { rig, root, travel } = ridden();
+		rig.setTravel(travel, false);
+		rig.update("dash.glb", null, 1.5);
+		expect(root.position.z).toBe(-4);
+		rig.setTravel(travel, false);
+		expect(rig.update("dash.glb", null, 1.5)).toBe(false);
+		rig.setTravel(travel, true);
+		expect(rig.update("dash.glb", null, 1.5)).toBe(true);
+		expect(root.position.z).toBe(8);
+		rig.setTravel(null, true);
+		expect(rig.update("dash.glb", null, 1.5)).toBe(true);
+		expect(root.position.z).toBe(0);
+	});
+
+	test("a prop on a bone stays on its bone: the bone already goes where the character does", () => {
+		const { rig, root, travel, content } = ridden();
+		const hand = new Object3D();
+		content.add(hand);
+		hand.add(root);
+		for (const travelling of [false, true]) {
+			rig.setTravel(travel, travelling);
+			rig.update("dash.glb", null, 3);
+			expect(root.position.toArray()).toEqual([0, 1, 0]);
+		}
 	});
 
 	test("the walk along the clip puts the prop where each time has it, and back", () => {
