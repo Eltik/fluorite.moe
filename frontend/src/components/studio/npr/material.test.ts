@@ -13,6 +13,7 @@ import {
 	BODY_LIGHT,
 	createEyeMaterial,
 	createNprMaterial,
+	depthWriteOf,
 	FACE_SATURATION,
 	PARALLAX_GLOW,
 	STOCKING_COVER,
@@ -22,7 +23,11 @@ import {
 	takesCastShadow,
 } from "@/components/studio/npr/material";
 import { EYE_GAIN } from "@/components/studio/npr/rig";
-import { NPR_FRAGMENT, NPR_VERTEX } from "@/components/studio/npr/shaders";
+import {
+	GROUND_SHADOW_FRAGMENT,
+	NPR_FRAGMENT,
+	NPR_VERTEX,
+} from "@/components/studio/npr/shaders";
 import { fallbackRamp } from "@/components/studio/npr/textures";
 
 /** A loaded game material: extras in userData, resolved data textures beside them. */
@@ -516,7 +521,14 @@ describe("cast shadows", () => {
 		expect(
 			build(gameMaterial({}, []), "cloth").uniforms.uShadowReceive.value,
 		).toBe(1);
-		expect(NPR_FRAGMENT).toContain("uShadowOn < 0.5 || uShadowReceive < 0.5");
+		expect(NPR_FRAGMENT).toContain(
+			"float sh = uShadowReceive < 0.5 ? 1.0 : selfShadow(vPosW, N, L);",
+		);
+	});
+
+	test("the floor's shadow does not hang on a material's switch", () => {
+		expect(GROUND_SHADOW_FRAGMENT).toContain("selfShadow(");
+		expect(GROUND_SHADOW_FRAGMENT).not.toContain("uShadowReceive");
 	});
 });
 
@@ -539,5 +551,21 @@ describe("a blended surface", () => {
 	test("an opaque surface keeps what the model says", () => {
 		const source = gameMaterial({ _ZWrite: 0 }, []);
 		expect(build(source, "cloth").depthWrite).toBe(true);
+	});
+
+	test("a surface the Studio does not blend keeps it too, whatever its type", () => {
+		const cutout = gameMaterial({ _SurfaceType: 1, _ZWrite: 0 }, []);
+		expect(build(cutout, "cloth").depthWrite).toBe(true);
+		const extras = cutout.userData as MaterialExtras;
+		expect(depthWriteOf({ depthWrite: true }, extras, false)).toBe(true);
+		expect(depthWriteOf({ depthWrite: true }, extras, true)).toBe(false);
+	});
+
+	test("with no depth switch in the material, the model decides", () => {
+		const extras = gameMaterial({ _SurfaceType: 1 }, []).userData;
+		expect(
+			depthWriteOf({ depthWrite: false }, extras as MaterialExtras, true),
+		).toBe(false);
+		expect(depthWriteOf({ depthWrite: true }, null, true)).toBe(true);
 	});
 });

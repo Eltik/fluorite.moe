@@ -188,7 +188,6 @@ uniform mat4 uShadowMatrix;
 uniform vec2 uShadowBias;
 uniform float uShadowTexel;
 uniform float uShadowOn;
-uniform float uShadowReceive;
 
 /** Area of the 5-texel tent (half-width 2.5, normalised to 1) left of x. */
 float tentCdf(float x) {
@@ -215,7 +214,7 @@ void tentTaps(float f, out vec3 w, out vec3 o) {
 
 /** 1 lit, 0 shadowed; outside the map everything is lit. */
 float selfShadow(vec3 P, vec3 N, vec3 L) {
-	if (uShadowOn < 0.5 || uShadowReceive < 0.5) return 1.0;
+	if (uShadowOn < 0.5) return 1.0;
 	float k = 1.0 - clamp(dot(N, L), 0.0, 0.9);
 	vec3 p = P + L * (uShadowBias.x * k) + N * (uShadowBias.y * k);
 	vec4 sc = uShadowMatrix * vec4(p, 1.0);
@@ -556,7 +555,7 @@ void main() {
 	vec4 P = uPbrConst;
 	#endif
 	// 1 lit, 0 in the character's own shadow.
-	float sh = selfShadow(vPosW, N, L);
+	float sh = uShadowReceive < 0.5 ? 1.0 : selfShadow(vPosW, N, L);
 
 	vec3 color;
 	vec3 light;
@@ -857,6 +856,7 @@ uniform sampler2D uMap;
 uniform vec3 uBaseColor;
 uniform float uOpacity;
 uniform float uAlphaTest;
+uniform float uShadowReceive;
 uniform float uOutlineBrightness;
 uniform float uOutlineSaturation;
 varying vec2 vUv;

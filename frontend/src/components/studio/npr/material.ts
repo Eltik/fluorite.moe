@@ -126,9 +126,25 @@ export function wantsFaceFrame(extras: MaterialExtras): boolean {
 }
 
 /**
- * Whether a material darkens under the character's cast shadow. A carried
- * item or a prop is lit on its own: against Warfarin Studio, an arm throws no
- * shadow on Ardelia's sheep or on Chen's blade.
+ * Whether a surface writes depth. One the Studio blends follows the game's
+ * material: without it the far side of Minghe's sleeve draws over the near
+ * side in patches. Anything else keeps what the model says.
+ */
+export function depthWriteOf(
+	source: { depthWrite: boolean },
+	extras: MaterialExtras | null,
+	blended: boolean,
+): boolean {
+	if (!blended || floatOf(extras, "_SurfaceType", 0) !== 1) {
+		return source.depthWrite;
+	}
+	return floatOf(extras, "_ZWrite", source.depthWrite ? 1 : 0) !== 0;
+}
+
+/**
+ * Whether a material darkens under the cast shadow map. A carried item or a
+ * prop takes none, its own included: against Warfarin Studio, an arm throws
+ * no shadow on Ardelia's sheep or on Chen's blade. It still casts.
  */
 export function takesCastShadow(materialName: string): boolean {
 	return !/^M_(wpn|item)_/.test(materialName);
@@ -392,10 +408,7 @@ export function createNprMaterial(
 		side: s.side,
 		transparent,
 		depthTest: s.depthTest,
-		// A blended surface writes depth when the game's material does. Without
-		// it the far side of Minghe's sleeve draws over the near side in patches.
-		depthWrite:
-			f("_SurfaceType", 0) === 1 ? f("_ZWrite", 1) !== 0 : s.depthWrite,
+		depthWrite: depthWriteOf(s, extras, transparent),
 	});
 	if (premulBlend) {
 		material.blending = CustomBlending;
@@ -441,7 +454,11 @@ export function createUnlitMaterial(
 		transparent: s.transparent,
 		opacity: s.opacity,
 		side: s.side,
-		depthWrite: s.depthWrite,
+		depthWrite: depthWriteOf(
+			s,
+			(source.userData ?? null) as MaterialExtras | null,
+			s.transparent,
+		),
 		// The renderer's tone mapping is bypassed; the curve below is applied
 		// instead. With `toneMapped` off three omits its exposure declaration,
 		// so it is declared here; the renderer still uploads the value.
