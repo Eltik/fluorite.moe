@@ -1408,6 +1408,11 @@ mod store_rules {
             &rec(EFFECT, &[43, 142], &[]),
             STORE_RULES
         ));
+        // A character's bundle kept its streams from the first rules on, whatever else
+        // it holds.
+        let mut both = rec(EFFECT, &[43, 142], &[]);
+        both.containers.push((ENTITY.into(), 0, 0));
+        assert!(!gained_resources(&both, 1));
         let prop = Store::new("prop-at-1", &[rec(PROP, &[43, 142], &[])]);
         std::fs::write(prop.0.join("index/C.rules"), "1\n").unwrap();
         assert!(is_current(&prop.0, "C"));

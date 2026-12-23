@@ -616,6 +616,16 @@ mod tests {
     }
 
     #[test]
+    fn a_hide_at_the_very_time_of_a_show_ends_that_show() {
+        // Shown and hidden at 2 s: nothing plays. A hide before a show leaves it alone.
+        assert!(play_windows(vec![(2.0, f64::INFINITY)], &[2.0]).is_empty());
+        assert_eq!(
+            play_windows(vec![(2.0, f64::INFINITY), (0.0, f64::INFINITY)], &[1.0]),
+            vec![(0.0, 1.0), (2.0, f64::INFINITY)]
+        );
+    }
+
+    #[test]
     fn an_effect_an_animation_event_hides_is_not_closed_at_the_start() {
         let config = json!({
             "effects": [{"effectPath": "P_fx_run"}],

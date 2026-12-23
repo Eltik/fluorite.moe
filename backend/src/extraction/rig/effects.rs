@@ -378,6 +378,19 @@ impl Walk<'_, '_> {
                                 bound.name
                             ));
                         }
+                        let switches: Vec<&str> = tracks
+                            .iter()
+                            .filter_map(|t| t["name"].as_str())
+                            .filter(|n| SHADER_SWITCHES.contains(n))
+                            .collect();
+                        if !switches.is_empty() {
+                            self.warnings.push(format!(
+                                "clip {}: animates {}, which the Studio's shader is built \
+                                 with and does not change while it plays",
+                                bound.name,
+                                switches.join(", ")
+                            ));
+                        }
                         if bound.unscaled > 0 {
                             self.warnings.push(format!(
                                 "clip {}: {} curve(s) off a transform are kept as steps with \
@@ -643,6 +656,15 @@ fn property(attribute: u32, names: &[(String, PropertyKind)]) -> Option<(&str, P
 
 /// One curve of a clip as a track on `node`; `None` for what the player has no use for.
 /// A track's values run sample by sample, or hold one sample when the curve never changes.
+/// Material switches the Studio's effect shader is compiled with: a clip that animates one
+/// changes nothing there.
+const SHADER_SWITCHES: &[&str] = &[
+    "_UseDissolve",
+    "_UseBlend",
+    "_UseFresnel",
+    "_UseMainTexAsAlpha",
+];
+
 /// Whether a clip's `active` track sits on a particle system's node or above it. Unity
 /// starts such a system over when the node comes on; the player does not.
 fn switches_particles(nodes: &[Value], systems: &[Value], tracks: &[Value]) -> bool {
@@ -715,6 +737,9 @@ fn track(curve: &BoundCurve, node: usize, names: &[(String, PropertyKind)]) -> O
         .map(|v| (f64::from(*v) * 1e5).round() / 1e5)
         .collect();
     out.insert("values".into(), json!(rounded));
+    if curve.stepped && !still {
+        out.insert("step".into(), json!(true));
+    }
     Some(Value::Object(out))
 }
 
@@ -798,6 +823,7 @@ mod tests {
             attribute,
             width,
             values: values.to_vec(),
+            stepped: false,
         }
     }
 
@@ -849,12 +875,30 @@ mod tests {
         assert_eq!(below_root.get(&anim::crc32(b"all/panel")), Some(&2));
         assert_eq!(below_root.get(&anim::crc32(b"panel")), Some(&3));
         assert_eq!(below_root.get(&anim::crc32(b"stray")), None);
+        // Of two siblings with one name, a path means the first, as in Unity.
+        let twins = vec![
+            json!({"name": "root", "parent": null}),
+            json!({"name": "panel", "parent": 0}),
+            json!({"name": "panel", "parent": 0}),
+        ];
+        assert_eq!(node_paths(&twins, 0).get(&anim::crc32(b"panel")), Some(&1));
         // The same nodes under an animated child: paths start below it, and what is not
         // under it cannot be named.
         let below_all = node_paths(&nodes, 1);
         assert_eq!(below_all.get(&anim::crc32(b"")), Some(&1));
         assert_eq!(below_all.get(&anim::crc32(b"panel")), Some(&2));
         assert_eq!(below_all.len(), 2);
+    }
+
+    #[test]
+    fn a_stepped_curve_says_so_unless_it_never_changes() {
+        let mut moved = curve(CLASS_TRANSFORM, 1, 3, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert!(track(&moved, 0, &[]).unwrap().get("step").is_none());
+        moved.stepped = true;
+        assert_eq!(track(&moved, 0, &[]).unwrap()["step"], true);
+        let mut held = curve(CLASS_TRANSFORM, 1, 3, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        held.stepped = true;
+        assert!(track(&held, 0, &[]).unwrap().get("step").is_none());
     }
 
     #[test]

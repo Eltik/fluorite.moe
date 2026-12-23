@@ -411,6 +411,23 @@ impl Plain {
 }
 
 impl Plain {
+    /// Whether no key of `curve` has a slope: constant between keys, or not streamed at
+    /// all (a dense curve is sampled, a constant one never changes).
+    fn flat(&self, streamed: &[StreamedCurve], curve: usize) -> bool {
+        match streamed.get(curve).filter(|_| curve < self.streamed_count) {
+            Some(keys) => keys.iter().all(|(_, c)| c[..3] == [0.0; 3]),
+            None => curve >= self.streamed_count + self.dense.curves,
+        }
+    }
+
+    /// Whether `curve` is streamed and its keys do not all hold one value.
+    fn jumps(&self, streamed: &[StreamedCurve], curve: usize) -> bool {
+        streamed
+            .get(curve)
+            .filter(|_| curve < self.streamed_count)
+            .is_some_and(|keys| keys.windows(2).any(|k| k[0].1[3] != k[1].1[3]))
+    }
+
     /// Whether `curve` is kept in the dense part as 16-bit steps, not as floats.
     fn stepped(&self, curve: usize) -> bool {
         curve >= self.streamed_count
@@ -445,6 +462,8 @@ pub struct BoundCurve {
     pub width: usize,
     /// `values[sample * width + k]`.
     pub values: Vec<f32>,
+    /// The clip keeps it as steps: each key holds until the next, with nothing in between.
+    pub stepped: bool,
 }
 
 /// Every curve of a plain Mecanim clip, by binding. Object-reference curves are left out.
@@ -496,6 +515,9 @@ pub fn decode_bound(clip: &Value) -> Result<BoundCurves, String> {
         let on_transform = type_id == TYPE_TRANSFORM;
         let euler = on_transform && raw == ATTR_EULER;
         let out_width = if euler { 4 } else { width };
+        let components = first..first + width;
+        let stepped = components.clone().all(|c| plain.flat(&streamed, c))
+            && components.clone().any(|c| plain.jumps(&streamed, c));
         if !on_transform && plain.stepped(first) {
             unscaled += 1;
         }
@@ -535,6 +557,7 @@ pub fn decode_bound(clip: &Value) -> Result<BoundCurves, String> {
             },
             width: out_width,
             values,
+            stepped,
         });
     }
     Ok(BoundCurves {
@@ -998,6 +1021,40 @@ mod tests {
         .unwrap();
         assert_eq!(floats.unscaled, 0);
         assert_eq!(ends(&floats.curves[0]), [0.0, 4.0]);
+    }
+
+    #[test]
+    fn a_streamed_curve_without_slopes_is_stepped_and_one_without_keys_rests() {
+        let w = |x: f32| x.to_bits();
+        // Curve 0: a float held at 0, then at 0.25 from 0.5 s. Curve 1: the same float
+        // easing (a slope). Curves 2-4: a scale with no keys; 5-8: a rotation with none.
+        let mut words = vec![w(0.0), 2, 0, 0, 0, 0, w(0.0), 1, 0, 0, w(0.5), w(0.0)];
+        words.extend([w(0.5), 2, 0, 0, 0, 0, w(0.25), 1, 0, 0, w(0.5), w(0.25)]);
+        words.extend([w(f32::INFINITY), 0]);
+        let float = |path: u32| json!({"typeID": 23, "attribute": 2_292_127_880u32, "path": path, "isPPtrCurve": 0});
+        let clip = plain_clip(
+            json!([float(1), float(2), binding(3, 7), binding(2, 7)]),
+            json!({
+                "m_StreamedClip": {"curveCount": 9, "data": words},
+                "m_DenseClip": {"m_CurveCount": 0, "m_FrameCount": 0, "m_SampleRate": 1.0,
+                    "m_BeginTime": 0.0, "m_SampleArray": [], "m_ACLArray": []},
+                "m_ConstantClip": {"data": []},
+            }),
+            1.0,
+        );
+        let bound = decode_bound(&clip).unwrap();
+        let stepped: Vec<bool> = bound.curves.iter().map(|c| c.stepped).collect();
+        assert_eq!(stepped, [true, false, false, false]);
+        assert_eq!(bound.curves[0].values[0], 0.0);
+        assert_eq!(*bound.curves[0].values.last().unwrap(), 0.25);
+        // What has no key rests: a scale at one, a rotation at the identity.
+        assert!(bound.curves[2].values.iter().all(|v| *v == 1.0));
+        assert!(
+            bound.curves[3]
+                .values
+                .chunks(4)
+                .all(|q| q == [0.0, 0.0, 0.0, 1.0])
+        );
     }
 
     #[test]
