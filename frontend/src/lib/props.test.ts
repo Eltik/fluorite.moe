@@ -259,3 +259,53 @@ describe("a prop's own clips", () => {
 		expect(propClipTime(Number.NaN, 2.5, false)).toBe(0);
 	});
 });
+
+describe("a prop that differs between states sharing one clip", () => {
+	const PLATFORM = parseDecoIndex({
+		format: 1,
+		id: "chr_0034_typhoea",
+		items: [{ n: 1, prefab: "p", file: "1.glb", mount: "wep_R" }],
+		clips: {},
+		states: {
+			"Document.DocumentIdle": {
+				"1": { visible: {}, clip: "clips/1/idle.glb", loop: true },
+			},
+			"Weapon.WeaponIdle": { "1": { visible: { Mesh_all: [[0, 1]] } } },
+		},
+	}) as DecoIndex;
+	const [platform] = PLATFORM.items;
+
+	test("the state is asked, not the clip", () => {
+		expect(
+			decoClip(PLATFORM, platform, "idle.glb", "Document.DocumentIdle"),
+		).toEqual({ file: "clips/1/idle.glb", loop: true });
+		expect(
+			decoClip(PLATFORM, platform, "idle.glb", "Overview.OverviewIdle"),
+		).toBeNull();
+		expect(
+			decoVisibility(
+				PLATFORM,
+				platform,
+				"idle.glb",
+				0,
+				"Overview.OverviewIdle",
+			),
+		).toEqual({});
+		expect(
+			decoVisibility(PLATFORM, platform, "w.glb", 0, "Weapon.WeaponIdle"),
+		).toEqual({ Mesh_all: true });
+	});
+
+	test("a clip played outside the menu, and an export without states, go by clip", () => {
+		expect(decoClip(PLATFORM, platform, "idle.glb")).toBeNull();
+		const [sheep] = COMPANION.items;
+		expect(COMPANION.states).toBeNull();
+		expect(
+			decoClip(COMPANION, sheep, "loop.glb", "Overview.OverviewIdle")?.file,
+		).toBe("clips/1/sheep_loop.glb");
+	});
+
+	test("clips named only by a state are still fetched", () => {
+		expect(decoClipFiles(PLATFORM, platform)).toEqual(["clips/1/idle.glb"]);
+	});
+});

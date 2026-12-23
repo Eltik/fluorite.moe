@@ -1610,6 +1610,7 @@ function CharProps({
 			entry?.file ?? null,
 			entry?.source ?? null,
 			controller?.time ?? 0,
+			controller?.state.menuState ?? null,
 		);
 		if (changed) invalidate();
 	});

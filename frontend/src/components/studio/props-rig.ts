@@ -118,6 +118,7 @@ export class PropsRig {
 	private weaponOn = true;
 	private propsOn = true;
 	private lastClip: string | null | undefined;
+	private lastState: string | null = null;
 	private lastTime = Number.NaN;
 	private lastWeaponVisible: boolean | null = null;
 	private disposed = false;
@@ -318,9 +319,17 @@ export class PropsRig {
 		clip: string | null,
 		source: ClipSource | null,
 		time: number,
+		state: string | null = null,
 	): boolean {
 		if (this.disposed) return false;
-		if (clip === this.lastClip && time === this.lastTime) return false;
+		if (
+			clip === this.lastClip &&
+			time === this.lastTime &&
+			state === this.lastState
+		) {
+			return false;
+		}
+		this.lastState = state;
 		this.lastClip = clip;
 		this.lastTime = time;
 		let changed = false;
@@ -336,10 +345,12 @@ export class PropsRig {
 		if (cs?.deco) {
 			for (const deco of this.decos) {
 				const vis = this.propsOn
-					? decoVisibility(cs.deco, deco.item, clip, time)
+					? decoVisibility(cs.deco, deco.item, clip, time, state)
 					: {};
 				const paths = Object.keys(vis);
-				const own = this.propsOn ? decoClip(cs.deco, deco.item, clip) : null;
+				const own = this.propsOn
+					? decoClip(cs.deco, deco.item, clip, state)
+					: null;
 				const any = decoShown(vis, this.pose(deco, own, time));
 				if (deco.root.visible !== any) {
 					deco.root.visible = any;

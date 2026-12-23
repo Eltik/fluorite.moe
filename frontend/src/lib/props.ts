@@ -60,6 +60,13 @@ export interface DecoIndex {
 	items: DecoItem[];
 	/** Keyed by clip file. Clips without an entry hide every prop. */
 	clips: Record<string, DecoClipTracks>;
+	/**
+	 * Keyed by menu state, when the export has it. Two states can play one
+	 * clip while a prop differs between them (Typhoea's platform shows on the
+	 * document page and not in the overview, over the same idle), so a state
+	 * is asked before its clip.
+	 */
+	states: Record<string, DecoClipTracks> | null;
 }
 
 function num(value: unknown): number | undefined {
@@ -150,28 +157,47 @@ export function parseDecoIndex(json: unknown): DecoIndex | null {
 			});
 		}
 	}
-	const clips: Record<string, DecoClipTracks> = {};
-	if (r.clips && typeof r.clips === "object") {
-		for (const [file, rawItems] of Object.entries(
-			r.clips as Record<string, unknown>,
+	return {
+		id: str(r.id) ?? "",
+		items,
+		clips: decoTable(r.clips) ?? {},
+		states: decoTable(r.states),
+	};
+}
+
+function decoTable(raw: unknown): Record<string, DecoClipTracks> | null {
+	if (!raw || typeof raw !== "object") return null;
+	const table: Record<string, DecoClipTracks> = {};
+	for (const [file, rawItems] of Object.entries(
+		raw as Record<string, unknown>,
+	)) {
+		if (!rawItems || typeof rawItems !== "object") continue;
+		const perItem: DecoClipTracks = {};
+		for (const [n, rawItem] of Object.entries(
+			rawItems as Record<string, unknown>,
 		)) {
-			if (!rawItems || typeof rawItems !== "object") continue;
-			const perItem: DecoClipTracks = {};
-			for (const [n, rawItem] of Object.entries(
-				rawItems as Record<string, unknown>,
-			)) {
-				const item = (rawItem ?? {}) as Record<string, unknown>;
-				const own = str(item.clip);
-				perItem[n] = { visible: tracks(item.visible) };
-				if (own) {
-					perItem[n].clip = own;
-					perItem[n].loop = item.loop === true;
-				}
+			const item = (rawItem ?? {}) as Record<string, unknown>;
+			const own = str(item.clip);
+			perItem[n] = { visible: tracks(item.visible) };
+			if (own) {
+				perItem[n].clip = own;
+				perItem[n].loop = item.loop === true;
 			}
-			clips[file] = perItem;
 		}
+		table[file] = perItem;
 	}
-	return { id: str(r.id) ?? "", items, clips };
+	return table;
+}
+
+function decoTracks(
+	index: DecoIndex,
+	item: DecoItem,
+	clip: string | null,
+	state: string | null,
+): DecoItemTracks | null {
+	const key = String(item.n);
+	if (state && index.states) return index.states[state]?.[key] ?? null;
+	return (clip && index.clips[clip]?.[key]) || null;
 }
 
 /**
@@ -218,15 +244,16 @@ export function weaponVisible(
 /**
  * Per-node visibility of one deco item during `clip`: node path → shown.
  * An empty map means the whole item is hidden (no entry for this clip).
+ * `state` is the menu state playing the clip, null for a clip on its own.
  */
 export function decoVisibility(
 	index: DecoIndex,
 	item: DecoItem,
 	clip: string | null,
 	time: number,
+	state: string | null = null,
 ): Record<string, boolean> {
-	if (!clip) return {};
-	const perItem = index.clips[clip]?.[String(item.n)];
+	const perItem = decoTracks(index, item, clip, state);
 	if (!perItem) return {};
 	const out: Record<string, boolean> = {};
 	for (const [path, t] of Object.entries(perItem.visible)) {
@@ -240,18 +267,20 @@ export function decoClip(
 	index: DecoIndex,
 	item: DecoItem,
 	clip: string | null,
+	state: string | null = null,
 ): { file: string; loop: boolean } | null {
-	if (!clip) return null;
-	const own = index.clips[clip]?.[String(item.n)];
+	const own = decoTracks(index, item, clip, state);
 	return own?.clip ? { file: own.clip, loop: own.loop === true } : null;
 }
 
 /** Every clip file a prop plays by itself, once each. */
 export function decoClipFiles(index: DecoIndex, item: DecoItem): string[] {
 	const files = new Set<string>();
-	for (const perItem of Object.values(index.clips)) {
-		const file = perItem[String(item.n)]?.clip;
-		if (file) files.add(file);
+	for (const table of [index.clips, index.states ?? {}]) {
+		for (const perItem of Object.values(table)) {
+			const file = perItem[String(item.n)]?.clip;
+			if (file) files.add(file);
+		}
 	}
 	return [...files];
 }
