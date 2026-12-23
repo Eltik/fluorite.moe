@@ -1,7 +1,8 @@
 /**
- * Loads the default weapon and the deco props of a model, hangs them on their
- * mount nodes, shades them like the character and drives their visibility
- * from the clip time (see `lib/props` for the rules).
+ * Loads the default weapon and the props of a model (character-screen deco
+ * and the attachments its clips bring out), hangs them on their mount nodes,
+ * shades them like the character and drives their visibility from the clip
+ * time (see `lib/props` for the rules).
  */
 import {
 	type AnimationAction,
@@ -32,12 +33,14 @@ import { modelFileUrl } from "@/lib/api";
 import type { ClipSource } from "@/lib/clips";
 import {
 	type DecoItem,
+	type DecoOwnClip,
 	decoClip,
 	decoClipFiles,
+	decoGate,
 	decoShown,
 	decoVisibility,
 	nodeName,
-	propClipTime,
+	ownClipTime,
 	propClockStep,
 	type WeaponInfo,
 	weaponVisible,
@@ -363,7 +366,10 @@ export class PropsRig {
 				const own = this.propsOn
 					? decoClip(cs.deco, deco.item, clip, state)
 					: null;
-				const any = decoShown(vis, this.pose(deco, own, time, step));
+				const gate = this.propsOn
+					? decoGate(cs.deco, deco.item, clip, time, state)
+					: null;
+				const any = decoShown(vis, this.pose(deco, own, time, step), gate);
 				if (deco.root.visible !== any) {
 					deco.root.visible = any;
 					changed = true;
@@ -397,7 +403,7 @@ export class PropsRig {
 	 */
 	private pose(
 		deco: MountedDeco,
-		own: { file: string; loop: boolean } | null,
+		own: DecoOwnClip | null,
 		time: number,
 		step: number,
 	): boolean {
@@ -415,7 +421,7 @@ export class PropsRig {
 			deco.clock += step;
 		}
 		if (!next || !clip || !own) return false;
-		next.time = propClipTime(deco.clock, clip.duration, own.loop);
+		next.time = ownClipTime(own, deco.clock, time, clip.duration);
 		deco.mixer.update(0);
 		return true;
 	}

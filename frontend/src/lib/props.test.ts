@@ -3,9 +3,11 @@ import {
 	type DecoIndex,
 	decoClip,
 	decoClipFiles,
+	decoGate,
 	decoShown,
 	decoVisibility,
 	nodeName,
+	ownClipTime,
 	parseDecoIndex,
 	parseWeaponInfo,
 	propClipTime,
@@ -224,6 +226,8 @@ describe("a prop's own clips", () => {
 		expect(decoClip(COMPANION, sheep, "loop.glb")).toEqual({
 			file: "clips/1/sheep_loop.glb",
 			loop: true,
+			at: 0,
+			synced: false,
 		});
 		expect(decoClip(COMPANION, sheep, "start.glb")?.loop).toBe(false);
 		// A missing loop flag plays once.
@@ -281,7 +285,7 @@ describe("a prop that differs between states sharing one clip", () => {
 	test("the state is asked, not the clip", () => {
 		expect(
 			decoClip(PLATFORM, platform, "idle.glb", "Document.DocumentIdle"),
-		).toEqual({ file: "clips/1/idle.glb", loop: true });
+		).toMatchObject({ file: "clips/1/idle.glb", loop: true });
 		expect(
 			decoClip(PLATFORM, platform, "idle.glb", "Overview.OverviewIdle"),
 		).toBeNull();
@@ -350,5 +354,92 @@ describe("a prop's own clock", () => {
 	test("starts from the new clip's time when the character changes clip", () => {
 		expect(propClockStep(null, 0.3, 2.5, true)).toBe(0.3);
 		expect(propClockStep(null, -1, 2.5, true)).toBe(0);
+	});
+});
+
+// chr_0036_jsspsi: a teapot the game brings out for the length of one clip,
+// and a brush that is out for part of another and starts its own clip late.
+const ATTACHED = parseDecoIndex({
+	id: "chr_0036_jsspsi",
+	items: [
+		{ n: 1, prefab: "pot", file: "1.glb", mount: "", kind: "attachment" },
+		{ n: 2, prefab: "brush", file: "2.glb", mount: "", kind: "attachment" },
+	],
+	clips: {
+		"sit.glb": {
+			"1": {
+				visible: {},
+				shown: [
+					[0, 1],
+					[16.667, 0],
+				],
+				clip: "clips/1/pot_sit.glb",
+				loop: false,
+			},
+		},
+		"pose.glb": {
+			"2": {
+				visible: {},
+				shown: [
+					[0, 0],
+					[1.5, 1],
+				],
+				at: 1.5,
+				clip: "clips/2/brush_pose.glb",
+			},
+			"1": {
+				visible: {},
+				shown: [[0, 1]],
+			},
+		},
+	},
+	states: {},
+}) as DecoIndex;
+
+describe("attachments", () => {
+	const [pot, brush] = ATTACHED.items;
+
+	test("show inside their window of the clip that brings them out", () => {
+		expect(decoGate(ATTACHED, pot, "sit.glb", 3)).toBe(true);
+		expect(decoGate(ATTACHED, pot, "sit.glb", 16.7)).toBe(false);
+		expect(decoGate(ATTACHED, brush, "pose.glb", 1)).toBe(false);
+		expect(decoGate(ATTACHED, brush, "pose.glb", 2)).toBe(true);
+		// Another clip, no clip, or a menu state: no window, so hidden like
+		// any prop the clip does not name.
+		expect(decoGate(ATTACHED, brush, "sit.glb", 2)).toBeNull();
+		expect(decoGate(ATTACHED, pot, null, 0)).toBeNull();
+		expect(decoGate(ATTACHED, pot, "sit.glb", 3, "Overview.Idle")).toBeNull();
+		expect(decoShown({}, false, null)).toBe(false);
+	});
+
+	test("an open window shows one that plays no clip, a closed one hides one that does", () => {
+		expect(decoClip(ATTACHED, pot, "pose.glb")).toBeNull();
+		expect(decoShown({}, false, true)).toBe(true);
+		expect(decoShown({}, true, false)).toBe(false);
+		expect(decoShown({ Mesh: false }, true, true)).toBe(false);
+		expect(decoShown({ Mesh: true }, true, false)).toBe(false);
+		// A deco prop has no window and keeps its own rule.
+		expect(decoShown({}, true)).toBe(true);
+		expect(decoShown({}, false)).toBe(false);
+	});
+
+	test("play their own clip off the character's clip time", () => {
+		const own = decoClip(ATTACHED, brush, "pose.glb");
+		expect(own).toEqual({
+			file: "clips/2/brush_pose.glb",
+			loop: false,
+			at: 1.5,
+			synced: true,
+		});
+		if (!own) throw new Error("no clip");
+		// Its own clock is ignored; the character's time minus the delay counts.
+		expect(ownClipTime(own, 40, 1, 3)).toBe(0);
+		expect(ownClipTime(own, 40, 2.5, 3)).toBeCloseTo(1);
+		expect(ownClipTime(own, 40, 9, 3)).toBe(3);
+		// The character's loop wrapping restarts it.
+		expect(ownClipTime(own, 40, 1.6, 3)).toBeCloseTo(0.1);
+		const sheep = decoClip(COMPANION, COMPANION.items[0], "loop.glb");
+		if (!sheep) throw new Error("no clip");
+		expect(ownClipTime(sheep, 3.6, 0.1, 3.15)).toBeCloseTo(0.45);
 	});
 });

@@ -50,6 +50,13 @@ export interface DecoItemTracks {
 	 */
 	clip?: string;
 	loop?: boolean;
+	/**
+	 * When the whole prop shows, for one the game spawns for the length of a
+	 * clip (an attachment). Its own clip then runs off the character's clip
+	 * time, `at` seconds in, instead of beside it.
+	 */
+	shown?: VisibilityTrack;
+	at?: number;
 }
 
 /** Per item (`n`). */
@@ -183,6 +190,11 @@ function decoTable(raw: unknown): Record<string, DecoClipTracks> | null {
 				perItem[n].clip = own;
 				perItem[n].loop = item.loop === true;
 			}
+			const shown = track(item.shown);
+			if (shown) {
+				perItem[n].shown = shown;
+				perItem[n].at = Math.max(num(item.at) ?? 0, 0);
+			}
 		}
 		table[file] = perItem;
 	}
@@ -262,15 +274,46 @@ export function decoVisibility(
 	return out;
 }
 
+/** What a prop's own clip is timed by and where it starts. */
+export interface DecoOwnClip {
+	file: string;
+	loop: boolean;
+	/** Seconds into the character's clip at which it starts. */
+	at: number;
+	/** Whether it follows the character's clip time (an attachment's does). */
+	synced: boolean;
+}
+
 /** The clip a prop plays by itself during `clip`, if any. */
 export function decoClip(
 	index: DecoIndex,
 	item: DecoItem,
 	clip: string | null,
 	state: string | null = null,
-): { file: string; loop: boolean } | null {
+): DecoOwnClip | null {
 	const own = decoTracks(index, item, clip, state);
-	return own?.clip ? { file: own.clip, loop: own.loop === true } : null;
+	if (!own?.clip) return null;
+	return {
+		file: own.clip,
+		loop: own.loop === true,
+		at: own.at ?? 0,
+		synced: own.shown !== undefined,
+	};
+}
+
+/**
+ * Whether an attachment is out at `time` of `clip`; null for a prop that has
+ * no such window (a deco prop, or an attachment outside its clips).
+ */
+export function decoGate(
+	index: DecoIndex,
+	item: DecoItem,
+	clip: string | null,
+	time: number,
+	state: string | null = null,
+): boolean | null {
+	const shown = decoTracks(index, item, clip, state)?.shown;
+	return shown ? sampleTrack(shown, time) >= 0.5 : null;
 }
 
 /** Every clip file a prop plays by itself, once each. */
@@ -286,16 +329,21 @@ export function decoClipFiles(index: DecoIndex, item: DecoItem): string[] {
 }
 
 /**
- * Whether a prop shows during a clip. Tracked nodes decide when there are
- * any; a prop with only a clip of its own is shown, since its clip is what
- * hides it (it scales the prop to nothing).
+ * Whether a prop shows during a clip. An attachment's window (`gate`) comes
+ * first: closed hides it, open shows it even with no clip of its own. Then
+ * tracked nodes decide when there are any; a prop with only a clip of its
+ * own is shown, since its clip is what hides it (it scales the prop to
+ * nothing).
  */
 export function decoShown(
 	visible: Record<string, boolean>,
 	playsOwnClip: boolean,
+	gate: boolean | null = null,
 ): boolean {
+	if (gate === false) return false;
 	const paths = Object.keys(visible);
-	return paths.length ? paths.some((p) => visible[p]) : playsOwnClip;
+	if (paths.length) return paths.some((p) => visible[p]);
+	return gate === true || playsOwnClip;
 }
 
 /**
@@ -325,6 +373,19 @@ export function propClipTime(
 ): number {
 	if (!(duration > 0) || !(time > 0)) return 0;
 	return loop ? time % duration : Math.min(time, duration);
+}
+
+/**
+ * Where a prop's own clip stands: an attachment's runs off the character's
+ * clip `time` (it restarts with it), any other prop's off its own `clock`.
+ */
+export function ownClipTime(
+	own: DecoOwnClip,
+	clock: number,
+	time: number,
+	duration: number,
+): number {
+	return propClipTime((own.synced ? time : clock) - own.at, duration, own.loop);
 }
 
 /** The last path segment of a node path (`a/b/Mesh_all` → `Mesh_all`). */
