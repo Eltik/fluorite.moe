@@ -203,6 +203,24 @@ describe("props rig, a prop that lets go of the character", () => {
 		expect(root.position.z).toBe(0);
 	});
 
+	test("a travel that fails or is not a number leaves the prop on its mount", () => {
+		const { rig, root } = ridden();
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			rig.setTravel(() => {
+				throw new Error("no track");
+			}, false);
+			expect(() => rig.update("dash.glb", null, 3)).not.toThrow();
+			expect(root.position.toArray()).toEqual([0, 1, 0]);
+			rig.setTravel((t) => new Vector3(0, 0, t > 1 ? Number.NaN : 0), false);
+			rig.update("dash.glb", null, 3);
+			expect(root.position.toArray()).toEqual([0, 1, 0]);
+		} finally {
+			console.warn = warn;
+		}
+	});
+
 	test("a prop on a bone stays on its bone: the bone already goes where the character does", () => {
 		const { rig, root, travel, content } = ridden();
 		const hand = new Object3D();

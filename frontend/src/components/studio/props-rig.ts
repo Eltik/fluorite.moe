@@ -420,21 +420,27 @@ export class PropsRig {
 		const to = this.placed.copy(deco.home);
 		const travel = this.travel;
 		const frame = deco.root.parent;
-		if (free !== null && travel && frame === this.model.content && travel(0)) {
-			const step = leftBehind(
-				(t) => (travel(t) ?? this.nowhere).toArray(),
-				time,
-				free,
-				this.travelling,
-			);
-			frame.updateWorldMatrix(true, false);
-			to.add(
-				this.stepped
-					.fromArray(step)
-					.applyMatrix3(
-						this.intoFrame.setFromMatrix4(frame.matrixWorld).invert(),
-					),
-			);
+		if (free !== null && travel && frame === this.model.content) {
+			// The travel comes from outside: one that fails leaves the prop on its mount.
+			try {
+				if (travel(0)) {
+					const step = leftBehind(
+						(t) => (travel(t) ?? this.nowhere).toArray(),
+						time,
+						free,
+						this.travelling,
+					);
+					frame.updateWorldMatrix(true, false);
+					this.stepped
+						.fromArray(step)
+						.applyMatrix3(
+							this.intoFrame.setFromMatrix4(frame.matrixWorld).invert(),
+						);
+					if (Number.isFinite(this.stepped.lengthSq())) to.add(this.stepped);
+				}
+			} catch (error) {
+				console.warn("a prop could not be left where it let go", error);
+			}
 		}
 		if (deco.root.position.equals(to)) return false;
 		deco.root.position.copy(to);
