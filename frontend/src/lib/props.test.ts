@@ -365,6 +365,11 @@ describe("a prop's own clock", () => {
 		expect(propClipTime(clock, 3.15, true)).toBeCloseTo(0.45);
 	});
 
+	test("a step from or to a time that is not a number has no length", () => {
+		expect(propClockStep(Number.NaN, 1.5, 2.5, true)).toBe(0);
+		expect(propClockStep(1, Number.NaN, 2.5, false)).toBe(0);
+	});
+
 	test("follows a seek back, and a clip that does not loop", () => {
 		expect(propClockStep(2, 1.5, 2.5, true)).toBeCloseTo(-0.5);
 		expect(propClockStep(2.4, 0.1, 2.5, false)).toBeCloseTo(-2.3);

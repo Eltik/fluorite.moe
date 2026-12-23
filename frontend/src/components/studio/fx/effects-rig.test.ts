@@ -1190,4 +1190,135 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		update(0.5);
 		expect(sprites(root, 0).map((m) => m.visible)).toEqual([true]);
 	});
+
+	test("a clip changes which UV a texture reads, what a mask is read as, and the rim's colour", () => {
+		const material: EffectMaterial = {
+			...panelMaterial,
+			keywords: ["_SAMPLE_TEX0", "_USE_FRESNEL"],
+			floats: { _SampleTex0Use: 3, _UseSampleTex0AsAlpha: 1, _UseFresnel: 1 },
+			colors: {
+				_MainTexUVWeights: [1, 0, 0, 0],
+				_SampleTex0UVWeights: [1, 0, 0, 0],
+				_FresnelColor: [1, 1, 1, 1],
+			},
+			textures: {
+				_MainTex: { texture: 0, name: "t" },
+				_SampleTex0: { texture: 0, name: "mask" },
+			},
+		};
+		const to = (
+			prop: "float" | "vector",
+			name: string,
+			channel: number,
+			value: number,
+		) => ({
+			node: 1,
+			prop,
+			name,
+			channel,
+			values: [value, value],
+		});
+		const anim: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					to("vector", "_MainTexUVWeights", 0, 0),
+					to("vector", "_MainTexUVWeights", 1, 1),
+					to("vector", "_SampleTex0UVWeights", 0, 0),
+					to("vector", "_SampleTex0UVWeights", 2, 1),
+					to("float", "_UseSampleTex0AsAlpha", 0, 0),
+					to("vector", "_FresnelColor", 1, 4),
+				],
+			},
+			loop: null,
+		};
+		const rest = stage([{ template: panel([], material) }], still);
+		rest.update(0);
+		const before = drawn(rest.mount)[0].material.uniforms;
+		expect([before.uMainUvSet.value, before.uMask0UvSet.value]).toEqual([0, 0]);
+		expect(before.uMask0AsAlpha.value).toBe(1);
+		const { mount, update } = stage(
+			[{ template: panel([anim], material) }],
+			still,
+		);
+		update(0.5);
+		const u = drawn(mount)[0].material.uniforms;
+		expect([u.uMainUvSet.value, u.uMask0UvSet.value]).toEqual([1, 2]);
+		expect(u.uMask0AsAlpha.value).toBe(0);
+		expect(u.uFresnelColor.value.y).toBe(4);
+	});
+
+	test("an effect starts its own delay after its window does: the clip is that far along", () => {
+		const t = panel([moved]);
+		t.doc.logic = { delay: 0.5, duration: 0, loop: true };
+		const { mount, update } = stage(
+			[{ template: t, plays: [[1, null]] }],
+			still,
+		);
+		update(2);
+		// Half a second into the clip, not one: x goes 0 to 4 over its first second.
+		expect(drawn(mount)[0].parent?.position.x).toBeCloseTo(2, 9);
+	});
+
+	test("particles are left where the mount was when they were born, the effect's delay counted", () => {
+		const t = template(
+			[
+				system(
+					{ moveWithTransform: 1 },
+					{ startSpeed: constant(0), startLifetime: constant(9) },
+				),
+			],
+			{ delay: 0.5, duration: 0, loop: true },
+		);
+		const along: Pose = (mount, time) => {
+			mount.position.set(time, 0, 0);
+		};
+		const { rig, update } = stage([{ template: t, plays: [[1, null]] }], along);
+		update(2.5);
+		const [sim] = rig.simsOf("clip")[0];
+		const xs = Array.from({ length: sim.count }, (_, k) =>
+			Math.abs(sim.pos[k * 3]),
+		);
+		// Born from 1.5 s of the clip on, not from 1 s.
+		expect(Math.min(...xs)).toBeGreaterThan(1.45);
+		expect(Math.min(...xs)).toBeLessThan(1.7);
+		expect(Math.max(...xs)).toBeGreaterThan(2.3);
+	});
+
+	test("an effect whose nodes cannot be walked fails alone, and the walk along the clip is finished", () => {
+		const knot = template(
+			[
+				system(
+					{ node: 0, moveWithTransform: 1 },
+					{ gravityModifier: constant(1) },
+				),
+			],
+			null,
+			[
+				{ ...node, parent: 1 },
+				{ ...node, name: "b", parent: 0 },
+			],
+		);
+		const sound = template([
+			system({ moveWithTransform: 1 }, { gravityModifier: constant(1) }),
+		]);
+		const { rig, update, world } = stage([
+			{ template: knot },
+			{ template: sound },
+		]);
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			expect(() => update(0.5)).not.toThrow();
+			update(0.6);
+		} finally {
+			console.warn = warn;
+		}
+		expect(rig.warnings).toHaveLength(1);
+		expect(rig.simsOf("clip")[0]).toHaveLength(0);
+		expect(rig.simsOf("clip")[1][0].count).toBeGreaterThan(0);
+		expect(world.walks).toBeGreaterThan(0);
+	});
 });

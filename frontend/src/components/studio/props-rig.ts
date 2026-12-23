@@ -250,9 +250,10 @@ export class PropsRig {
 					},
 					signal,
 				)
-				// A clip held still while they loaded is stepped again to show them.
+				// A clip held still while they loaded is stepped again to show
+				// them: as after a toggle, a step of no length.
 				.finally(() => {
-					this.lastTime = Number.NaN;
+					this.lastClip = undefined;
 				});
 		}
 	}

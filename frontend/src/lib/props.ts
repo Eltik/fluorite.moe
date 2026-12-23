@@ -366,6 +366,8 @@ export function propClockStep(
 ): number {
 	if (previous === null) return Math.max(time, 0);
 	const step = time - previous;
+	// A time that is not a number must not get into the clock: it never leaves.
+	if (!Number.isFinite(step)) return 0;
 	return loops && duration > 0 && step < -duration / 2 ? step + duration : step;
 }
 

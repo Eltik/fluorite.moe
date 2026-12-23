@@ -354,7 +354,9 @@ export class ParticleSim {
 	constructor(doc: SystemDoc, index = 0) {
 		this.doc = doc;
 		this.init = doc.InitialModule ?? {};
-		this.speed = doc.simulationSpeed ?? 1;
+		// Unity keeps it within 0 and 100; past that a step is unbounded work.
+		const speed = doc.simulationSpeed ?? 1;
+		this.speed = Number.isFinite(speed) ? Math.min(Math.max(speed, 0), 100) : 1;
 		this.length = Math.max(doc.lengthInSec || 0, 1e-3);
 		this.seed0 = doc.randomSeed
 			? doc.randomSeed >>> 0

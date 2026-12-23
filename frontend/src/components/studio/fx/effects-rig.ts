@@ -1107,7 +1107,7 @@ export class EffectsRig {
 		this.content.updateWorldMatrix(true, false);
 		this.root.updateWorldMatrix(false, false);
 		// One walk along the clip serves every effect that needs the path.
-		const spans: [Instance, number, number][] = [];
+		const spans: [Slot, Instance, number, number][] = [];
 		const ticks = new Set<number>();
 		for (const slot of next) {
 			try {
@@ -1116,7 +1116,7 @@ export class EffectsRig {
 				const instance = this.instance(slot);
 				const span = instance?.begin(time);
 				if (!instance || !span || !sample) continue;
-				spans.push([instance, span[0], span[1]]);
+				spans.push([slot, instance, span[0], span[1]]);
 				for (let tick = span[0]; tick <= span[1]; tick++) {
 					if (instance.lacks(tick)) ticks.add(tick);
 				}
@@ -1134,9 +1134,16 @@ export class EffectsRig {
 					const tick = order[at++];
 					this.content.updateWorldMatrix(true, false);
 					this.root.updateWorldMatrix(false, false);
-					for (const [instance, from, to] of spans) {
-						if (tick >= from && tick <= to && instance.lacks(tick)) {
+					for (const [slot, instance, from, to] of spans) {
+						if (slot.failed || tick < from || tick > to) continue;
+						if (!instance.lacks(tick)) continue;
+						// Thrown out of here it would leave the walk half done and
+						// the model in the pose of some other time.
+						try {
 							instance.record(tick, this.root);
+						} catch (error) {
+							this.fail(slot, error);
+							changed = true;
 						}
 					}
 				},

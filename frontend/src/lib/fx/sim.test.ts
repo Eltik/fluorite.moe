@@ -443,6 +443,36 @@ describe("particle simulation", () => {
 		}
 	});
 
+	test("a system set absurdly fast and long, with bursts without end, still steps at once", () => {
+		for (const [simulationSpeed, lengthInSec, looping] of [
+			[1e6, 1e9, true],
+			[1e9, 1e12, false],
+		] as const) {
+			const sim = new ParticleSim(
+				system({
+					simulationSpeed,
+					lengthInSec,
+					looping,
+					EmissionModule: {
+						rateOverTime: constant(0),
+						m_Bursts: [
+							{
+								time: 0,
+								countCurve: constant(1),
+								cycleCount: 0,
+								repeatInterval: 0,
+								probability: 0,
+							},
+						],
+					},
+				}),
+			);
+			const began = performance.now();
+			sim.advance(2);
+			expect(performance.now() - began).toBeLessThan(1500);
+		}
+	});
+
 	test("a death sub-emitter bursts where the particle died", () => {
 		const child = new ParticleSim(
 			system({

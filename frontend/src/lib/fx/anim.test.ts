@@ -243,6 +243,23 @@ describe("effect clips, material properties", () => {
 		expect(own.textures._BlendTex.offset).toEqual({ x: 0, y: 0 });
 	});
 
+	test("a texture's own tiling and offset come back, not ones and noughts", () => {
+		const rest = material();
+		rest.textures._BlendTex.scale = { x: 2, y: 3 };
+		rest.textures._BlendTex.offset = { x: 0.25, y: 0.5 };
+		const own = ownMaterial(rest);
+		for (let channel = 0; channel < 4; channel++) {
+			setProperty(
+				own,
+				track({ prop: "tiling", name: "_BlendTex", channel }),
+				9,
+			);
+		}
+		restoreMaterial(own, rest);
+		expect(own.textures._BlendTex.scale).toEqual({ x: 2, y: 3 });
+		expect(own.textures._BlendTex.offset).toEqual({ x: 0.25, y: 0.5 });
+	});
+
 	test("a material of its own does not write through to the file's", () => {
 		const shared = material();
 		shared.textures._BlendTex.scale = { x: 1, y: 1 };

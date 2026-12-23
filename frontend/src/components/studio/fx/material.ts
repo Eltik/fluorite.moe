@@ -497,11 +497,13 @@ export function refreshMaterial(
 	u.uMainST.value.set(...textures.mainST);
 	u.uMainSpeed.value.set(...params.mainSpeed);
 	u.uMainRotate.value.set(...params.mainRotate);
+	u.uMainUvSet.value = params.mainUvSet;
 	u.uDisturbAmount.value.set(...params.disturb);
 	const disturb = params.samples.find((s) => s.use === "disturb");
 	if (textures.disturb) u.uDisturbST.value.set(...textures.disturb.st);
 	if (disturb) {
 		u.uDisturbSpeed.value.set(...disturb.speed);
+		u.uDisturbUvSet.value = disturb.uvSet;
 		u.uDisturbRotate.value.set(...disturb.rotate);
 	}
 	const blend = params.samples.find((s) => s.use === "blend");
@@ -512,6 +514,8 @@ export function refreshMaterial(
 	if (u.uBlendST && textures.blend) u.uBlendST.value.set(...textures.blend.st);
 	if (u.uBlendSpeed && blend) {
 		u.uBlendSpeed.value.set(...blend.speed);
+		u.uBlendUvSet.value = blend.uvSet;
+		u.uBlendAsAlpha.value = blend.asAlpha ? 1 : 0;
 		u.uBlendRotate.value.set(...blend.rotate);
 	}
 	if (u.uFresnel && params.fresnel) {
@@ -528,6 +532,7 @@ export function refreshMaterial(
 	}
 	if (u.uDissolveSpeed && dissolve) {
 		u.uDissolveSpeed.value.set(...dissolve.speed);
+		u.uDissolveUvSet.value = dissolve.uvSet;
 		u.uDissolveRotate.value.set(...dissolve.rotate);
 	}
 	// The masks in the order the material was built with.
@@ -540,6 +545,10 @@ export function refreshMaterial(
 			u[`uMask${slot}ST`]?.value.set(...loaded.st);
 			u[`uMask${slot}Speed`]?.value.set(...mask.speed);
 			u[`uMask${slot}Rotate`]?.value.set(...mask.rotate);
+			if (u[`uMask${slot}UvSet`]) {
+				u[`uMask${slot}UvSet`].value = mask.uvSet;
+				u[`uMask${slot}AsAlpha`].value = mask.asAlpha ? 1 : 0;
+			}
 			slot++;
 		});
 }
