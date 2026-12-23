@@ -144,7 +144,10 @@ export const EFFECT_SHADER = "HGRP/Effect/VFXBaseV2";
 export interface FxPlay {
 	/** The effect's file, beside the index. */
 	effect: string;
-	/** Seconds of the clip it runs over; an open end runs to the clip's. */
+	/**
+	 * Seconds of the clip it runs over; an open end runs to the clip's. One
+	 * from the clip before starts below zero, and may have stopped there too.
+	 */
 	plays: [number, number | null][];
 	/** The prop (`n`) it rides on; null for the character. */
 	on: number | null;
