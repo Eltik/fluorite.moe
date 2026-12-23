@@ -1673,6 +1673,21 @@ fn left_behind(mount: i64, free: Option<f64>) -> Option<f64> {
     free.filter(|_| mount == 0)
 }
 
+/// Whether what an effect rides on is in a clip: the character always is, an object when
+/// the clip has an entry for it. An effect on an object that is not there would be built
+/// and never drawn.
+fn rides_in(
+    per_clip: &BTreeMap<String, Map<String, Value>>,
+    file: &str,
+    on: Option<usize>,
+) -> bool {
+    on.is_none_or(|n| {
+        per_clip
+            .get(file)
+            .is_some_and(|items| items.contains_key(&n.to_string()))
+    })
+}
+
 /// An effect's `"plays"` in a clip that starts `already` seconds into its perform; none
 /// when it does not play there.
 fn effect_plays(plays: &[(f64, f64)], already: f64) -> Option<Value> {
@@ -2121,6 +2136,9 @@ fn attachments(
                     entry.insert("offset".into(), json!({"pos": pos, "rot": rot}));
                 }
                 for (_, clip_file, already) in &files {
+                    if !rides_in(&per_clip, clip_file, on) {
+                        continue;
+                    }
                     let Some(plays) = effect_plays(&effect.plays, *already) else {
                         continue;
                     };
@@ -2581,6 +2599,20 @@ mod tests {
             (Some("SpDash_L".to_string()), 0.0)
         );
         assert_eq!(object_state(Some(&menu), None, 3.1), (None, 0.0));
+    }
+
+    #[test]
+    fn an_effect_is_in_the_clips_that_what_it_rides_on_is_in() {
+        let mut per_clip: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+        per_clip
+            .entry("l.glb".into())
+            .or_default()
+            .insert("7".into(), json!({}));
+        assert!(rides_in(&per_clip, "l.glb", Some(7)));
+        assert!(!rides_in(&per_clip, "l_end.glb", Some(7)));
+        assert!(!rides_in(&per_clip, "l.glb", Some(8)));
+        // The character is in every clip of its own.
+        assert!(rides_in(&per_clip, "l_end.glb", None));
     }
 
     #[test]
