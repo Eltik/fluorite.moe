@@ -569,6 +569,18 @@ fn shader_name(exp: &mut Exporter, shader: ObjRef) -> Option<String> {
     Some(name)
 }
 
+/// Whether a material glows: the `_EMISSION` keyword with a colour that is not black.
+///
+/// The shader does not decide it. With the map left out of NPR materials, the lit parts
+/// measured 19 to 47 dE from warfarin's (Camille's halo, Lastrite's and Whiten's lamps);
+/// with it they measure 13 to 19.
+fn emits(keywords: &Value, color: [f32; 4]) -> bool {
+    keywords
+        .as_array()
+        .is_some_and(|k| k.iter().any(|k| k.as_str() == Some("_EMISSION")))
+        && color[..3].iter().any(|c| *c > 0.0)
+}
+
 fn build_material(exp: &mut Exporter, mref: ObjRef) -> Option<Value> {
     let (class, mat) = exp.read(mref)?;
     if class != 21 {
@@ -592,14 +604,7 @@ fn build_material(exp: &mut Exporter, mref: ObjRef) -> Option<Value> {
     let npr = shader.as_deref().is_some_and(is_npr_shader);
     let all_textures = exp_all_textures(exp);
     let emission_color = color(props.pointer("/m_Colors/_EmissionColor")).unwrap_or([0.0; 4]);
-    // NPR characters: warfarin embeds no emission map for any of their 47 `_UseEmission`
-    // materials, so the Studio would glow where theirs does not. Mirror that unless every
-    // texture is asked for.
-    let emission_on = keywords
-        .as_array()
-        .is_some_and(|k| k.iter().any(|k| k.as_str() == Some("_EMISSION")))
-        && emission_color[..3].iter().any(|c| *c > 0.0)
-        && (!npr || all_textures);
+    let emission_on = emits(&keywords, emission_color);
     let mut tex_extras = Map::new();
     let mut bound: HashMap<TextureRole, (usize, u64)> = HashMap::new();
     let envs: Vec<(String, Value)> = props
@@ -1086,5 +1091,14 @@ mod tests {
             None
         );
         assert_eq!(assets.bundles_near("a/andrewhq/"), vec!["CAB-b", "CAB-c"]);
+    }
+
+    #[test]
+    fn a_material_glows_by_its_keyword_and_colour_whatever_its_shader() {
+        let on = json!(["_NORMALMAP", "_EMISSION"]);
+        assert!(emits(&on, [1.0, 0.72, 0.0, 1.0]));
+        assert!(!emits(&on, [0.0, 0.0, 0.0, 1.0]));
+        assert!(!emits(&json!(["_NORMALMAP"]), [1.0, 1.0, 1.0, 1.0]));
+        assert!(!emits(&Value::Null, [1.0, 1.0, 1.0, 1.0]));
     }
 }

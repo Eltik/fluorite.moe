@@ -1397,7 +1397,8 @@ fn cmd_clips(args: &ClipsArgs) -> Result<(), Box<dyn std::error::Error>> {
 struct WrittenPropClips {
     /// Clip name → `(file, loops)`.
     files: HashMap<String, (String, bool)>,
-    /// Clips left out: another skeleton, additive, no avatar, unreadable.
+    /// Clips left out: another skeleton, additive, no avatar, unreadable, or named like
+    /// another clip of the prop that differs from it.
     left_out: usize,
 }
 
@@ -1435,12 +1436,17 @@ fn write_prop_clips(
         rig::clips::export_entity(source, &job)
     }))
     .unwrap_or_else(|_| Err("clip export panicked".into()))?;
-    let left_out = report.additive + report.other_skeleton + report.failed + report.no_avatar;
-    let files = report
+    let written = report.entries.len();
+    let files: HashMap<String, (String, bool)> = report
         .entries
         .into_iter()
         .map(|e| (e.clip, (e.file, e.looping)))
         .collect();
+    let left_out = report.additive
+        + report.other_skeleton
+        + report.failed
+        + report.no_avatar
+        + (written - files.len());
     Ok(WrittenPropClips { files, left_out })
 }
 
