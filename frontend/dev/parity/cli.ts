@@ -7,7 +7,9 @@
  *   bun run parity capture --only ours      # re-shoot our side only
  *   bun run parity diff                     # re-score the shots on disk
  *
- * Options: --id chr_0035_liino  --kind operators  --t 0
+ * Options: --id chr_0035_liino  --kind operators
+ *          --t <seconds>       clip time on both sides; without it, the time
+ *                              Warfarin's idle is paused at
  *          --clip <stem>       our clip, when it is not the menu's idle loop
  *          --ours http://localhost:3000  --out /tmp/studio-parity
  *          --max-delta-e <n>   exit 1 when the whole-figure mean ΔE is above n
@@ -94,6 +96,12 @@ async function shoot(page: Page, path: string): Promise<void> {
 
 async function captureOurs(page: Page, o: Options): Promise<void> {
 	const tweak = o.tweak ? readFileSync(o.tweak, "utf8") : null;
+	const time = o.time ?? readState(o, "theirs")?.time;
+	if (time === undefined) {
+		throw new Error(
+			"ours: without --t the clip time is the one Warfarin's side was paused at, and there are no shots of it: capture theirs first",
+		);
+	}
 	let served = 0;
 	if (o.model) {
 		const body = readFileSync(o.model);
@@ -112,7 +120,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 	// The last pass is the Parts surface view: one flat colour per material.
 	for (const pass of [...BACKDROPS, "parts"] as const) {
 		const query = new URLSearchParams({
-			shot: String(o.time),
+			shot: String(time),
 			bg: pass === "parts" ? "white" : pass,
 		});
 		if (o.clip) query.set("clip", o.clip);
@@ -148,7 +156,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 		writeFileSync(legendPath(o), `${shot.studioShotLegend ?? "{}"}\n`);
 		const camera = shot.studioShotCamera === "game" ? "game" : "fallback";
 		writeState(o, "ours", {
-			time: o.time,
+			time,
 			landed: null,
 			clip: shot.studioShotClip || null,
 			camera,
@@ -191,6 +199,65 @@ const IDLE_WRAPS = 2;
 /** How many times a seek on Warfarin's transport bar is sent before giving up. */
 const SEEK_ATTEMPTS = 3;
 
+/**
+ * The clip time Warfarin's page is paused at. A seek makes the page replay
+ * the entrance's fade into the idle from that time on (chr_0026_lastrite at
+ * 0 s holds her entrance's last pose, a hand at her chest), so the settled
+ * loop is only seen where it was paused.
+ */
+async function settled(page: Page): Promise<TransportTime> {
+	let before: TransportTime | null = null;
+	for (let i = 0; i < 10; i++) {
+		await page.waitForTimeout(300);
+		const read = await transportTimes(page);
+		if (read && before && read.at === before.at) return read;
+		before = read;
+	}
+	throw new Error("Warfarin: the transport bar kept moving after Pause");
+}
+
+/** Moves Warfarin's paused transport bar to `time` and returns where it landed. */
+async function seek(
+	page: Page,
+	time: number,
+	total: number,
+): Promise<TransportTime> {
+	// A seek sent while the page is still acting on the pause is dropped (seen
+	// when the pause lands as a short idle wraps), so it is sent until it takes.
+	let landed: TransportTime | null = null;
+	for (let attempt = 0; attempt < SEEK_ATTEMPTS; attempt++) {
+		await page.waitForTimeout(300);
+		await page.evaluate(
+			({ time, total }) => {
+				const seek = document.querySelector<HTMLInputElement>(
+					'input[aria-label="Seek"]',
+				);
+				if (!seek) throw new Error("no seek slider");
+				const min = Number(seek.min || 0);
+				const max = Number(seek.max || 100);
+				const value = min + (max - min) * Math.min(time / total, 1);
+				const setter = Object.getOwnPropertyDescriptor(
+					HTMLInputElement.prototype,
+					"value",
+				)?.set;
+				setter?.call(seek, String(value));
+				seek.dispatchEvent(new Event("input", { bubbles: true }));
+				seek.dispatchEvent(new Event("change", { bubbles: true }));
+			},
+			{ time, total },
+		);
+		await page.waitForTimeout(500);
+		landed = await transportTimes(page);
+		if (landed && Math.abs(landed.at - time) <= TIME_TOLERANCE) break;
+	}
+	if (!landed || Math.abs(landed.at - time) > TIME_TOLERANCE) {
+		throw new Error(
+			`Warfarin: asked for ${time}s, the transport bar shows ${landed?.at}s after ${SEEK_ATTEMPTS} seeks`,
+		);
+	}
+	return landed;
+}
+
 async function captureTheirs(page: Page, o: Options): Promise<void> {
 	await page.goto(`https://studio.warfarin.wiki/char?id=${o.id}`);
 	// Welcome and changelog notices, one after the other, when there are any.
@@ -227,45 +294,14 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 			`Warfarin: no clip looped twice within three minutes (last seen ${now.at}s of ${now.total}s): the idle may be longer than that, or the page is paused`,
 		);
 	}
-	if (o.time > now.total + TIME_TOLERANCE) {
+	if (o.time !== null && o.time > now.total + TIME_TOLERANCE) {
 		throw new Error(
 			`Warfarin: the idle loop is ${now.total}s long, --t ${o.time} is past its end`,
 		);
 	}
 	await page.getByRole("button", { name: "Pause", exact: true }).click();
-	// A seek sent while the page is still acting on the pause is dropped (seen
-	// when the pause lands as a short idle wraps), so it is sent until it takes.
-	let landed: TransportTime | null = null;
-	for (let attempt = 0; attempt < SEEK_ATTEMPTS; attempt++) {
-		await page.waitForTimeout(300);
-		await page.evaluate(
-			({ time, total }) => {
-				const seek = document.querySelector<HTMLInputElement>(
-					'input[aria-label="Seek"]',
-				);
-				if (!seek) throw new Error("no seek slider");
-				const min = Number(seek.min || 0);
-				const max = Number(seek.max || 100);
-				const value = min + (max - min) * Math.min(time / total, 1);
-				const setter = Object.getOwnPropertyDescriptor(
-					HTMLInputElement.prototype,
-					"value",
-				)?.set;
-				setter?.call(seek, String(value));
-				seek.dispatchEvent(new Event("input", { bubbles: true }));
-				seek.dispatchEvent(new Event("change", { bubbles: true }));
-			},
-			{ time: o.time, total: now.total },
-		);
-		await page.waitForTimeout(500);
-		landed = await transportTimes(page);
-		if (landed && Math.abs(landed.at - o.time) <= TIME_TOLERANCE) break;
-	}
-	if (!landed || Math.abs(landed.at - o.time) > TIME_TOLERANCE) {
-		throw new Error(
-			`Warfarin: asked for ${o.time}s, the transport bar shows ${landed?.at}s after ${SEEK_ATTEMPTS} seeks`,
-		);
-	}
+	const landed =
+		o.time === null ? await settled(page) : await seek(page, o.time, now.total);
 	await page.getByRole("button", { name: "Backgrounds", exact: true }).click();
 	for (const backdrop of BACKDROPS) {
 		const label = backdrop === "white" ? "White" : "Black";
@@ -274,7 +310,7 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 		await shoot(page, shotPath(o, "theirs", backdrop));
 	}
 	writeState(o, "theirs", {
-		time: o.time,
+		time: o.time ?? landed.at,
 		landed: landed.at,
 		clip: null,
 		camera: null,
