@@ -859,8 +859,8 @@ mod tests {
         assert_eq!((p.effects[0].on, p.effects[0].mount), (Some(0), 160));
         let p = parse("X_SpdashL", &rides).unwrap();
         assert_eq!((p.effects[0].on, p.effects[0].mount), (None, 0));
-        // A window that ends as the clip starts ends at zero, not below it.
-        assert!(plays_after(&[(0.0, 3.1)], 3.1)[0].1.is_sign_positive());
+        // A window that starts a hair before the clip starts at zero, not at a negative zero.
+        assert!(plays_after(&[(3.09999, 9.0)], 3.1)[0].0.is_sign_positive());
         // A stop that falls before the start is no stop.
         let early = |event: &str| (event == "DashEnd").then_some(0.0);
         assert_eq!(
