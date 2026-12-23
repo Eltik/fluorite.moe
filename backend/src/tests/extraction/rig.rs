@@ -390,7 +390,7 @@ fn exported_performs_follow_their_clips_events() {
     let plays = |effect: &str| -> Vec<(f64, Option<f64>)> {
         deco["fx"][end]
             .as_array()
-            .unwrap()
+            .expect("the end clip has effects")
             .iter()
             .find(|e| e["effect"].as_str().is_some_and(|f| f.ends_with(effect)))
             .unwrap_or_else(|| panic!("{effect} is in the end clip"))["plays"]
@@ -409,7 +409,7 @@ fn exported_performs_follow_their_clips_events() {
     assert!(near(burst[0].0, broke) && burst[0].1.is_none());
     let free: Vec<f64> = deco["clips"][end]
         .as_object()
-        .unwrap()
+        .expect("the end clip has objects")
         .values()
         .filter_map(|item| item["free"].as_f64())
         .collect();
