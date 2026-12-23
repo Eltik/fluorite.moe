@@ -125,6 +125,15 @@ export function wantsFaceFrame(extras: MaterialExtras): boolean {
 	return flagOf(extras, "_UseSDFLightmap") && hasSlot(extras, "_SDFLightmap");
 }
 
+/**
+ * Whether a material darkens under the character's cast shadow. A carried
+ * item or a prop is lit on its own: against Warfarin Studio, an arm throws no
+ * shadow on Ardelia's sheep or on Chen's blade.
+ */
+export function takesCastShadow(materialName: string): boolean {
+	return !/^M_(wpn|item)_/.test(materialName);
+}
+
 /** A 2D-unwrapped 3D LUT is an N×N² strip. */
 function lutSize(lut: Texture): number | null {
 	const img = lut.image as { width?: number; height?: number } | undefined;
@@ -150,7 +159,19 @@ export function createNprMaterial(
 	const wantsRamp =
 		kind === "hair" ||
 		(on("_UseDiffRampMap") && hasSlot(extras, "_DiffRampMap"));
-	const diffRamp = ownRamp ?? (wantsRamp ? fallbackRamp(kind) : null);
+	// A ramp switched on with no texture assigned reads the engine's white
+	// default: lit everywhere (Ardelia's sheep, flat and pale in Warfarin Studio).
+	const unassignedRamp =
+		kind === "cloth" &&
+		on("_UseDiffRampMap") &&
+		!hasSlot(extras, "_DiffRampMap");
+	const diffRamp =
+		ownRamp ??
+		(wantsRamp
+			? fallbackRamp(kind)
+			: unassignedRamp
+				? placeholderTexture()
+				: null);
 	const specRamp = on("_UseSpecRampMap")
 		? (tex("_SpecRampMap") ??
 			(kind === "hair" && hasSlot(extras, "_SpecRampMap")
@@ -327,6 +348,7 @@ export function createNprMaterial(
 					PARALLAX_GLOW,
 				),
 			},
+			uShadowReceive: { value: takesCastShadow(source.name) ? 1 : 0 },
 			uEmissionColor: {
 				value: (emission?.color ?? new Color(0, 0, 0)).multiplyScalar(
 					f("_EmissionBrightness", 1),

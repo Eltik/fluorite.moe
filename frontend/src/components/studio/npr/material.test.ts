@@ -19,6 +19,7 @@ import {
 	STOCKING_SHEEN,
 	STOCKING_SHEEN_GREY,
 	STOCKING_SHEEN_SPECULAR,
+	takesCastShadow,
 } from "@/components/studio/npr/material";
 import { EYE_GAIN } from "@/components/studio/npr/rig";
 import { NPR_FRAGMENT, NPR_VERTEX } from "@/components/studio/npr/shaders";
@@ -483,5 +484,38 @@ describe("the P map", () => {
 		expect(material.defines.HAS_P_MAP).toBeUndefined();
 		expect(material.defines.P_CONST).toBeUndefined();
 		expect(material.defines.USE_METAL_GLOSS).toBeUndefined();
+	});
+});
+
+describe("a ramp switched on with no texture assigned", () => {
+	test("lights the cloth everywhere", () => {
+		const sheep = gameMaterial({ _UseDiffRampMap: 1 }, ["_MetallicGlossMap"]);
+		const material = build(sheep, "cloth");
+		expect(material.defines.USE_DIFF_RAMP).toBe("");
+		expect(material.defines.PBR_CLOTH).toBeUndefined();
+		const ramp = material.uniforms.uDiffRamp.value.image.data;
+		expect(Array.from(ramp as Uint8Array)).toEqual([255, 255, 255, 255]);
+	});
+
+	test("a ramp left out of the export still takes the common one", () => {
+		const cloth = gameMaterial({ _UseDiffRampMap: 1 }, []);
+		cloth.userData.textures._DiffRampMap = { name: "ramp", texture: null };
+		const material = build(cloth, "cloth");
+		expect(material.uniforms.uDiffRamp.value).toBe(fallbackRamp("cloth"));
+	});
+});
+
+describe("cast shadows", () => {
+	test("fall on the character, not on what it carries", () => {
+		expect(takesCastShadow("M_actor_ardelia_cloth_01")).toBe(true);
+		expect(takesCastShadow("M_wpn_misc_0032_01")).toBe(false);
+		expect(takesCastShadow("M_item_widget_deepfin_01")).toBe(false);
+		const carried = gameMaterial({}, []);
+		carried.name = "M_wpn_misc_0002_01";
+		expect(build(carried, "cloth").uniforms.uShadowReceive.value).toBe(0);
+		expect(
+			build(gameMaterial({}, []), "cloth").uniforms.uShadowReceive.value,
+		).toBe(1);
+		expect(NPR_FRAGMENT).toContain("uShadowOn < 0.5 || uShadowReceive < 0.5");
 	});
 });
