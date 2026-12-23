@@ -313,7 +313,7 @@ export function leftBehind(
 		const [x, y, z] = travel(Math.min(time, free));
 		return [x, y, z];
 	}
-	if (time <= free) return [0, 0, 0];
+	if (!(time > free)) return [0, 0, 0];
 	const now = travel(time);
 	const then = travel(free);
 	return [then[0] - now[0], then[1] - now[1], then[2] - now[2]];
