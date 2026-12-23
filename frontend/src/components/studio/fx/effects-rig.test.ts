@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+	Box3,
 	BufferAttribute,
 	BufferGeometry,
 	DoubleSide,
@@ -1465,5 +1466,66 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		const u = drawn(mount)[0].material.uniforms;
 		expect(u.uMask0Speed.value.x).toBe(1);
 		expect(u.uMask1Speed.value.x).toBe(5);
+	});
+
+	test("an effect's mesh adds nothing to the model's bounds", () => {
+		const t = panel([]);
+		const wide = new BufferGeometry();
+		wide.setAttribute(
+			"position",
+			new BufferAttribute(
+				new Float32Array([-100, 0, 0, 100, 0, 0, 0, 100, 0]),
+				3,
+			),
+		);
+		t.meshes.set(0, wide);
+		const { mount, update } = stage([{ template: t }], still);
+		update(0.5);
+		const root = mount.parent as Object3D;
+		root.updateWorldMatrix(true, true);
+		expect(new Box3().setFromObject(root).isEmpty()).toBe(true);
+	});
+
+	test("an effect that fails after it was built gives back what it drew", () => {
+		const { rig, mount, update } = stage([{ template: emitter([]) }], still);
+		update(0.5);
+		const [mesh] = sprites(mount.parent as Object3D, 0);
+		let gone = 0;
+		mesh.material.addEventListener("dispose", () => gone++);
+		const [sim] = rig.simsOf("clip")[0];
+		sim.begin = () => {
+			throw new Error("broken");
+		};
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			update(0.6);
+		} finally {
+			console.warn = warn;
+		}
+		expect(gone).toBe(1);
+		expect(sprites(mount.parent as Object3D, 0)).toHaveLength(0);
+	});
+
+	test("between two kept poses an emitter is where it was on the way, not at the earlier one", () => {
+		const t = template([
+			system(
+				{ moveWithTransform: 1 },
+				{ startSpeed: constant(0), startLifetime: constant(9) },
+			),
+		]);
+		const along: Pose = (mount, time) => {
+			mount.position.set(time, 0, 0);
+		};
+		const { rig, update } = stage([{ template: t }], along);
+		update(1);
+		const [sim] = rig.simsOf("clip")[0];
+		expect(sim.count).toBeGreaterThan(10);
+		for (let k = 0; k < sim.count; k++) {
+			// Born `age` seconds ago, where the mount then was.
+			expect(
+				Math.abs(Math.abs(sim.pos[k * 3]) - (1 - sim.age[k])),
+			).toBeLessThan(0.012);
+		}
 	});
 });

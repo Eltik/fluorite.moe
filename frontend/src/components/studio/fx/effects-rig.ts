@@ -641,6 +641,8 @@ class Instance {
 			const { drawn } = made;
 			drawn.visible = n.mesh?.enabled !== false;
 			drawn.frustumCulled = false;
+			// An empty box, as for particles: nothing frames the view on an effect.
+			drawn.geometry.boundingBox = new Box3();
 			drawn.layers.set(EFFECT_LAYER);
 			markHelper(drawn);
 			nodes[i].add(drawn);

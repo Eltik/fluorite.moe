@@ -186,7 +186,9 @@ export function parseFxTable(raw: unknown): Record<string, FxPlay[]> {
 			for (const w of Array.isArray(e.plays) ? e.plays : []) {
 				const from = Array.isArray(w) ? num(w[0]) : null;
 				if (from === null) continue;
-				windows.push([from, num((w as unknown[])[1])]);
+				// Nothing plays before its clip: a start far in the past would be
+				// that many seconds of stepping to catch up.
+				windows.push([Math.max(from, 0), num((w as unknown[])[1])]);
 			}
 			if (!windows.length) continue;
 			windows.sort((a, b) => a[0] - b[0]);
