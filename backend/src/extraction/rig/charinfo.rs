@@ -958,6 +958,27 @@ pub fn uimodel_id(containers: &HashMap<String, (String, i64)>, id: &str) -> Opti
         .map(str::to_string)
 }
 
+/// States in the order they speak for a clip several of them play (the overview's idle is
+/// also the document page's, where props behave differently): the state the menu opens on,
+/// then the rest of its page, then the others by name.
+pub fn speaking_order<'a>(
+    states: impl Iterator<Item = &'a String>,
+    opening: &str,
+) -> Vec<&'a String> {
+    let page = opening
+        .split_once('.')
+        .map_or(String::new(), |(group, _)| format!("{group}."));
+    let mut order: Vec<&String> = states.collect();
+    order.sort_by_key(|state| {
+        (
+            state.as_str() != opening,
+            page.is_empty() || !state.starts_with(&page),
+            *state,
+        )
+    });
+    order
+}
+
 /// A controller read from the store: its flattened form plus, per state, the clip object.
 struct LoadedController {
     menu: Value,
@@ -1128,37 +1149,43 @@ pub struct PropClips {
     pub glb: String,
     /// `(container, cab, path_id)` of each distinct clip, as [`super::clips::EntityJob`] takes them.
     pub sources: Vec<(String, String, i64)>,
-    /// Character clip file → name of the prop's clip in the same state.
+    /// Character clip file → name of the prop's clip in the state that speaks for the file.
     pub by_menu_clip: BTreeMap<String, String>,
+    /// State of the character's controller → name of the prop's clip in it.
+    pub by_state: BTreeMap<String, String>,
 }
 
 /// Name the written file of each prop clip in a deco index: `clips.<character clip>.<n>`
-/// gains `"clip"` (a path beside the index) and `"loop"`. `written` maps a prop clip's name
-/// to its file below `dir` and whether it loops; clips that were not written are left out.
+/// and `states.<state>.<n>` gain `"clip"` (a path beside the index) and `"loop"`. `written`
+/// maps a prop clip's name to its file below `dir` and whether it loops; clips that were not
+/// written are left out.
 pub fn attach_prop_clips(
     index: &mut Value,
     prop: &PropClips,
     dir: &str,
     written: &HashMap<String, (String, bool)>,
 ) {
-    let Some(clips) = index.get_mut("clips").and_then(Value::as_object_mut) else {
-        return;
-    };
-    for (menu_clip, name) in &prop.by_menu_clip {
-        let Some((file, looping)) = written.get(name) else {
+    for (key, names) in [("clips", &prop.by_menu_clip), ("states", &prop.by_state)] {
+        let Some(map) = index.get_mut(key).and_then(Value::as_object_mut) else {
             continue;
         };
-        let per_item = clips
-            .entry(menu_clip.clone())
-            .or_insert_with(|| json!({}))
-            .as_object_mut();
-        let Some(per_item) = per_item else { continue };
-        let item = per_item
-            .entry(prop.n.to_string())
-            .or_insert_with(|| json!({"visible": {}}));
-        if let Some(item) = item.as_object_mut() {
-            item.insert("clip".into(), json!(format!("{dir}/{file}")));
-            item.insert("loop".into(), json!(looping));
+        for (at, name) in names {
+            let Some((file, looping)) = written.get(name) else {
+                continue;
+            };
+            let item = map
+                .entry(at.clone())
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+                .map(|per_item| {
+                    per_item
+                        .entry(prop.n.to_string())
+                        .or_insert_with(|| json!({"visible": {}}))
+                });
+            if let Some(item) = item.and_then(Value::as_object_mut) {
+                item.insert("clip".into(), json!(format!("{dir}/{file}")));
+                item.insert("loop".into(), json!(looping));
+            }
         }
     }
 }
@@ -1220,9 +1247,17 @@ pub fn character(
             .push(format!("UI controller of {base} not readable"));
         return out;
     };
-    // One file per distinct clip, first state wins.
+    // One file per distinct clip, first state in speaking order wins.
+    let opening = loaded
+        .menu
+        .get("default")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let order = speaking_order(loaded.state_clips.keys(), opening);
     let mut clip_files: BTreeMap<String, (ObjRef, String)> = BTreeMap::new();
-    for (state, clip) in &loaded.state_clips {
+    let mut state_files: BTreeMap<String, String> = BTreeMap::new();
+    for state in order {
+        let clip = loaded.state_clips[state];
         if let Some(file) = loaded
             .menu
             .pointer(&format!(
@@ -1233,7 +1268,8 @@ pub fn character(
         {
             clip_files
                 .entry(file.to_string())
-                .or_insert((*clip, state.clone()));
+                .or_insert((clip, state.clone()));
+            state_files.insert(state.clone(), file.to_string());
         }
     }
     let mut menu = loaded.menu.clone();
@@ -1353,6 +1389,7 @@ pub fn character(
             id,
             &deco_items,
             &clip_files,
+            &state_files,
             clips,
             &mut out.warnings,
         );
@@ -1364,17 +1401,22 @@ pub fn character(
 }
 
 /// Deco props: `{"format": 1, "id", "items": [{"n", "prefab", "file", "mount", "kind": "deco"}],
-/// "clips": {clipFile: {"<n>": {"visible": {"<node path>": [[t, 0|1]]}, "clip", "loop"}}}}`
-/// (`clip` and `loop` are added by [`attach_prop_clips`] once the prop's clips are written).
+/// "clips": {clipFile: {"<n>": {"visible": {"<node path>": [[t, 0|1]]}, "clip", "loop"}}},
+/// "states": {state: {"<n>": …}}}` (`clip` and `loop` are added by [`attach_prop_clips`] once
+/// the prop's clips are written). `states` is what a prop does in each state of the
+/// character's controller; `clips` is the same by character clip, for a clip played outside
+/// the menu, taken from the state that speaks for the clip.
 fn deco(
     src: &mut CabSource,
     ctx: &Context<'_>,
     id: &str,
     items: &[(String, String)],
     menu_clips: &BTreeMap<String, (ObjRef, String)>,
+    states: &BTreeMap<String, String>,
     clips: &ClipIndex,
     warnings: &mut Vec<String>,
 ) -> (Value, Vec<PropGlb>, Vec<PropClips>) {
+    let mut per_state: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut out_items = Vec::new();
     let mut glbs = Vec::new();
     let mut prop_clips = Vec::new();
@@ -1452,16 +1494,20 @@ fn deco(
             glb: glb_name.unwrap_or_default(),
             ..PropClips::default()
         };
-        for (clip_file, (_, state)) in menu_clips {
+        // What the prop's Animator does in each state of the character's.
+        let mut unreadable: HashSet<ObjRef> = HashSet::new();
+        for state in states.keys() {
             let Some(deco_clip) = deco_ctrl.state_clips.get(state) else {
                 continue;
             };
             // Only clips that move the prop: the plain ones switch it on or off.
-            if let Some(value) = deco_ctrl.clip_values.get(deco_clip)
-                && super::anim::decode_clip(value).is_ok()
-                && let Some(name) = value.get("m_Name").and_then(Value::as_str)
-            {
-                own.by_menu_clip.insert(clip_file.clone(), name.to_string());
+            let moves = deco_ctrl
+                .clip_values
+                .get(deco_clip)
+                .filter(|value| super::anim::decode_clip(value).is_ok())
+                .and_then(|value| value.get("m_Name").and_then(Value::as_str));
+            if let Some(name) = moves {
+                own.by_state.insert(state.clone(), name.to_string());
                 let source = (
                     container.clone(),
                     src.files.files[deco_clip.file].cab.clone(),
@@ -1471,28 +1517,42 @@ fn deco(
                     own.sources.push(source);
                 }
             }
-            let curves = match clip_curves(&deco_ctrl, *deco_clip) {
-                Ok(c) => c,
-                Err(e) => {
-                    warnings.push(format!("deco {prefab} {state}: {e}"));
-                    continue;
-                }
-            };
             let mut visible = Map::new();
-            for (hash, curve) in active_curves(&curves) {
-                let node = paths
-                    .get(&hash)
-                    .cloned()
-                    .unwrap_or_else(|| format!("#{hash}"));
-                visible.insert(node, json!(steps(curve, 0.5, false)));
+            match clip_curves(&deco_ctrl, *deco_clip) {
+                Ok(curves) => {
+                    for (hash, curve) in active_curves(&curves) {
+                        let node = paths
+                            .get(&hash)
+                            .cloned()
+                            .unwrap_or_else(|| format!("#{hash}"));
+                        visible.insert(node, json!(steps(curve, 0.5, false)));
+                    }
+                }
+                Err(e) => {
+                    if unreadable.insert(*deco_clip) {
+                        warnings.push(format!("deco {prefab} {state}: {e}"));
+                    }
+                }
             }
-            if visible.is_empty() {
+            if visible.is_empty() && moves.is_none() {
                 continue;
             }
+            per_state
+                .entry(state.clone())
+                .or_default()
+                .insert(n.to_string(), json!({"visible": visible}));
+        }
+        for (clip_file, (_, state)) in menu_clips {
+            let Some(entry) = per_state.get(state).and_then(|s| s.get(&n.to_string())) else {
+                continue;
+            };
             per_clip
                 .entry(clip_file.clone())
                 .or_default()
-                .insert(n.to_string(), json!({"visible": visible}));
+                .insert(n.to_string(), entry.clone());
+            if let Some(name) = own.by_state.get(state) {
+                own.by_menu_clip.insert(clip_file.clone(), name.clone());
+            }
         }
         if !own.glb.is_empty() && !own.sources.is_empty() {
             prop_clips.push(own);
@@ -1504,6 +1564,7 @@ fn deco(
         "id": id,
         "items": out_items,
         "clips": per_clip,
+        "states": per_state,
     });
     (index, glbs, prop_clips)
 }
@@ -1712,10 +1773,38 @@ mod tests {
     }
 
     #[test]
+    fn the_opening_state_speaks_first_for_a_shared_clip() {
+        let states: Vec<String> = [
+            "Document.DocumentIdle",
+            "Equip.EquipIdle",
+            "Overview.FromBreak",
+            "Overview.OverviewIdle",
+            "Weapon.WeaponIdle",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            speaking_order(states.iter(), "Overview.OverviewIdle"),
+            [
+                "Overview.OverviewIdle",
+                "Overview.FromBreak",
+                "Document.DocumentIdle",
+                "Equip.EquipIdle",
+                "Weapon.WeaponIdle"
+            ]
+        );
+        // No opening state: by name.
+        assert_eq!(
+            speaking_order(states.iter(), "")[0],
+            "Document.DocumentIdle"
+        );
+    }
+
+    #[test]
     fn prop_clips_are_named_in_the_index() {
         let mut index = json!({"format": 1, "id": "chr_0025_ardelia", "items": [], "clips": {
             "loop.glb": {"1": {"visible": {"Mesh_all": [[0.0, 1.0]]}}},
-        }});
+        }, "states": {}});
         let prop = PropClips {
             n: 1,
             glb: "1.glb".into(),
@@ -1724,6 +1813,17 @@ mod tests {
                 ("loop.glb".to_string(), "A_sheep_loop".to_string()),
                 ("start.glb".to_string(), "A_sheep_start".to_string()),
                 ("skill.glb".to_string(), "A_sheep_unwritten".to_string()),
+            ]),
+            // The document page plays the overview's clip while the prop plays another.
+            by_state: BTreeMap::from([
+                (
+                    "Overview.OverviewIdle".to_string(),
+                    "A_sheep_loop".to_string(),
+                ),
+                (
+                    "Document.DocumentIdle".to_string(),
+                    "A_sheep_start".to_string(),
+                ),
             ]),
         };
         let written = HashMap::from([
@@ -1748,6 +1848,14 @@ mod tests {
         );
         // A clip that was not written names nothing.
         assert!(index["clips"].get("skill.glb").is_none());
+        assert_eq!(
+            index["states"]["Overview.OverviewIdle"]["1"]["clip"],
+            json!("clips/1/a_sheep_loop.glb")
+        );
+        assert_eq!(
+            index["states"]["Document.DocumentIdle"]["1"],
+            json!({"visible": {}, "clip": "clips/1/a_sheep_start.glb", "loop": false})
+        );
     }
 
     #[test]
