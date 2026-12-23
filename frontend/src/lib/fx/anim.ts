@@ -156,7 +156,9 @@ export function sampleTrack(
 	const b = Math.min(a + 1, clip.samples - 1);
 	const w = at - a;
 	if (track.step || track.prop === "active" || track.prop === "enabled") {
-		for (let k = 0; k < width; k++) out[k] = values[a * width + k];
+		// A time that should land on a sample can come out a hair short of it.
+		const held = Math.min(Math.floor(at + 1e-6), clip.samples - 1);
+		for (let k = 0; k < width; k++) out[k] = values[held * width + k];
 		return;
 	}
 	if (track.prop === "r") {

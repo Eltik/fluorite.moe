@@ -149,6 +149,24 @@ describe("effect clips, what has a say at a time", () => {
 });
 
 describe("effect clips, values", () => {
+	test("a switch thrown on a sample shows at that sample's time, however the time was reckoned", () => {
+		const out: number[] = [];
+		const c: EffectClip = { rate: 30, samples: 301, tracks: [] };
+		const values = Array.from({ length: 301 }, (_, k) => k);
+		const on = track({ prop: "active", values });
+		const stepped = track({ prop: "float", name: "_A", values, step: true });
+		for (const started of [0, 0.7, 14.5]) {
+			for (let frame = 0; frame <= 300; frame++) {
+				// The effect's time as the rig has it: the clip's time less its start.
+				const time = started + frame / 30 - started;
+				sampleTrack(on, c, time, out);
+				expect(out[0]).toBe(frame);
+				sampleTrack(stepped, c, time, out);
+				expect(out[0]).toBe(frame);
+			}
+		}
+	});
+
 	test("a stepped track holds each sample until the next", () => {
 		const out: number[] = [];
 		const c = clip(3);
