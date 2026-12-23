@@ -746,9 +746,14 @@ function ModelMount({
 		}
 		let cancelled = false;
 		if (import.meta.env.DEV) {
-			// Dev-only: lets the console and the parity harness reach the model.
-			(window as unknown as { __studioModel?: unknown }).__studioModel =
-				model.content;
+			// Dev-only: lets the console and the parity harness reach the model,
+			// and draw a frame after changing it (the canvas draws on demand).
+			const dev = window as unknown as {
+				__studioModel?: unknown;
+				__studioRedraw?: () => void;
+			};
+			dev.__studioModel = model.content;
+			dev.__studioRedraw = () => invalidate();
 		}
 		applyShading(model.content, lookRef.current);
 		(gl as WebGLRenderer)
@@ -760,7 +765,7 @@ function ModelMount({
 		return () => {
 			cancelled = true;
 		};
-	}, [model, current, gl, camera, scene]);
+	}, [model, current, gl, camera, scene, invalidate]);
 
 	React.useLayoutEffect(() => {
 		const holder = turn.current;

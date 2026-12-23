@@ -64,3 +64,24 @@ describe("shader conditionals", () => {
 		).toBeNull();
 	});
 });
+
+describe("highlight saturation", () => {
+	const calls = NPR_FRAGMENT.split("color = saturateHighlights(color);");
+
+	test("ramp cloth and body skin get it as PBR cloth does; faces and hair do not", () => {
+		expect(calls).toHaveLength(3);
+		expect(calls[1].trimEnd().split("\n").pop()).toBe(
+			"\t#if (defined(NPR_CLOTH) && !defined(PBR_CLOTH)) || (defined(NPR_SKIN) && !defined(FACE_SDF))",
+		);
+	});
+
+	test("a channel pushed below zero reaches the tone curve unclamped", () => {
+		const body = /vec3 saturateHighlights\(vec3 c\) \{([^}]+)\}/.exec(
+			NPR_FRAGMENT,
+		)?.[1];
+		expect(body).toContain("return l + (c - l) * (s * s + 1.0);");
+		expect(body).not.toMatch(/max\(|clamp\(l \+/);
+		expect(calls[2]).toContain("gl_FragColor.rgb = nprToneMap(");
+		expect(calls[2]).not.toMatch(/color = (max|clamp)\(color/);
+	});
+});

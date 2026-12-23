@@ -296,6 +296,17 @@ ${TONE_CURVE_GLSL}
 
 float lum(vec3 c) { return dot(c, vec3(0.212673, 0.715152, 0.072175)); }
 
+// Lit colour gains up to a quarter more saturation from luminance 0.5 to 1.
+// A channel may go below zero here and must stay there: the tone curve's
+// primaries take it back out, which is what keeps a bright yellow from
+// washing out (Whiten's badge is (237, 237, 0) on Warfarin Studio, and was
+// (235, 236, 135) without this).
+vec3 saturateHighlights(vec3 c) {
+	float l = lum(c);
+	float s = clamp(l - 0.5, 0.0, 0.5);
+	return l + (c - l) * (s * s + 1.0);
+}
+
 vec3 saturateColor(vec3 c, float s) {
 	float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
 	return max(mix(vec3(l), c, s), 0.0);
@@ -711,9 +722,7 @@ void main() {
 	vec3 f0 = mix(vec3(0.04 * g.g), base.rgb, g.r);
 	float shadowEnv = mix(uEnvMul, 1.0, litK);
 	color += light * (0.5 + 0.5 * litK) * shadowEnv * spec * f0;
-	float lu = lum(color);
-	float sat = clamp(lu - 0.5, 0.0, 0.5);
-	color = lu + (color - lu) * (sat * sat + 1.0);
+	color = saturateHighlights(color);
 	#ifdef EMISSION
 	color += texture2D(uEmissionMap, vUv).rgb * uEmissionColor * aK;
 	#endif
@@ -785,6 +794,9 @@ void main() {
 	float rim = smoothstep(1.0 - uRimWidth, 1.0, 1.0 - NdotV) * uRimEnable
 		* (uAddLightCount > 0 ? 0.0 : 1.0);
 	color += rim * uRimColor * mix(vec3(1.0), base.rgb, 0.5);
+	#if (defined(NPR_CLOTH) && !defined(PBR_CLOTH)) || (defined(NPR_SKIN) && !defined(FACE_SDF))
+	color = saturateHighlights(color);
+	#endif
 	#if defined(NPR_CLOTH) && !defined(PBR_CLOTH) && defined(EMISSION)
 	color += texture2D(uEmissionMap, vUv).rgb * uEmissionColor * mix(1.0, base.a, uAlphaPremul);
 	#endif

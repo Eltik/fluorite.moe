@@ -179,7 +179,16 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 				"ours: the page asked for no file that --files holds, so this is the published character",
 			);
 		}
-		if (tweak && pass !== "parts") await page.evaluate(tweak);
+		if (tweak && pass !== "parts") {
+			await page.evaluate(tweak);
+			// A paused page draws on demand: without this the shot is the frame
+			// from before the tweak.
+			await page.evaluate(() =>
+				(
+					window as unknown as { __studioRedraw?: () => void }
+				).__studioRedraw?.(),
+			);
+		}
 		// Textures decode and shaders compile for a few frames after the pose lands.
 		await page.waitForTimeout(1500);
 		await shoot(page, shotPath(o, "ours", pass));
