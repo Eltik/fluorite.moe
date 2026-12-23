@@ -1578,9 +1578,68 @@ fn prop_controller(
         .and_then(|r| load_controller(&mut ex, r, clips))
 }
 
-/// A character's clip and the times set beside it (a perform's, an object's own clip) are
-/// measured apart: within this many seconds they are the same moment.
-const FRAME: f64 = 0.05;
+use performs::FRAME;
+
+/// The clips of a perform an object is in, `(file, seconds the perform has run when the
+/// clip starts)`: not the other side's of a perform played on both, and no clip it is
+/// never out in.
+fn object_clips<'a>(
+    files: &'a [(String, String, f64)],
+    state: Option<&str>,
+    shown: &[[f64; 2]],
+) -> Vec<(&'a str, f64)> {
+    let sides = files
+        .iter()
+        .map(|f| f.0.as_str())
+        .collect::<HashSet<_>>()
+        .len();
+    files
+        .iter()
+        .filter(|(suffix, _, _)| !(sides > 1 && performs::other_side(state, suffix)))
+        .filter(|(_, _, already)| performs::out_after(shown, *already))
+        .map(|(_, file, already)| (file.as_str(), *already))
+        .collect()
+}
+
+/// The state an object's animator is in as a clip starts `already` seconds into the
+/// perform that sent it to `sent`, and when it came into it: in a clip that follows, the
+/// animator has gone on by itself.
+fn object_state(
+    menu: Option<&Value>,
+    sent: Option<(&str, f64)>,
+    already: f64,
+) -> (Option<String>, f64) {
+    match (sent, menu) {
+        (Some((state, at)), Some(menu)) if already > 0.0 => {
+            let (state, at) = state_at(menu, state, at, already);
+            (Some(state), at)
+        }
+        (Some((state, at)), _) => (Some(state.to_string()), at),
+        (None, _) => (None, 0.0),
+    }
+}
+
+/// When an object is left behind by the character: only one that hangs on the
+/// character's root is, in the Studio.
+fn left_behind(mount: i64, free: Option<f64>) -> Option<f64> {
+    free.filter(|_| mount == 0)
+}
+
+/// An effect's `"plays"` in a clip that starts `already` seconds into its perform; none
+/// when it does not play there.
+fn effect_plays(plays: &[(f64, f64)], already: f64) -> Option<Value> {
+    let plays = if already > 0.0 {
+        performs::plays_after(plays, already)
+    } else {
+        plays.to_vec()
+    };
+    (!plays.is_empty()).then(|| {
+        plays
+            .iter()
+            .map(|(from, to)| json!([from, to.is_finite().then_some(*to)]))
+            .collect()
+    })
+}
 
 fn warn_once(warnings: &mut Vec<String>, warning: String) {
     if !warnings.contains(&warning) {
@@ -1822,27 +1881,9 @@ fn attachments(
             }
             item_of.insert(att.index, prop.n);
             let sent = att.state.as_ref().map(|(s, at)| (s.as_str(), *at));
-            let sides = files
-                .iter()
-                .map(|f| f.0.as_str())
-                .collect::<HashSet<_>>()
-                .len();
-            for (suffix, file, already) in &files {
-                if sides > 1 && performs::other_side(sent.map(|s| s.0), suffix) {
-                    continue;
-                }
-                if !performs::out_after(&att.shown, *already) {
-                    continue;
-                }
-                // In a clip that follows, the object's animator has gone on by itself.
-                let (state, at) = match (sent, prop.ctrl.as_ref()) {
-                    (Some((state, at)), Some(ctrl)) if *already > 0.0 => {
-                        let (state, at) = state_at(&ctrl.menu, state, at, *already);
-                        (Some(state), at)
-                    }
-                    (Some((state, at)), _) => (Some(state.to_string()), at),
-                    (None, _) => (None, 0.0),
-                };
+            for (file, already) in object_clips(&files, sent.map(|s| s.0), &att.shown) {
+                let file = file.to_string();
+                let (state, at) = object_state(prop.ctrl.as_ref().map(|c| &c.menu), sent, already);
                 let state = state.as_deref();
                 let own_clip = state.zip(prop.ctrl.as_ref()).and_then(|(state, ctrl)| {
                     ctrl.state_clips
@@ -1909,9 +1950,8 @@ fn attachments(
                         }
                     }
                 }
-                // Only what hangs on the character's root is left behind in the Studio.
-                let free = att.free.filter(|_| att.mount == 0);
-                let entry = carried(&att.shown, &visible, at, free, *already);
+                let free = left_behind(att.mount, att.free);
+                let entry = carried(&att.shown, &visible, at, free, already);
                 per_clip
                     .entry(file.clone())
                     .or_default()
@@ -1996,20 +2036,11 @@ fn attachments(
                 entry.insert("offset".into(), json!({"pos": pos, "rot": rot}));
             }
             for (_, clip_file, already) in &files {
-                let plays = if *already > 0.0 {
-                    performs::plays_after(&effect.plays, *already)
-                } else {
-                    effect.plays.clone()
-                };
-                if plays.is_empty() {
+                let Some(plays) = effect_plays(&effect.plays, *already) else {
                     continue;
-                }
-                let plays: Vec<Value> = plays
-                    .iter()
-                    .map(|(from, to)| json!([from, to.is_finite().then_some(*to)]))
-                    .collect();
+                };
                 let mut entry = entry.clone();
-                entry.insert("plays".into(), Value::Array(plays));
+                entry.insert("plays".into(), plays);
                 let entry = Value::Object(entry);
                 // Two performs of one clip (a dash and its left-hand twin) list the same effect.
                 let list: &mut Vec<Value> = fx_clips.entry(clip_file.clone()).or_default();
@@ -2286,6 +2317,84 @@ mod tests {
         // A state that exits at once is left at once.
         assert_eq!(at("In", 0.5, 3.1), ("SpDash_L_end".to_string(), 0.5));
         assert_eq!(at("Unknown", 1.0, 5.0), ("Unknown".to_string(), 1.0));
+    }
+
+    #[test]
+    fn an_object_is_in_the_clips_of_its_side_that_it_is_out_in() {
+        let file = |suffix: &str, file: &str, already: f64| {
+            (suffix.to_string(), file.to_string(), already)
+        };
+        let shown = [[0.0, 1.0], [4.633, 0.0]];
+        let one = [
+            file("sprint_dash_sp_l", "l.glb", 0.0),
+            file("sprint_dash_sp_l", "l_end.glb", 3.1),
+        ];
+        assert_eq!(
+            object_clips(&one, Some("SpDash_L"), &shown),
+            [("l.glb", 0.0), ("l_end.glb", 3.1)]
+        );
+        // A perform of one side keeps its object whatever its state is named for.
+        assert_eq!(
+            object_clips(&one, Some("DashR"), &shown),
+            [("l.glb", 0.0), ("l_end.glb", 3.1)]
+        );
+        let both = [
+            file("sprint_dash_sp_l", "l.glb", 0.0),
+            file("sprint_dash_sp_l", "l_end.glb", 3.1),
+            file("sprint_dash_sp_r", "r.glb", 0.0),
+        ];
+        assert_eq!(object_clips(&both, Some("DashR"), &shown), [("r.glb", 0.0)]);
+        assert_eq!(object_clips(&both, None, &shown).len(), 3);
+        // Hidden before the clip that follows, it is not in it.
+        assert_eq!(
+            object_clips(&one, None, &[[0.0, 1.0], [2.0, 0.0]]),
+            [("l.glb", 0.0)]
+        );
+    }
+
+    #[test]
+    fn an_objects_animator_has_gone_on_by_the_clip_that_follows() {
+        let menu = json!({"states": {
+            "SpDash_L": {"length": 3.1, "exit": {"at": 3.1, "to": "SpDash_L_end"}},
+            "SpDash_L_end": {"length": 1.7},
+        }});
+        let sent = Some(("SpDash_L", 0.0));
+        assert_eq!(
+            object_state(Some(&menu), sent, 0.0),
+            (Some("SpDash_L".to_string()), 0.0)
+        );
+        assert_eq!(
+            object_state(Some(&menu), sent, 3.1),
+            (Some("SpDash_L_end".to_string()), 3.1)
+        );
+        // Without an animator to ask, it is where it was sent.
+        assert_eq!(
+            object_state(None, sent, 3.1),
+            (Some("SpDash_L".to_string()), 0.0)
+        );
+        assert_eq!(object_state(Some(&menu), None, 3.1), (None, 0.0));
+    }
+
+    #[test]
+    fn only_an_object_on_the_root_is_left_behind() {
+        assert_eq!(left_behind(0, Some(3.333)), Some(3.333));
+        assert_eq!(left_behind(62, Some(3.333)), None);
+        assert_eq!(left_behind(0, None), None);
+    }
+
+    #[test]
+    fn an_effect_plays_in_a_following_clip_from_before_its_start() {
+        let plays = [(0.0, f64::INFINITY), (1.0, 2.0), (3.5833, 4.0)];
+        assert_eq!(
+            effect_plays(&plays, 0.0),
+            Some(json!([[0.0, null], [1.0, 2.0], [3.5833, 4.0]]))
+        );
+        assert_eq!(
+            effect_plays(&plays, 3.1),
+            Some(json!([[-3.1, null], [0.4833, 0.9]]))
+        );
+        assert_eq!(effect_plays(&[(1.0, 2.0)], 3.1), None);
+        assert_eq!(effect_plays(&[], 0.0), None);
     }
 
     #[test]

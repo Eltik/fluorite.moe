@@ -355,21 +355,27 @@ fn shown_track(merged: Vec<(f64, f64)>) -> Vec<[f64; 2]> {
     track
 }
 
+/// A character's clip and the times set beside it (a perform's, an object's own clip) are
+/// measured apart: within this many seconds they are the same moment.
+pub const FRAME: f64 = 0.05;
+
 /// A step track as a clip that starts `by` seconds on sees it: the value held then opens
-/// it, and the keys after come that much earlier.
+/// it, and the keys after come that much earlier. A key within a frame of the start is
+/// taken as set by then.
 #[must_use]
 pub fn track_after(track: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
+    let by_then = by + FRAME;
     let held = track
         .iter()
         .rev()
-        .find(|k| k[0] <= by)
+        .find(|k| k[0] <= by_then)
         .or(track.first())
         .map_or(0.0, |k| k[1]);
     let mut out = vec![[0.0, held]];
     out.extend(
         track
             .iter()
-            .filter(|k| k[0] > by)
+            .filter(|k| k[0] > by_then)
             .map(|k| [later(k[0], by), k[1]]),
     );
     out
@@ -382,12 +388,13 @@ pub fn out_after(track: &[[f64; 2]], by: f64) -> bool {
 }
 
 /// Play windows as a clip that starts `by` seconds on sees them: one over by then is left
-/// out, one still going has begun before the clip (a start below zero).
+/// out (also one that ends within a frame of the start), one still going has begun before
+/// the clip (a start below zero).
 #[must_use]
 pub fn plays_after(plays: &[(f64, f64)], by: f64) -> Vec<(f64, f64)> {
     plays
         .iter()
-        .filter(|(_, to)| *to > by)
+        .filter(|(_, to)| *to > by + FRAME)
         .map(|(from, to)| (later(*from, by), later(*to, by)))
         .collect()
 }
@@ -652,6 +659,17 @@ mod tests {
             ],
         });
         assert_eq!(parse("X_SpdashL", &config).unwrap().last_time(), 5.5);
+        // An effect's stop counts as well as its start.
+        let stopped = json!({
+            "effects": [{"effectPath": "P_fx_a"}],
+            "endActions": [
+                {"$type": "EffectPlayActData", "actorIndex": 0, "attachedActorType": 1,
+                 "delay": 1.0, "show": true},
+                {"$type": "EffectPlayActData", "actorIndex": 0, "attachedActorType": 1,
+                 "delay": 6.25, "show": false},
+            ],
+        });
+        assert_eq!(parse("X_SpdashL", &stopped).unwrap().last_time(), 6.25);
         // What nothing ends sets no time but its start.
         let open = json!({
             "tmpObjects": [{"tmpObjectPath": "Weapons/wpn_misc_0065"}],
@@ -751,6 +769,13 @@ mod tests {
         // A track that starts after zero holds its first value before it.
         assert_eq!(track_after(&[[1.0, 1.0]], 0.5), [[0.0, 1.0], [0.5, 1.0]]);
         assert_eq!(track_after(&[], 1.0), [[0.0, 0.0]]);
+
+        // A hide a frame into the clip is the clip's start: the object is not drawn for it.
+        let brief = [[0.0, 1.0], [3.1333, 0.0]];
+        assert_eq!(track_after(&brief, 3.1), [[0.0, 0.0]]);
+        assert!(!out_after(&brief, 3.1));
+        assert!(plays_after(&[(2.0, 3.1333)], 3.1).is_empty());
+        assert_eq!(plays_after(&[(3.12, 4.0)], 3.1), [(0.02, 0.9)]);
 
         assert!(out_after(&shown, 3.1));
         assert!(!out_after(&shown, 4.633));
