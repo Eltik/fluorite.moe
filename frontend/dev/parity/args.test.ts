@@ -15,7 +15,7 @@ describe("parseArgs", () => {
 			id: "chr_0035_liino",
 			kind: "operators",
 			clip: null,
-			time: null,
+			time: 0,
 			ours: "http://localhost:3000",
 			out: "/tmp/studio-parity",
 			only: null,

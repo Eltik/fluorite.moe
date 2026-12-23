@@ -8,11 +8,7 @@ export interface Options {
 	kind: string;
 	/** Our clip stem; null plays the menu's idle loop. */
 	clip: string | null;
-	/**
-	 * Seconds into the clip; null takes Warfarin's idle wherever it is paused
-	 * and shoots ours at that time.
-	 */
-	time: number | null;
+	time: number;
 	ours: string;
 	out: string;
 	only: Side | null;
@@ -118,7 +114,7 @@ export function parseArgs(argv: string[]): Options {
 		id: flags.get("id") ?? "chr_0035_liino",
 		kind: flags.get("kind") ?? "operators",
 		clip: flags.get("clip") ?? null,
-		time: number("t", flags.get("t")),
+		time: number("t", flags.get("t")) ?? 0,
 		ours: (flags.get("ours") ?? "http://localhost:3000").replace(/\/$/, ""),
 		out: flags.get("out") ?? "/tmp/studio-parity",
 		only: only ?? null,

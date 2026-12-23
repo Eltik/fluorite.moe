@@ -26,7 +26,7 @@ bun run parity                 # capture both sides, then diff
 | `--id` | `chr_0035_liino` | Character id, the same on both sites |
 | `--kind` | `operators` | Our Studio kind |
 | `--clip` | the menu's idle loop | Our clip stem, when another clip is wanted |
-| `--t` | where Warfarin's idle is paused | Clip time in seconds, both sides. Leave it out: see the first point under "Where it breaks" |
+| `--t` | `0` | Clip time in seconds, both sides. Not always 0: see the first point under "Where it breaks" |
 | `--ours` | `http://localhost:3000` | Our frontend |
 | `--out` | `/tmp/studio-parity` | Output folder |
 | `--max-delta-e` | none | Exit 1 when the whole-figure mean ΔE is above this |
@@ -145,12 +145,17 @@ is the change under test.
 
 ## Where it breaks
 
-- A seek on Warfarin's transport bar does not show the settled idle: the page
-  replays the entrance's fade into the idle from the time it is sent to, so
-  `--t 0` holds the entrance's last pose (chr_0026_lastrite with a hand at her
-  chest, overlap 0.61). Without `--t` the idle is paused after two passes and
-  shot where it stopped, and our side is shot at the time the bar shows
-  (overlap 0.99). `capture --only ours` reads that time from Warfarin's shots.
+- A seek on Warfarin's transport bar replays the entrance's fade into the
+  idle: at `--t 0` the page holds the pose the entrance left on, which for
+  most characters is the idle's first frame and for a few is not
+  (chr_0026_lastrite has a hand at her chest: overlap 0.61). Pass a `--t` at
+  or past that fade, `states.<entrance>.exit.fade` in the character's
+  `menu.json`, and no later than a tenth before the idle's end (Lastrite at
+  2.4 s: overlap 0.99).
+- Not seeking is worse. Warfarin simulates cloth and hair while it plays, and
+  a pause without a seek holds a cape mid-swing that we do not simulate
+  (chr_0028_wulfa: 8.2 against 4.5 with the seek). The stills compare the
+  animation alone; the swing itself is a difference no still shows.
 - Warfarin renames a control (`OK`, `Pause`, `Seek`, `Backgrounds`, `White`,
   `Black`): `captureTheirs` in `cli.ts` times out on that step. Fix the label
   there.
