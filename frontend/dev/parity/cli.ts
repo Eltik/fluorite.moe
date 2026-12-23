@@ -103,6 +103,15 @@ async function shoot(page: Page, path: string): Promise<void> {
 
 async function captureOurs(page: Page, o: Options): Promise<void> {
 	const tweak = o.tweak ? readFileSync(o.tweak, "utf8") : null;
+	// A shader that does not compile draws nothing and says so only here.
+	page.on("console", (message) => {
+		if (message.type() === "error") {
+			console.warn(`ours console: ${message.text().slice(0, 600)}`);
+		}
+	});
+	page.on("pageerror", (error) => {
+		console.warn(`ours page error: ${error.message.slice(0, 600)}`);
+	});
 	let served = 0;
 	if (o.model) {
 		const body = readFileSync(o.model);

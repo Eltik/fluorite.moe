@@ -1606,7 +1606,7 @@ fn attachments(
     let mut per_clip: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut fx_files: HashMap<String, Option<String>> = HashMap::new();
     let mut fx_clips: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut fx_missing = 0usize;
+    let mut fx_missing: HashSet<String> = HashSet::new();
     for perform in &ctx.tables.performs {
         let Some(kind) = performs::kind_for(&perform.name, name) else {
             continue;
@@ -1835,7 +1835,7 @@ fn attachments(
                 }
             });
             let Some(file) = file.clone() else {
-                fx_missing += 1;
+                fx_missing.insert(lower.clone());
                 continue;
             };
             // On an object the number names one of its own nodes: by the mount points the
@@ -1886,9 +1886,10 @@ fn attachments(
             }
         }
     }
-    if fx_missing > 0 {
+    if !fx_missing.is_empty() {
         warnings.push(format!(
-            "{fx_missing} effect(s) of its performs are not stored or hold no particle system"
+            "{} effect(s) of its performs are not stored or hold nothing to draw",
+            fx_missing.len()
         ));
     }
     if !fx_clips.is_empty()
