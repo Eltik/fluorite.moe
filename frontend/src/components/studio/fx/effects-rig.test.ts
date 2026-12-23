@@ -1528,4 +1528,101 @@ describe("effects rig, an effect's own meshes and clips", () => {
 			).toBeLessThan(0.012);
 		}
 	});
+
+	test("a clip changes a material's tint and its blend texture's tiling", () => {
+		const material: EffectMaterial = {
+			...panelMaterial,
+			keywords: ["_SAMPLE_TEX0"],
+			floats: { _SampleTex0Use: 4, _UseBlend: 1 },
+			colors: { _TintColor: [1, 1, 1, 1], _BlendTint: [1, 1, 1, 1] },
+			textures: {
+				_MainTex: { texture: 0, name: "t" },
+				_SampleTex0: { texture: 0, name: "over" },
+			},
+		};
+		const anim: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{
+						node: 1,
+						prop: "vector",
+						name: "_TintColor",
+						channel: 3,
+						values: [0.5, 0.5],
+					},
+					{
+						node: 1,
+						prop: "tiling",
+						name: "_SampleTex0",
+						channel: 2,
+						values: [0.75, 0.75],
+					},
+				],
+			},
+			loop: null,
+		};
+		const { mount, update } = stage(
+			[{ template: panel([anim], material) }],
+			still,
+		);
+		update(0.5);
+		const u = drawn(mount)[0].material.uniforms;
+		expect(u.uTint.value.w).toBe(0.5);
+		expect(u.uBlendST.value.z).toBe(0.75);
+	});
+
+	test("an effect that does not turn with its mount stays upright while the mount turns", () => {
+		const content = new Group();
+		const mount = new Object3D();
+		content.add(mount);
+		const rig = new EffectsRig(content);
+		for (const turns of [false, true]) {
+			rig.add(
+				"clip",
+				template([system()]),
+				{
+					effect: "t",
+					plays: [[0, null]],
+					on: null,
+					mount: "",
+					unplaced: false,
+					turns,
+					offset: null,
+				},
+				mount,
+			);
+		}
+		mount.rotation.set(0, 0, 1.2);
+		rig.update("clip", 0.5, true, null, "a");
+		content.updateWorldMatrix(true, true);
+		const tilt = mount.children.map((holder) => {
+			const e = holder.matrixWorld.elements;
+			return Math.abs(Math.atan2(e[1], e[0]));
+		});
+		// The mirrored x axis of the upright one still lies along x; the other turned 1.2.
+		expect(Math.min(tilt[0], Math.PI - tilt[0])).toBeCloseTo(0, 6);
+		expect(Math.min(tilt[1], Math.PI - tilt[1])).toBeCloseTo(1.2, 6);
+	});
+
+	test("a walk along the clip that breaks stops nothing: the effects step where they are", () => {
+		const t = template([
+			system({ moveWithTransform: 1 }, { gravityModifier: constant(1) }),
+		]);
+		const { rig, world, update } = stage([{ template: t }]);
+		world.pose = (mount, time) => {
+			if (world.poses > 3 && time !== world.now) throw new Error("no pose");
+			turning(mount, time);
+		};
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			expect(() => update(0.5)).not.toThrow();
+		} finally {
+			console.warn = warn;
+		}
+		expect(rig.simsOf("clip")[0][0].count).toBeGreaterThan(0);
+	});
 });

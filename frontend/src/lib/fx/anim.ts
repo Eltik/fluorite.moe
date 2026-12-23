@@ -37,6 +37,8 @@ export interface EffectTrack {
 	channel: number;
 	/** Sample by sample, or one sample when the value never changes. */
 	values: number[];
+	/** Each sample holds until the next: the clip steps, with nothing in between. */
+	step?: boolean;
 }
 
 export interface EffectClip {
@@ -90,6 +92,7 @@ function parseClip(raw: unknown, nodes: number): EffectClip | null {
 			name: typeof track.name === "string" ? track.name : "",
 			channel: channel >= 0 && channel <= 3 ? Math.floor(channel) : 0,
 			values: values as number[],
+			...(track.step === true ? { step: true } : {}),
 		});
 	}
 	return { rate, samples, tracks };
@@ -152,8 +155,8 @@ export function sampleTrack(
 	const a = Math.floor(at);
 	const b = Math.min(a + 1, clip.samples - 1);
 	const w = at - a;
-	if (track.prop === "active" || track.prop === "enabled") {
-		out[0] = values[a];
+	if (track.step || track.prop === "active" || track.prop === "enabled") {
+		for (let k = 0; k < width; k++) out[k] = values[a * width + k];
 		return;
 	}
 	if (track.prop === "r") {

@@ -201,6 +201,22 @@ describe("AnimationController", () => {
 		controller.dispose();
 	});
 
+	test("sample() puts the clip's time back even when a visit throws", async () => {
+		const { controller, bone } = setup(true);
+		await controller.select("a_x_battle_walk");
+		controller.pause();
+		controller.seek(0.4);
+		const z = bone.position.z;
+		expect(() =>
+			controller.sample([0.9], () => {
+				throw new Error("no");
+			}),
+		).toThrow();
+		expect(controller.time).toBeCloseTo(0.4);
+		expect(bone.position.z).toBeCloseTo(z);
+		controller.dispose();
+	});
+
 	test("root motion travels from rest by the clip's delta", async () => {
 		const { controller, bone } = setup(true);
 		await controller.select("a_x_uiteam_idle_01");

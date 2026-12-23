@@ -6,7 +6,10 @@ import {
 	Object3D,
 	VectorKeyframeTrack,
 } from "three";
-import { EffectsRig } from "@/components/studio/fx/effects-rig";
+import {
+	EffectsRig,
+	type PoseSampler,
+} from "@/components/studio/fx/effects-rig";
 import type { LoadedModel } from "@/components/studio/load-model";
 import { PropsRig } from "@/components/studio/props-rig";
 import type { Curve, MinMaxCurve, MinMaxGradient } from "@/lib/fx/curves";
@@ -78,6 +81,20 @@ describe("props rig, stepping the effects", () => {
 		expect(rig.update("clip", null, 1)).toBe(true);
 		expect(rig.update("clip", null, 1)).toBe(false);
 		expect(steps).toHaveLength(2);
+	});
+
+	test("when the effects' loading settles, well or not, the clip held still is stepped again", async () => {
+		for (const loading of [
+			Promise.resolve(),
+			Promise.reject(new Error("gone")),
+		]) {
+			const { rig, steps } = rigged();
+			rig.update("clip", null, 1);
+			(rig as unknown as { await(p: Promise<void>): void }).await(loading);
+			await rig.effectsLoaded.catch(() => {});
+			expect(rig.update("clip", null, 1)).toBe(true);
+			expect(steps).toHaveLength(2);
+		}
 	});
 
 	test("a state under the same clip is another pose to the effects", () => {
@@ -194,7 +211,7 @@ describe("props rig, a prop that plays a clip of its own", () => {
 			arm,
 		);
 		inner.effects = effects;
-		const sampler = (times: number[], visit: (time: number) => void) => {
+		let sampler: PoseSampler = (times, visit) => {
 			for (const time of times) visit(time);
 		};
 		let key = "inplace";
@@ -209,8 +226,12 @@ describe("props rig, a prop that plays a clip of its own", () => {
 			);
 		};
 		return {
+			arm,
 			update,
 			xs,
+			walk: (to: PoseSampler) => {
+				sampler = to;
+			},
 			relearn: () => {
 				key = key === "inplace" ? "travel" : "inplace";
 			},
@@ -223,6 +244,25 @@ describe("props rig, a prop that plays a clip of its own", () => {
 		// Born over the last half second, while the arm went from 0.5 to 1.
 		expect(Math.min(...xs())).toBeLessThan(0.6);
 		expect(Math.max(...xs())).toBeGreaterThan(0.9);
+	});
+
+	test("after the walk the prop is back in the pose of the time shown, even when the walk broke", () => {
+		const whole = sliding();
+		whole.update(1);
+		expect(whole.arm.position.x).toBeCloseTo(1, 6);
+		const broken = sliding();
+		broken.walk((times, visit) => {
+			visit(times[0]);
+			throw new Error("no pose");
+		});
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			expect(() => broken.update(1)).not.toThrow();
+		} finally {
+			console.warn = warn;
+		}
+		expect(broken.arm.position.x).toBeCloseTo(1, 6);
 	});
 
 	test("what was learnt of the path before the character's loop wrapped is not used after it", () => {

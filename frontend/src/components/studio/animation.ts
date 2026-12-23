@@ -511,13 +511,16 @@ export class AnimationController {
 	sample(times: number[], visit: (time: number) => void): void {
 		if (!this.action || !times.length) return;
 		const back = this.action.time;
-		for (const time of times) {
-			this.action.time = Math.max(0, Math.min(time, this.snapshot.duration));
+		try {
+			for (const time of times) {
+				this.action.time = Math.max(0, Math.min(time, this.snapshot.duration));
+				this.mixer.update(0);
+				visit(time);
+			}
+		} finally {
+			this.action.time = back;
 			this.mixer.update(0);
-			visit(time);
 		}
-		this.action.time = back;
-		this.mixer.update(0);
 	}
 
 	step(frames: number): void {

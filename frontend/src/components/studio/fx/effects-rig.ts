@@ -1137,26 +1137,32 @@ export class EffectsRig {
 		if (sample && ticks.size) {
 			const order = [...ticks].sort((a, b) => a - b);
 			let at = 0;
-			sample(
-				order.map((tick) => tick / PATH_RATE),
-				() => {
-					const tick = order[at++];
-					this.content.updateWorldMatrix(true, false);
-					this.root.updateWorldMatrix(false, false);
-					for (const [slot, instance, from, to] of spans) {
-						if (slot.failed || tick < from || tick > to) continue;
-						if (!instance.lacks(tick)) continue;
-						// Thrown out of here it would leave the walk half done and
-						// the model in the pose of some other time.
-						try {
-							instance.record(tick, this.root);
-						} catch (error) {
-							this.fail(slot, error);
-							changed = true;
+			// A walk that breaks leaves what was learnt so far; the effects
+			// then step with their emitters where they are, and the model lives.
+			try {
+				sample(
+					order.map((tick) => tick / PATH_RATE),
+					() => {
+						const tick = order[at++];
+						this.content.updateWorldMatrix(true, false);
+						this.root.updateWorldMatrix(false, false);
+						for (const [slot, instance, from, to] of spans) {
+							if (slot.failed || tick < from || tick > to) continue;
+							if (!instance.lacks(tick)) continue;
+							// Thrown out of here it would leave the walk half done and
+							// the model in the pose of some other time.
+							try {
+								instance.record(tick, this.root);
+							} catch (error) {
+								this.fail(slot, error);
+								changed = true;
+							}
 						}
-					}
-				},
-			);
+					},
+				);
+			} catch (error) {
+				console.warn("the clip could not be walked for its effects", error);
+			}
 			this.content.updateWorldMatrix(true, false);
 			this.root.updateWorldMatrix(false, false);
 		}

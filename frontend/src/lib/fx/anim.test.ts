@@ -74,6 +74,45 @@ describe("effect clips, reading", () => {
 		]);
 		expect(parseAnims(undefined, 2)).toEqual([]);
 	});
+
+	test("a track keeps its step mark, and a part of a vector that is not one of four is the first", () => {
+		const read = (over: Record<string, unknown>) =>
+			parseAnims(
+				[
+					{
+						node: 0,
+						start: {
+							rate: 30,
+							samples: 2,
+							tracks: [
+								{
+									node: 0,
+									prop: "vector",
+									name: "_C",
+									values: [0, 1],
+									...over,
+								},
+							],
+						},
+					},
+				],
+				1,
+			)[0].start?.tracks[0];
+		expect(read({ channel: 2, step: true })).toEqual(
+			track({
+				node: 0,
+				prop: "vector",
+				name: "_C",
+				channel: 2,
+				values: [0, 1],
+				step: true,
+			}),
+		);
+		expect(read({ channel: 2 })?.step).toBeUndefined();
+		expect(read({ channel: 4 })?.channel).toBe(0);
+		expect(read({ channel: -1 })?.channel).toBe(0);
+		expect(read({ channel: 3 })?.channel).toBe(3);
+	});
 });
 
 describe("effect clips, what has a say at a time", () => {
@@ -110,6 +149,36 @@ describe("effect clips, what has a say at a time", () => {
 });
 
 describe("effect clips, values", () => {
+	test("a stepped track holds each sample until the next", () => {
+		const out: number[] = [];
+		const c = clip(3);
+		const moved = track({
+			prop: "t",
+			values: [0, 0, 0, 2, 4, 6, 2, 4, 8],
+			step: true,
+		});
+		sampleTrack(moved, c, 0.45, out);
+		expect(out).toEqual([0, 0, 0]);
+		sampleTrack(moved, c, 0.5, out);
+		expect(out).toEqual([2, 4, 6]);
+		const turned = track({
+			prop: "r",
+			values: [0, 0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0],
+			step: true,
+		});
+		sampleTrack(turned, c, 0.25, out);
+		expect(out).toEqual([0, 0, 0, 1]);
+		const tiled = track({
+			prop: "tiling",
+			name: "_MainTex",
+			channel: 2,
+			values: [0, 0.25, 0.25],
+			step: true,
+		});
+		sampleTrack(tiled, c, 0.49, out);
+		expect(out[0]).toBe(0);
+	});
+
 	test("a value lies between the two samples around the time and holds at the ends", () => {
 		const out: number[] = [];
 		const c = clip(3);

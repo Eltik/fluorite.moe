@@ -241,8 +241,8 @@ export class PropsRig {
 			const effects = new EffectsRig(this.model.content);
 			this.effects = effects;
 			// Not waited for: the weapon and the props show without their effects.
-			this.effectsLoaded = effects
-				.load(
+			this.await(
+				effects.load(
 					cs.deco.fx,
 					(file) => modelFileUrl(dir ? `${dir}/${file}` : file),
 					(play) => {
@@ -254,12 +254,16 @@ export class PropsRig {
 						return prop.getObjectByName(play.mount) ?? null;
 					},
 					signal,
-				)
-				// A clip held still while they loaded is stepped again to show them.
-				.finally(() => {
-					this.restep = true;
-				});
+				),
+			);
 		}
+	}
+
+	/** Not waited for by `load`; a clip held still meanwhile is stepped again after. */
+	private await(loading: Promise<void>): void {
+		this.effectsLoaded = loading.finally(() => {
+			this.restep = true;
+		});
 	}
 
 	/** Passes on what the effects have warned of since last asked. */
@@ -535,11 +539,14 @@ export class PropsRig {
 				prop.mixer.update(0);
 			}
 		};
-		sampler(times, (time) => {
-			poseProps(time);
-			visit(time);
-		});
-		poseProps(this.lastTime);
+		try {
+			sampler(times, (time) => {
+				poseProps(time);
+				visit(time);
+			});
+		} finally {
+			poseProps(this.lastTime);
+		}
 	};
 
 	/**
