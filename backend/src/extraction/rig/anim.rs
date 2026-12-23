@@ -20,6 +20,8 @@ const TYPE_TRANSFORM: i64 = 4;
 const ATTR_POSITION: i64 = 1;
 const ATTR_ROTATION: i64 = 2;
 const ATTR_SCALE: i64 = 3;
+/// Euler angles in degrees, in plain clips only.
+const ATTR_EULER: i64 = 4;
 
 /// Which TRS components a Transform path is animated on, in ACL track order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +164,302 @@ pub fn decode_clip(clip: &Value) -> Result<DecodedClip, String> {
         name,
         sample_rate: info.sample_rate,
         num_samples: info.num_samples as usize,
+        tracks,
+        samples,
+    })
+}
+
+/// A clip's transform tracks from whichever store it uses: ACL, or the plain Mecanim arrays
+/// small prop clips keep (see [`decode_plain`]).
+pub fn decode_clip_any(clip: &Value) -> Result<DecodedClip, String> {
+    match decode_clip(clip) {
+        Err(e) if e.contains("no ACL") => decode_plain(clip),
+        other => other,
+    }
+}
+
+/// Most samples a plain clip may be resampled to (ten minutes at 60 Hz).
+const MAX_PLAIN_SAMPLES: usize = 36_000;
+
+/// Keys of one streamed curve: `(time, cubic coefficients)`, highest power first.
+type StreamedCurve = Vec<(f32, [f32; 4])>;
+
+/// Curves of a Mecanim streamed clip: frames of `time, keyCount, keyCount × (curveIndex,
+/// 4 cubic coefficients)`. The opening frame sits at `-FLT_MAX` and is read as time 0; the
+/// closing frame at `+inf` holds no keys.
+fn streamed_curves(words: &[u32], count: usize) -> Vec<StreamedCurve> {
+    let mut out: Vec<StreamedCurve> = vec![Vec::new(); count];
+    let mut i = 0;
+    while i + 2 <= words.len() {
+        let time = f32::from_bits(words[i]);
+        let keys = words[i + 1] as usize;
+        i += 2;
+        for _ in 0..keys {
+            if i + 5 > words.len() {
+                return out;
+            }
+            let curve = words[i] as usize;
+            let c = [1, 2, 3, 4].map(|k| f32::from_bits(words[i + k]));
+            i += 5;
+            if time.is_finite()
+                && let Some(keys) = out.get_mut(curve)
+            {
+                keys.push((time.max(0.0), c));
+            }
+        }
+    }
+    out
+}
+
+fn streamed_value(keys: &StreamedCurve, t: f32) -> Option<f32> {
+    let at = keys.partition_point(|k| k.0 <= t);
+    let &(time, c) = keys.get(at.saturating_sub(1))?;
+    let mut dt = (t - time).max(0.0);
+    if let Some(next) = keys.get(at) {
+        dt = dt.min(next.0 - time);
+    }
+    Some(((c[0] * dt + c[1]) * dt + c[2]) * dt + c[3])
+}
+
+/// The dense part of a plain clip: one value per curve and frame, as floats or, in this
+/// game's build, as 16-bit steps over `[-factor, factor]` (`m_ACLArray`), the factor being
+/// the clip's largest position, scale or float (rotations span `[-1, 1]`).
+struct Dense {
+    curves: usize,
+    frames: usize,
+    rate: f32,
+    begin: f32,
+    floats: Vec<f32>,
+    steps: Vec<u16>,
+    position: f32,
+    scale: f32,
+}
+
+impl Dense {
+    fn read(v: Option<&Value>) -> Self {
+        let n = |k: &str| {
+            v.and_then(|v| v.get(k))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+        };
+        let bytes = v
+            .and_then(|v| v.get("m_ACLArray"))
+            .and_then(value_bytes)
+            .unwrap_or_default();
+        Self {
+            curves: n("m_CurveCount") as usize,
+            frames: n("m_FrameCount") as usize,
+            rate: n("m_SampleRate") as f32,
+            begin: n("m_BeginTime") as f32,
+            floats: v
+                .and_then(|v| v.get("m_SampleArray"))
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_f64().map(|x| x as f32))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            steps: bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes(*b))
+                .collect(),
+            position: n("m_PositionFactor") as f32,
+            scale: n("m_ScaleFactor") as f32,
+        }
+    }
+
+    fn complete(&self) -> bool {
+        self.curves
+            .checked_mul(self.frames)
+            .is_some_and(|need| need == 0 || self.floats.len() >= need || self.steps.len() >= need)
+    }
+
+    fn value(&self, curve: usize, t: f32, attribute: i64) -> f32 {
+        if self.frames == 0 {
+            return 0.0;
+        }
+        let at = |frame: usize| {
+            let i = frame * self.curves + curve;
+            if let Some(v) = self.floats.get(i) {
+                return *v;
+            }
+            let factor = match attribute {
+                ATTR_POSITION => self.position,
+                ATTR_SCALE => self.scale,
+                _ => 1.0,
+            };
+            (f32::from(self.steps[i]) / 65535.0 * 2.0 - 1.0) * factor
+        };
+        let x = ((t - self.begin) * self.rate).clamp(0.0, (self.frames - 1) as f32);
+        let a = x.floor() as usize;
+        let b = (a + 1).min(self.frames - 1);
+        let w = x - a as f32;
+        at(a) * (1.0 - w) + at(b) * w
+    }
+}
+
+/// Decode the transform curves of a plain Mecanim clip: its value array runs over the
+/// generic bindings in order (3 curves per position, scale or Euler rotation, 4 per
+/// quaternion, 1 per other binding), the streamed curves first, then the dense ones, then
+/// the constants. Resampled at the clip's rate. Euler angles are composed in Unity's default
+/// order (Z, then X, then Y); a binding's own order is not read.
+pub fn decode_plain(clip: &Value) -> Result<DecodedClip, String> {
+    let name = clip
+        .get("m_Name")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let bindings = clip
+        .pointer("/m_ClipBindingConstant/genericBindings")
+        .and_then(Value::as_array)
+        .ok_or("clip has no generic bindings")?;
+    let muscle = clip.get("m_MuscleClip").ok_or("clip has no muscle clip")?;
+    let data = muscle
+        .pointer("/m_Clip/data")
+        .ok_or("clip has no curve data")?;
+    let f = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).map(|x| x as f32);
+    let start = f(muscle, "m_StartTime").unwrap_or(0.0);
+    let stop = f(muscle, "m_StopTime").ok_or("clip has no stop time")?;
+    let rate = f(clip, "m_SampleRate")
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .ok_or("clip has no sample rate")?;
+    let length = stop - start;
+    if !(length.is_finite() && length >= 0.0) {
+        return Err(format!("clip has invalid length {length}"));
+    }
+    let frames = (length * rate).round();
+    if frames >= MAX_PLAIN_SAMPLES as f32 {
+        return Err(format!("clip is too long to resample ({frames} frames)"));
+    }
+    let num_samples = frames as usize + 1;
+    let streamed_count = data
+        .pointer("/m_StreamedClip/curveCount")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let words: Vec<u32> = data
+        .pointer("/m_StreamedClip/data")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|w| w.as_u64().map(|w| w as u32))
+                .collect()
+        })
+        .unwrap_or_default();
+    let dense = Dense::read(data.get("m_DenseClip"));
+    if !dense.complete() {
+        return Err("dense clip is shorter than its header says".into());
+    }
+    let constant: Vec<f32> = data
+        .pointer("/m_ConstantClip/data")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_f64().map(|x| x as f32))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let as_rotation: Vec<Value> = bindings
+        .iter()
+        .map(|b| {
+            let mut b = b.clone();
+            if b.get("attribute").and_then(Value::as_i64) == Some(ATTR_EULER) {
+                b["attribute"] = json!(ATTR_ROTATION);
+            }
+            b
+        })
+        .collect();
+    let tracks = transform_bindings(&as_rotation);
+    let track_of: HashMap<u32, usize> = tracks
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.path_hash, i))
+        .collect();
+    // (track, first float in the stride, attribute, first curve, curves)
+    let mut slots: Vec<(usize, usize, i64, usize, usize)> = Vec::new();
+    let mut cursor = 0usize;
+    for b in bindings {
+        let int = |k: &str| b.get(k).and_then(Value::as_i64);
+        if int("isPPtrCurve").unwrap_or(0) != 0 || int("typeID") != Some(TYPE_TRANSFORM) {
+            cursor += 1;
+            continue;
+        }
+        let attribute = int("attribute").unwrap_or(0);
+        let (offset, width) = match attribute {
+            ATTR_ROTATION => (0, 4),
+            ATTR_EULER => (0, 3),
+            ATTR_POSITION => (4, 3),
+            ATTR_SCALE => (7, 3),
+            other => return Err(format!("transform attribute {other} is not supported")),
+        };
+        let track = b
+            .get("path")
+            .and_then(Value::as_u64)
+            .and_then(|h| track_of.get(&(h as u32)).copied())
+            .ok_or("binding has no path")?;
+        slots.push((track, offset, attribute, cursor, width));
+        cursor += width;
+    }
+    let total = streamed_count
+        .checked_add(dense.curves)
+        .and_then(|n| n.checked_add(constant.len()));
+    if total != Some(cursor) {
+        return Err(format!(
+            "bindings name {cursor} curves, the clip holds {}",
+            total.map_or("too many".to_string(), |n| n.to_string())
+        ));
+    }
+    // Only now is the streamed count known to be no more than the bindings name.
+    let streamed = streamed_curves(&words, streamed_count);
+    let n = tracks.len();
+    let rest = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+    let mut samples = Vec::with_capacity(num_samples * n * TRANSFORM_STRIDE);
+    for _ in 0..num_samples * n {
+        samples.extend_from_slice(&rest);
+    }
+    for s in 0..num_samples {
+        let t = start + s as f32 / rate;
+        for &(track, offset, attribute, first, width) in &slots {
+            let at = (s * n + track) * TRANSFORM_STRIDE + offset;
+            for c in 0..width {
+                let curve = first + c;
+                samples[at + c] = if curve < streamed_count {
+                    // A curve without keys leaves the rest value.
+                    streamed_value(&streamed[curve], t).unwrap_or(samples[at + c])
+                } else if curve < streamed_count + dense.curves {
+                    dense.value(curve - streamed_count, t, attribute)
+                } else {
+                    constant[curve - streamed_count - dense.curves]
+                };
+            }
+            if attribute == ATTR_EULER {
+                let [x, y, z] = [0, 1, 2].map(|k| (samples[at + k].to_radians() / 2.0).sin_cos());
+                let ((sx, cx), (sy, cy), (sz, cz)) = (x, y, z);
+                samples[at..at + 4].copy_from_slice(&[
+                    sx * cy * cz + cx * sy * sz,
+                    cx * sy * cz - sx * cy * sz,
+                    cx * cy * sz - sx * sy * cz,
+                    cx * cy * cz + sx * sy * sz,
+                ]);
+            }
+            if attribute == ATTR_ROTATION {
+                let q = &mut samples[at..at + 4];
+                let norm = q.iter().map(|x| x * x).sum::<f32>().sqrt();
+                if norm > 1e-6 {
+                    q.iter_mut().for_each(|x| *x /= norm);
+                } else {
+                    q.copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
+                }
+            }
+        }
+    }
+    Ok(DecodedClip {
+        name,
+        sample_rate: rate,
+        num_samples,
         tracks,
         samples,
     })
@@ -355,4 +653,172 @@ pub fn node_path_hashes(nodes: &[Value], root: usize) -> HashMap<u32, usize> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain_clip(bindings: Value, data: Value, stop: f32) -> Value {
+        json!({
+            "m_Name": "plain", "m_SampleRate": 2.0,
+            "m_ClipBindingConstant": {"genericBindings": bindings},
+            "m_MuscleClip": {"m_StartTime": 0.0, "m_StopTime": stop, "m_Clip": {"data": data}},
+            "m_AclCompressedBuffer": {"TransformBufferData": []},
+        })
+    }
+
+    fn binding(attribute: i64, path: u32) -> Value {
+        json!({"typeID": 4, "attribute": attribute, "path": path, "isPPtrCurve": 0})
+    }
+
+    #[test]
+    fn a_plain_clip_reads_streamed_then_dense_then_constant_curves() {
+        let w = |x: f32| x.to_bits();
+        // One streamed position on path 7: x = 1 + 2t over [0, 1], y and z constant.
+        let mut words = vec![w(f32::MIN), 3];
+        for (i, v) in [1.0, 5.0, 6.0].into_iter().enumerate() {
+            words.extend([i as u32, w(0.0), w(0.0), w(0.0), w(v)]);
+        }
+        words.extend([w(0.0), 1, 0, w(0.0), w(0.0), w(2.0), w(1.0)]);
+        words.extend([w(f32::INFINITY), 0]);
+        // One dense rotation on path 7, three frames of 16-bit steps: identity, then a
+        // half turn about x, then about y.
+        let (mid, top) = (32768u16, 65535u16);
+        let frames: [[u16; 4]; 3] = [
+            [mid, mid, mid, top],
+            [top, mid, mid, mid],
+            [mid, top, mid, mid],
+        ];
+        let steps: Vec<u8> = frames
+            .iter()
+            .flatten()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let clip = plain_clip(
+            json!([
+                binding(1, 7),
+                binding(2, 7),
+                json!({"typeID": 1, "attribute": 99, "path": 7, "isPPtrCurve": 0}),
+                binding(3, 9),
+            ]),
+            json!({
+                "m_StreamedClip": {"curveCount": 3, "data": words},
+                "m_DenseClip": {"m_CurveCount": 4, "m_FrameCount": 3, "m_SampleRate": 2.0,
+                    "m_BeginTime": 0.0, "m_SampleArray": [], "m_ACLArray": steps,
+                    "m_PositionFactor": 3.0, "m_ScaleFactor": 1.0},
+                "m_ConstantClip": {"data": [1.0, 2.0, 2.0, 2.0]},
+            }),
+            1.0,
+        );
+        let d = decode_clip_any(&clip).unwrap();
+        assert_eq!((d.num_samples, d.tracks.len()), (3, 2));
+        let at =
+            |s: usize, t: usize| &d.samples[(s * 2 + t) * TRANSFORM_STRIDE..][..TRANSFORM_STRIDE];
+        let seven = d.tracks.iter().position(|t| t.path_hash == 7).unwrap();
+        let nine = 1 - seven;
+        assert_eq!(&at(0, seven)[4..7], &[1.0, 5.0, 6.0]);
+        assert_eq!(&at(1, seven)[4..7], &[2.0, 5.0, 6.0]);
+        assert_eq!(&at(2, seven)[4..7], &[3.0, 5.0, 6.0]);
+        for (s, axis) in [(0, 3), (1, 0), (2, 1)] {
+            let q = &at(s, seven)[0..4];
+            for (k, v) in q.iter().enumerate() {
+                let want = if k == axis { 1.0 } else { 0.0 };
+                assert!((v - want).abs() < 1e-3, "sample {s}: {q:?}");
+            }
+        }
+        assert_eq!(&at(2, nine)[7..10], &[2.0, 2.0, 2.0]);
+        assert!(d.tracks[seven].position && d.tracks[seven].rotation && !d.tracks[seven].scale);
+    }
+
+    #[test]
+    fn a_dense_position_is_scaled_by_its_factor_and_a_streamed_key_is_a_cubic() {
+        let w = |x: f32| x.to_bits();
+        // Scale on path 7, streamed: x = t³ + 2t² + 3t + 4, y and z without keys.
+        let mut words = vec![w(0.0), 1, 0, w(1.0), w(2.0), w(3.0), w(4.0)];
+        words.extend([w(f32::INFINITY), 0]);
+        // Position on path 7, dense, two frames: (-3, 0, 3) then (3, 0, -3) with factor 3.
+        let frames: [[u16; 3]; 2] = [[0, 32768, 65535], [65535, 32768, 0]];
+        let steps: Vec<u8> = frames
+            .iter()
+            .flatten()
+            .flat_map(|s| s.to_le_bytes())
+            .collect();
+        let clip = plain_clip(
+            json!([binding(3, 7), binding(1, 7)]),
+            json!({
+                "m_StreamedClip": {"curveCount": 3, "data": words},
+                "m_DenseClip": {"m_CurveCount": 3, "m_FrameCount": 2, "m_SampleRate": 1.0,
+                    "m_BeginTime": 0.0, "m_SampleArray": [], "m_ACLArray": steps,
+                    "m_PositionFactor": 3.0, "m_ScaleFactor": 1.0},
+                "m_ConstantClip": {"data": []},
+            }),
+            1.0,
+        );
+        let d = decode_plain(&clip).unwrap();
+        let at = |s: usize| &d.samples[s * TRANSFORM_STRIDE..][..TRANSFORM_STRIDE];
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(near(at(0)[4], -3.0) && near(at(0)[6], 3.0), "{:?}", at(0));
+        assert!(near(at(1)[4], 0.0) && near(at(1)[5], 0.0), "{:?}", at(1));
+        assert!(near(at(2)[4], 3.0) && near(at(2)[6], -3.0), "{:?}", at(2));
+        assert!(near(at(1)[7], 0.125 + 0.5 + 1.5 + 4.0), "{:?}", at(1));
+        assert!(near(at(2)[7], 10.0));
+        assert_eq!(&at(2)[8..10], &[1.0, 1.0]);
+    }
+
+    #[test]
+    fn a_plain_clip_with_absurd_counts_is_refused() {
+        let quat = || json!([binding(2, 7)]);
+        let huge_streamed = plain_clip(
+            quat(),
+            json!({"m_StreamedClip": {"curveCount": 1u64 << 44, "data": []}}),
+            1.0,
+        );
+        assert!(decode_plain(&huge_streamed).is_err());
+        let huge_dense = plain_clip(
+            quat(),
+            json!({"m_DenseClip": {"m_CurveCount": 4, "m_FrameCount": 1u64 << 62}}),
+            1.0,
+        );
+        assert!(decode_plain(&huge_dense).is_err());
+        let endless = plain_clip(
+            quat(),
+            json!({"m_ConstantClip": {"data": [0, 0, 0, 1]}}),
+            3e38,
+        );
+        assert!(decode_plain(&endless).is_err_and(|e| e.contains("too long")));
+    }
+
+    #[test]
+    fn a_plain_clip_whose_curves_do_not_add_up_is_refused() {
+        let clip = plain_clip(
+            json!([binding(1, 7)]),
+            json!({"m_StreamedClip": {"curveCount": 0, "data": []},
+                "m_DenseClip": {"m_CurveCount": 0, "m_FrameCount": 0},
+                "m_ConstantClip": {"data": [1.0, 2.0]}}),
+            1.0,
+        );
+        assert!(decode_plain(&clip).is_err_and(|e| e.contains("curves")));
+        let unknown = plain_clip(
+            json!([binding(9, 7)]),
+            json!({"m_ConstantClip": {"data": [0.0, 0.0, 0.0]}}),
+            1.0,
+        );
+        assert!(decode_plain(&unknown).is_err_and(|e| e.contains("not supported")));
+    }
+
+    #[test]
+    fn a_plain_clip_turns_euler_degrees_into_a_rotation() {
+        let clip = plain_clip(
+            json!([binding(4, 7)]),
+            json!({"m_ConstantClip": {"data": [30.0, 40.0, 50.0]}}),
+            0.0,
+        );
+        let d = decode_plain(&clip).unwrap();
+        assert!(d.tracks[0].rotation && !d.tracks[0].position);
+        let want = [0.36004, 0.19663, 0.30337, 0.86004];
+        for (got, want) in d.samples[0..4].iter().zip(want) {
+            assert!((got - want).abs() < 1e-4, "{:?}", &d.samples[0..4]);
+        }
+    }
 }

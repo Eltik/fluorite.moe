@@ -18,6 +18,7 @@
 //!   `WeaponBasicTable` for type and rarity.
 use super::anim::crc32;
 use super::export::{ExportOptions, Exporter, ObjRef};
+use super::performs::{self, Perform};
 use super::store::{CabRecord, CabSource};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -118,6 +119,11 @@ impl ClipIndex {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_name.is_empty()
+    }
+
+    /// Every clip name, lowercase, in no order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.by_name.keys().map(String::as_str)
     }
 
     /// Every clip file, sorted.
@@ -628,7 +634,7 @@ pub struct Curve {
 
 /// Non-Transform bindings of a clip with their curves: ACL `FloatBufferData` (one track per
 /// non-Transform binding, in binding order) or, for small plain Mecanim clips, the streamed
-/// clip (curve `i` is binding `i`).
+/// clip (a Transform binding takes 4 curves as a rotation and 3 otherwise, any other one).
 pub fn scalar_curves(clip: &Value) -> Result<Vec<(Value, Curve)>, String> {
     let bindings = clip
         .pointer("/m_ClipBindingConstant/genericBindings")
@@ -678,10 +684,20 @@ pub fn scalar_curves(clip: &Value) -> Result<Vec<(Value, Curve)>, String> {
         })
         .unwrap_or_default();
     let curves = streamed_keys(&words);
+    let mut cursor = 0;
     Ok(bindings
         .iter()
-        .enumerate()
-        .filter_map(|(i, b)| {
+        .filter_map(|b| {
+            let i = cursor;
+            let transform = int(b, "typeID") == Some(4) && int(b, "isPPtrCurve").unwrap_or(0) == 0;
+            cursor += match (transform, int(b, "attribute")) {
+                (false, _) => 1,
+                (true, Some(2)) => 4,
+                (true, _) => 3,
+            };
+            if transform {
+                return None;
+            }
             let keys = curves.get(&i)?.clone();
             Some((
                 b.clone(),
@@ -882,6 +898,7 @@ pub fn is_pose_clip(file: &str) -> bool {
 /// Container prefix of the character-screen UI models, their controllers and deco props.
 pub const UIMODELS_DIR: &str = super::store::UIMODELS_PREFIX;
 const DECO_DIR: &str = "assets/beyond/dynamicassets/gameplay/prefabs/uimodels/decoitems/";
+const PREFABS_DIR: &str = "assets/beyond/dynamicassets/gameplay/prefabs/";
 
 const CLASS_GAME_OBJECT: i32 = 1;
 const CLASS_TRANSFORM: i32 = 4;
@@ -895,10 +912,15 @@ pub struct Tables {
     pub characters: Value,
     pub weapons: Value,
     pub display: Value,
+    /// Interact performs that show an attachment.
+    pub performs: Vec<Perform>,
+    /// Perform configs that could not be read.
+    pub performs_unreadable: usize,
 }
 
 impl Tables {
-    /// From an extraction root holding `decrypted/Table/TableCfg/*.json` and
+    /// From an extraction root holding `decrypted/Table/TableCfg/*.json`,
+    /// `decrypted/JsonData/Json/CharInteractPerformCfgs/*.json` and
     /// `gamedata/beyond/dynamicassets/gamedata/gameplayconfig/CharacterDisplayConfig.json`.
     #[must_use]
     pub fn load(data_root: &Path) -> Self {
@@ -909,7 +931,11 @@ impl Tables {
                 .unwrap_or(Value::Null)
         };
         let tables = data_root.join("decrypted/Table/TableCfg");
+        let (performs, performs_unreadable) =
+            performs::load_dir(&data_root.join("decrypted/JsonData/Json/CharInteractPerformCfgs"));
         Self {
+            performs,
+            performs_unreadable,
             gacha_presets: read(tables.join("GachaPoolCharPresetTable.json")),
             characters: read(tables.join("CharacterTable.json")),
             weapons: read(tables.join("WeaponBasicTable.json")),
@@ -920,7 +946,8 @@ impl Tables {
     }
 }
 
-/// Stored UI-model containers (lowercase path → `(cab, path_id)`).
+/// Stored UI-model containers and the prefabs performs bring out (lowercase path →
+/// `(cab, path_id)`).
 #[must_use]
 pub fn uimodel_containers(
     records: &[CabRecord],
@@ -930,7 +957,13 @@ pub fn uimodel_containers(
     for rec in records {
         for (path, file_id, path_id) in &rec.containers {
             let lower = path.to_ascii_lowercase();
-            if *file_id == 0 && lower.starts_with(UIMODELS_DIR) && stored(&rec.cab) {
+            let held = lower.strip_prefix(PREFABS_DIR).is_some_and(|rest| {
+                performs::FOLDERS.iter().any(|(_, folder)| {
+                    rest.strip_prefix(folder)
+                        .is_some_and(|r| r.starts_with('/'))
+                })
+            });
+            if *file_id == 0 && (lower.starts_with(UIMODELS_DIR) || held) && stored(&rec.cab) {
                 out.entry(lower)
                     .or_insert_with(|| (rec.cab.clone(), *path_id));
             }
@@ -1382,8 +1415,13 @@ pub fn character(
             ))
         })
         .collect();
-    if !deco_items.is_empty() {
-        let (index, glbs, prop_clips) = deco(
+    let mut props = if deco_items.is_empty() {
+        Props {
+            index: json!({"format": 1, "id": id, "items": [], "clips": {}, "states": {}}),
+            ..Props::default()
+        }
+    } else {
+        let (index, glbs, clips) = deco(
             src,
             ctx,
             id,
@@ -1395,11 +1433,296 @@ pub fn character(
             clips,
             &mut out.warnings,
         );
-        out.deco = Some((index, glbs));
-        out.prop_clips = prop_clips;
+        Props { index, glbs, clips }
+    };
+    attachments(src, ctx, id, clips, nodes, &mut props, &mut out.warnings);
+    if !arr(&props.index, "items").is_empty() {
+        out.deco = Some((props.index, props.glbs));
+        out.prop_clips = props.clips;
     }
     out.menu = Some(menu);
     out
+}
+
+/// A prop index being put together, with what has to be written beside it.
+#[derive(Default)]
+struct Props {
+    index: Value,
+    glbs: Vec<PropGlb>,
+    clips: Vec<PropClips>,
+}
+
+/// One attachment of a character: a prefab on a mount, once however many performs show it.
+struct AttachedProp {
+    n: usize,
+    container: String,
+    ctrl: Option<LoadedController>,
+    paths: HashMap<u32, String>,
+    own: PropClips,
+}
+
+/// Exports a prop prefab as a GLB: `Ok(None)` when it draws nothing.
+fn prop_glb(
+    src: &mut CabSource,
+    ctx: &Context<'_>,
+    root: ObjRef,
+    extras: Value,
+) -> Result<Option<(Vec<u8>, usize)>, String> {
+    let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Exporter::new(src, ctx.opts.clone()).export(root, extras)
+    }))
+    .unwrap_or_else(|_| Err("exporter panicked".into()));
+    match exported {
+        Ok(r) if r.stats.meshes > 0 => Ok(Some((r.glb, r.stats.meshes))),
+        Ok(_) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// The controller of the Animator on a prop prefab.
+fn prop_controller(
+    src: &mut CabSource,
+    file: usize,
+    clips: &ClipIndex,
+) -> Option<LoadedController> {
+    let animator = {
+        let sf = &src.files.files[file].sf;
+        sf.objects
+            .iter()
+            .filter(|o| o.class_id == CLASS_ANIMATOR)
+            .find_map(|o| sf.read_object(o).ok())
+    };
+    let mut ex = Exporter::new(src, ExportOptions::default());
+    animator
+        .as_ref()
+        .and_then(|a| ex.resolve(file, a.get("m_Controller")))
+        .and_then(|r| load_controller(&mut ex, r, clips))
+}
+
+/// Attachments: the temporary objects of the character's interact performs (see
+/// [`performs`]), added to a prop index as items of kind `"attachment"`. Each shows only in
+/// the clips its performs play over: `clips.<file>.<n>` holds `"shown"` (a step track of the
+/// whole prop) and, when its own clip starts late, `"at"` (seconds).
+fn attachments(
+    src: &mut CabSource,
+    ctx: &Context<'_>,
+    id: &str,
+    clips: &ClipIndex,
+    nodes: &HashSet<String>,
+    props: &mut Props,
+    warnings: &mut Vec<String>,
+) {
+    let Some(name) = performs::actor_name(clips.names(), id) else {
+        return;
+    };
+    let name = name.as_str();
+    let mut by_prefab: BTreeMap<String, AttachedProp> = BTreeMap::new();
+    let mut next = arr(&props.index, "items").len() + 1;
+    let mut items: Vec<Value> = Vec::new();
+    let mut per_clip: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
+    for perform in &ctx.tables.performs {
+        let Some(kind) = performs::kind_for(&perform.name, name) else {
+            continue;
+        };
+        let files: Vec<(String, String)> = performs::clip_suffixes(&kind, perform.anim.as_deref())
+            .into_iter()
+            .filter_map(|s| {
+                let file = clips.get(&format!("A_actor_{name}_{s}"))?.file.clone();
+                Some((s, file))
+            })
+            .collect();
+        if files.is_empty() {
+            warnings.push(format!(
+                "perform {}: no clip of the character",
+                perform.name
+            ));
+            continue;
+        }
+        let mut copies: HashMap<String, usize> = HashMap::new();
+        for att in &perform.attachments {
+            let prefab = att.prefab.to_ascii_lowercase();
+            let key = format!("{}/{prefab}@{}", att.folder, att.mount);
+            // A perform may bring out one prefab several times, each with its own clip.
+            let copy = copies.entry(key.clone()).or_default();
+            let key = format!("{key}#{copy}");
+            *copy += 1;
+            if !by_prefab.contains_key(&key) {
+                let n = next;
+                next += 1;
+                let container = format!("{PREFABS_DIR}{}/{prefab}.prefab", att.folder);
+                let mount = performs::mount_node(att.mount);
+                let mut item = Map::new();
+                item.insert("n".into(), json!(n));
+                item.insert("prefab".into(), json!(att.prefab));
+                item.insert("mount".into(), json!(mount.unwrap_or("")));
+                item.insert("kind".into(), json!("attachment"));
+                item.insert("file".into(), Value::Null);
+                match mount {
+                    None => {
+                        item.insert("mountPoint".into(), json!(att.mount));
+                        warnings.push(format!(
+                            "attachment {}: mount point {} is not known, left out",
+                            att.prefab, att.mount
+                        ));
+                    }
+                    Some(node)
+                        if !node.is_empty() && !nodes.is_empty() && !nodes.contains(node) =>
+                    {
+                        warnings.push(format!(
+                            "attachment {}: the model has no node {node}",
+                            att.prefab
+                        ));
+                    }
+                    Some(_) => {}
+                }
+                let mut prop = AttachedProp {
+                    n,
+                    container: container.clone(),
+                    ctrl: None,
+                    paths: HashMap::new(),
+                    own: PropClips {
+                        n,
+                        ..PropClips::default()
+                    },
+                };
+                let stored = mount.and(ctx.containers.get(&container).cloned());
+                match stored.and_then(|(cab, root_go)| Some((src.get(&cab)?, cab, root_go))) {
+                    None if mount.is_none() => {}
+                    None => warnings.push(format!("attachment {} not stored", att.prefab)),
+                    Some((file, cab, root_go)) => {
+                        let extras = json!({
+                            "source": {"container": container, "cab": cab, "pathId": root_go.to_string()},
+                            "entity": {"id": att.prefab, "kind": "attachment", "owner": id},
+                        });
+                        let root = ObjRef {
+                            file,
+                            path_id: root_go,
+                        };
+                        match prop_glb(src, ctx, root, extras) {
+                            Ok(Some((glb, meshes))) => {
+                                let glb_name = format!("{n}.glb");
+                                item.insert("file".into(), json!(glb_name));
+                                item.insert("meshes".into(), json!(meshes));
+                                prop.own.glb.clone_from(&glb_name);
+                                props.glbs.push((glb_name, glb));
+                            }
+                            Ok(None) => {}
+                            Err(e) => warnings.push(format!("attachment {}: {e}", att.prefab)),
+                        }
+                        let file = src.get(&cab).unwrap_or(file);
+                        prop.paths = node_paths(src, file, root_go);
+                        prop.ctrl = prop_controller(src, file, clips);
+                    }
+                }
+                items.push(Value::Object(item));
+                by_prefab.insert(key.clone(), prop);
+            }
+            let Some(prop) = by_prefab.get_mut(&key) else {
+                continue;
+            };
+            if prop.own.glb.is_empty() {
+                continue;
+            }
+            let (state, at) = att
+                .state
+                .as_ref()
+                .map_or((None, 0.0), |(s, at)| (Some(s.as_str()), *at));
+            let own_clip = state.zip(prop.ctrl.as_ref()).and_then(|(state, ctrl)| {
+                ctrl.state_clips
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(state))
+                    .map(|(_, clip)| *clip)
+            });
+            if state.is_some() && own_clip.is_none() {
+                warnings.push(format!(
+                    "attachment {}: no state {} in its controller",
+                    att.prefab,
+                    state.unwrap_or_default()
+                ));
+            }
+            let mut visible = Map::new();
+            let mut moves = None;
+            if let (Some(clip), Some(ctrl)) = (own_clip, prop.ctrl.as_ref()) {
+                match ctrl
+                    .clip_values
+                    .get(&clip)
+                    .map(super::anim::decode_clip_any)
+                {
+                    Some(Ok(_)) => {
+                        moves = ctrl.clip_values[&clip]
+                            .get("m_Name")
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                    }
+                    Some(Err(e)) => warnings.push(format!(
+                        "attachment {}: clip of state {} not readable: {e}",
+                        att.prefab,
+                        state.unwrap_or_default()
+                    )),
+                    None => {}
+                }
+                if let Ok(curves) = clip_curves(ctrl, clip) {
+                    for (hash, curve) in active_curves(&curves) {
+                        let node = prop
+                            .paths
+                            .get(&hash)
+                            .cloned()
+                            .unwrap_or_else(|| format!("#{hash}"));
+                        let track: Vec<[f64; 2]> = steps(curve, 0.5, false)
+                            .into_iter()
+                            .map(|[t, v]| [if t > 0.0 { t + at } else { t }, v])
+                            .collect();
+                        visible.insert(node, json!(track));
+                    }
+                }
+                if moves.is_some() {
+                    let source = (
+                        prop.container.clone(),
+                        src.files.files[clip.file].cab.clone(),
+                        clip.path_id,
+                    );
+                    if !prop.own.sources.contains(&source) {
+                        prop.own.sources.push(source);
+                    }
+                }
+            }
+            for (suffix, file) in &files {
+                if files.len() > 1 && performs::other_side(state, suffix) {
+                    continue;
+                }
+                let mut entry = Map::new();
+                entry.insert("visible".into(), Value::Object(visible.clone()));
+                entry.insert("shown".into(), json!(att.shown));
+                if at > 0.0 {
+                    entry.insert("at".into(), json!(at));
+                }
+                per_clip
+                    .entry(file.clone())
+                    .or_default()
+                    .insert(prop.n.to_string(), Value::Object(entry));
+                if let Some(name) = &moves {
+                    prop.own.by_menu_clip.insert(file.clone(), name.clone());
+                }
+            }
+        }
+    }
+    if let Some(list) = props.index.get_mut("items").and_then(Value::as_array_mut) {
+        list.extend(items);
+    }
+    if let Some(table) = props.index.get_mut("clips").and_then(Value::as_object_mut) {
+        for (file, per_item) in per_clip {
+            let at = table.entry(file).or_insert_with(|| json!({}));
+            if let Some(at) = at.as_object_mut() {
+                at.extend(per_item);
+            }
+        }
+    }
+    props.clips.extend(
+        by_prefab
+            .into_values()
+            .map(|p| p.own)
+            .filter(|own| !own.glb.is_empty() && !own.sources.is_empty()),
+    );
 }
 
 /// The character's menu clips, as the props are matched against them.

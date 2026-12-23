@@ -1194,6 +1194,8 @@ pub struct EntityJob<'a> {
     pub tolerance: Tolerance,
     /// The model's human description, for humanoid clips.
     pub human: Option<&'a super::humanoid::Humanoid>,
+    /// Also read clips kept as plain Mecanim arrays (small prop clips).
+    pub plain: bool,
     /// Files written in this run by content, so identical clips of entities that share a
     /// skeleton (NPC variants of operators, enemy postmodels) become hard links.
     pub written: Option<&'a std::sync::Mutex<WrittenFiles>>,
@@ -1300,7 +1302,12 @@ pub fn export_entity(
             skip(&mut report, &name, "additive".into());
             continue;
         }
-        let decoded = match anim::decode_clip(&value) {
+        let decoded = if job.plain {
+            anim::decode_clip_any(&value)
+        } else {
+            anim::decode_clip(&value)
+        };
+        let decoded = match decoded {
             Ok(d) => d,
             Err(e) => {
                 if e.contains("no ACL") {

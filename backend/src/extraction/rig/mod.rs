@@ -27,6 +27,7 @@ pub mod humanoid;
 pub mod inspect;
 pub mod lights;
 pub mod material;
+pub mod performs;
 pub mod skin;
 pub mod store;
 

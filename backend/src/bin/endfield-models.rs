@@ -1295,6 +1295,7 @@ fn cmd_clips(args: &ClipsArgs) -> Result<(), Box<dyn std::error::Error>> {
                                 root_motion: args.root_motion,
                                 tolerance: args.tolerance,
                                 human: human.as_ref(),
+                                plain: false,
                                 written: Some(&written),
                             };
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1430,6 +1431,7 @@ fn write_prop_clips(
         root_motion: true,
         tolerance: rig::clips::TOLERANCE,
         human: human.as_ref(),
+        plain: true,
         written: None,
     };
     let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1490,9 +1492,11 @@ fn cmd_charinfo(
         .filter(|(id, _)| ids.is_empty() || ids.iter().any(|f| id.contains(f.as_str())))
         .collect();
     eprintln!(
-        "{} operator(s), {} UI-model container(s)",
+        "{} operator(s), {} UI-model and attachment container(s), {} perform(s) with attachments ({} perform config(s) unreadable)",
         operators.len(),
-        containers.len()
+        containers.len(),
+        tables.performs.len(),
+        tables.performs_unreadable
     );
     let ctx = charinfo::Context {
         records: &records,
