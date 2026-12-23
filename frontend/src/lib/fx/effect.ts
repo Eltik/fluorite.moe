@@ -176,7 +176,6 @@ function vec3(v: unknown): [number, number, number] | null {
 export const FX_LEAD = 60;
 
 /** The `fx` table of a deco index: effects per clip file. */
-
 export function parseFxTable(raw: unknown): Record<string, FxPlay[]> {
 	const table: Record<string, FxPlay[]> = {};
 	if (!raw || typeof raw !== "object") return table;
