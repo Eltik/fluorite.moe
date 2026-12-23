@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
 	type DecoIndex,
+	decoClip,
+	decoClipFiles,
+	decoShown,
 	decoVisibility,
 	nodeName,
 	parseDecoIndex,
 	parseWeaponInfo,
+	propClipTime,
 	sampleTrack,
 	type WeaponInfo,
 	weaponVisible,
@@ -186,5 +190,72 @@ describe("parseDecoIndex / decoVisibility", () => {
 	test("nodeName takes the last path segment", () => {
 		expect(nodeName("Mesh_all/lod0/part")).toBe("part");
 		expect(nodeName("Mesh_all")).toBe("Mesh_all");
+	});
+});
+
+// chr_0025_ardelia's sheep: no mount, no visibility track, placed and hidden
+// by the clips of its own animator.
+const COMPANION = parseDecoIndex({
+	id: "chr_0025_ardelia",
+	items: [
+		{ n: 1, prefab: "chr_0025_ardelia_deco_1", file: "1.glb", mount: "" },
+		{ n: 2, prefab: "chr_0025_ardelia_deco_2", file: "2.glb", mount: "" },
+	],
+	clips: {
+		"loop.glb": {
+			"1": { visible: {}, clip: "clips/1/sheep_loop.glb", loop: true },
+		},
+		"start.glb": {
+			"1": { visible: {}, clip: "clips/1/sheep_start.glb", loop: false },
+			"2": { visible: { Mesh_all: [[0, 0]] }, clip: "clips/2/off.glb" },
+		},
+		"relax.glb": {
+			"1": { visible: {}, clip: "clips/1/sheep_loop.glb", loop: true },
+			"2": { visible: {}, clip: 7 },
+		},
+	},
+}) as DecoIndex;
+
+describe("a prop's own clips", () => {
+	const [sheep, other] = COMPANION.items;
+
+	test("names the clip a prop plays during a character clip", () => {
+		expect(decoClip(COMPANION, sheep, "loop.glb")).toEqual({
+			file: "clips/1/sheep_loop.glb",
+			loop: true,
+		});
+		expect(decoClip(COMPANION, sheep, "start.glb")?.loop).toBe(false);
+		// A missing loop flag plays once.
+		expect(decoClip(COMPANION, other, "start.glb")?.loop).toBe(false);
+		expect(decoClip(COMPANION, other, "loop.glb")).toBeNull();
+		expect(decoClip(COMPANION, other, "relax.glb")).toBeNull();
+		expect(decoClip(COMPANION, sheep, "battle.glb")).toBeNull();
+		expect(decoClip(COMPANION, sheep, null)).toBeNull();
+	});
+
+	test("lists each clip file of a prop once", () => {
+		expect(decoClipFiles(COMPANION, sheep).sort()).toEqual([
+			"clips/1/sheep_loop.glb",
+			"clips/1/sheep_start.glb",
+		]);
+		expect(decoClipFiles(COMPANION, other)).toEqual(["clips/2/off.glb"]);
+		expect(decoClipFiles(deco, deco.items[0])).toEqual([]);
+	});
+
+	test("a prop with a clip and no tracked node is shown; tracked nodes decide otherwise", () => {
+		expect(decoShown({}, true)).toBe(true);
+		expect(decoShown({}, false)).toBe(false);
+		expect(decoShown({ Mesh_all: false }, true)).toBe(false);
+		expect(decoShown({ Mesh_all: true }, false)).toBe(true);
+		expect(decoShown({ a: false, b: true }, false)).toBe(true);
+	});
+
+	test("a looping prop clip wraps, a one-shot holds its last frame", () => {
+		expect(propClipTime(1, 2.5, true)).toBe(1);
+		expect(propClipTime(6, 2.5, true)).toBe(1);
+		expect(propClipTime(6, 2.5, false)).toBe(2.5);
+		expect(propClipTime(-1, 2.5, true)).toBe(0);
+		expect(propClipTime(1, 0, true)).toBe(0);
+		expect(propClipTime(Number.NaN, 2.5, false)).toBe(0);
 	});
 });

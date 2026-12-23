@@ -30,6 +30,7 @@ bun run parity                 # capture both sides, then diff
 | `--ours` | `http://localhost:3000` | Our frontend |
 | `--out` | `/tmp/studio-parity` | Output folder |
 | `--max-delta-e` | none | Exit 1 when the whole-figure mean ΔE is above this |
+| `--files` | none | A local models folder (an exporter's `--output`): any published model file that also exists in it, at the same path, is served from it to our page. Tests a whole export (props, clips, lights) before it ships |
 | `--model` | none | A local `.glb` served to our page in place of the character's published model, to test an export before it ships |
 | `--scale` | `1` | Device pixels per CSS pixel on both sides (1 or 2; our canvas caps its own pixel ratio at 2). At 2 a small part such as an iris is scored on four times the pixels, in the same framing |
 | `--tweak` | none | A `.js` file run in our page before each shot, to try a change without rebuilding. Dev builds expose the character as `window.__studioModel` |
@@ -59,7 +60,9 @@ it scores what is on disk.
 Testing a local export: export the character with `endfield-models export`
 (see the repository README), then
 `bun run parity --model <output>/models/operator/<id>.glb`. Clips, lighting and
-menu data still come from the API the dev server points at.
+menu data still come from the API the dev server points at. To test those
+too (the props and their clips come from `endfield-models charinfo`), pass the
+export's models folder: `bun run parity --files <output>/models`.
 
 ## The whole catalogue
 

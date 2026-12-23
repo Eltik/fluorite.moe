@@ -20,6 +20,11 @@ export interface Options {
 	tweak: string | null;
 	/** A local GLB served to our page in place of the character's rigged model. */
 	model: string | null;
+	/**
+	 * A local models folder: any published model file that also exists here
+	 * is served from here instead.
+	 */
+	files: string | null;
 	/** Device pixels per CSS pixel of both shots: 2 scores small parts on four times the pixels. */
 	scale: number;
 }
@@ -35,6 +40,7 @@ const FLAGS = [
 	"max-delta-e",
 	"tweak",
 	"model",
+	"files",
 	"scale",
 ] as const;
 type Flag = (typeof FLAGS)[number];
@@ -93,6 +99,7 @@ export function parseArgs(argv: string[]): Options {
 			"only",
 			"tweak",
 			"model",
+			"files",
 			"scale",
 			"clip",
 			"t",
@@ -118,6 +125,7 @@ export function parseArgs(argv: string[]): Options {
 		maxDeltaE: number("max-delta-e", flags.get("max-delta-e")),
 		tweak: flags.get("tweak") ?? null,
 		model: flags.get("model") ?? null,
+		files: flags.get("files")?.replace(/\/$/, "") ?? null,
 		scale,
 	};
 }
@@ -132,6 +140,8 @@ export interface ShotState {
 	tweak: string | null;
 	/** The local model file shot in place of the published one, if any. */
 	model?: string | null;
+	/** The local models folder served over the published files, if any. */
+	files?: string | null;
 	/** Device pixels per CSS pixel; absent on shots from before the option. */
 	scale?: number;
 	capturedAt: string;
@@ -141,6 +151,18 @@ export interface ShotState {
 export function isModelRequest(url: string, id: string): boolean {
 	const path = new URL(url).pathname;
 	return path.endsWith(`/${id}.glb`) && !path.includes("/clips/");
+}
+
+/**
+ * The path below the models root that a request asks for, or null when it is
+ * not for a model file.
+ */
+export function modelFilePath(url: string): string | null {
+	const path = decodeURIComponent(new URL(url).pathname);
+	const at = path.indexOf("/files/models/");
+	if (at < 0) return null;
+	const rest = path.slice(at + "/files/models/".length);
+	return rest && !rest.split("/").includes("..") ? rest : null;
 }
 
 /** Clip times this far apart still count as the same frame (seconds). */

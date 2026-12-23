@@ -3,10 +3,19 @@
  * mount nodes, shades them like the character and drives their visibility
  * from the clip time (see `lib/props` for the rules).
  */
-import type { Group, Material, Mesh, Object3D } from "three";
+import {
+	type AnimationAction,
+	type AnimationClip,
+	AnimationMixer,
+	type Group,
+	type Material,
+	type Mesh,
+	type Object3D,
+} from "three";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { fetchBytes } from "@/components/studio/bytes";
+import { loadClipUrl } from "@/components/studio/clip-library";
 import {
 	disposeObject,
 	type LoadedModel,
@@ -23,8 +32,12 @@ import { modelFileUrl } from "@/lib/api";
 import type { ClipSource } from "@/lib/clips";
 import {
 	type DecoItem,
+	decoClip,
+	decoClipFiles,
+	decoShown,
 	decoVisibility,
 	nodeName,
+	propClipTime,
 	type WeaponInfo,
 	weaponVisible,
 } from "@/lib/props";
@@ -84,6 +97,10 @@ interface MountedDeco {
 	targets: Map<string, Object3D[]>;
 	/** The helper visibility (LODs, VFX) each object had after loading. */
 	baseline: Map<Object3D, boolean>;
+	/** The prop's own clips by index path, and what plays them. */
+	clips: Map<string, AnimationClip>;
+	mixer: AnimationMixer | null;
+	playing: AnimationAction | null;
 }
 
 export type Look = ShadingLook;
@@ -147,14 +164,33 @@ export class PropsRig {
 			for (const item of cs.deco.items) {
 				if (!item.file) continue;
 				const path = dir ? `${dir}/${item.file}` : item.file;
+				const own = decoClipFiles(cs.deco, item);
+				const clips = Promise.all(
+					own.map((file) =>
+						loadClipUrl(modelFileUrl(dir ? `${dir}/${file}` : file)).then(
+							(clip) => [file, clip] as const,
+							() => {
+								this.warnings.push(
+									`A clip of prop ${item.prefab} couldn't be loaded.`,
+								);
+								return null;
+							},
+						),
+					),
+				);
 				jobs.push(
-					loadPropGlb(modelFileUrl(path), signal).then(
-						(scene) => {
+					Promise.all([loadPropGlb(modelFileUrl(path), signal), clips]).then(
+						([scene, loaded]) => {
 							if (signal.aborted || this.disposed) {
 								disposeObject(scene);
 								return;
 							}
-							this.mountDeco(scene, item, look);
+							this.mountDeco(
+								scene,
+								item,
+								look,
+								new Map(loaded.filter((entry) => entry !== null)),
+							);
 						},
 						(error: unknown) => {
 							if (signal.aborted) throw error;
@@ -209,7 +245,12 @@ export class PropsRig {
 		this.lastClip = undefined;
 	}
 
-	private mountDeco(scene: Group, item: DecoItem, look: Look): void {
+	private mountDeco(
+		scene: Group,
+		item: DecoItem,
+		look: Look,
+		clips: Map<string, AnimationClip>,
+	): void {
 		const node = this.mountNode(item.mount);
 		if (!node) {
 			this.warnings.push(`Prop mount ${item.mount} is missing.`);
@@ -221,7 +262,15 @@ export class PropsRig {
 		const baseline = new Map<Object3D, boolean>();
 		scene.traverse((o) => baseline.set(o, o.visible));
 		this.attach(scene, node, 1, look);
-		this.decos.push({ item, root: scene, targets: new Map(), baseline });
+		this.decos.push({
+			item,
+			root: scene,
+			targets: new Map(),
+			baseline,
+			clips,
+			mixer: clips.size ? new AnimationMixer(scene) : null,
+			playing: null,
+		});
 		this.lastClip = undefined;
 	}
 
@@ -290,7 +339,8 @@ export class PropsRig {
 					? decoVisibility(cs.deco, deco.item, clip, time)
 					: {};
 				const paths = Object.keys(vis);
-				const any = paths.some((p) => vis[p]);
+				const own = this.propsOn ? decoClip(cs.deco, deco.item, clip) : null;
+				const any = decoShown(vis, this.pose(deco, own, time));
 				if (deco.root.visible !== any) {
 					deco.root.visible = any;
 					changed = true;
@@ -318,9 +368,34 @@ export class PropsRig {
 		return changed;
 	}
 
+	/**
+	 * Puts a prop in the pose of its own clip at the character's clip time,
+	 * or back in its rest pose when it plays none. Returns whether it plays.
+	 */
+	private pose(
+		deco: MountedDeco,
+		own: { file: string; loop: boolean } | null,
+		time: number,
+	): boolean {
+		const clip = own ? deco.clips.get(own.file) : undefined;
+		if (!deco.mixer) return false;
+		const next = clip ? deco.mixer.clipAction(clip) : null;
+		if (next !== deco.playing) {
+			// Stopping an action puts back what it moved.
+			deco.playing?.stop();
+			next?.play();
+			deco.playing = next;
+		}
+		if (!next || !clip || !own) return false;
+		next.time = propClipTime(time, clip.duration, own.loop);
+		deco.mixer.update(0);
+		return true;
+	}
+
 	dispose(): void {
 		if (this.disposed) return;
 		this.disposed = true;
+		for (const deco of this.decos) deco.mixer?.stopAllAction();
 		for (const root of this.roots) {
 			root.parent?.remove(root);
 			disposeShading(root);

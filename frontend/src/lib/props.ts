@@ -40,11 +40,20 @@ export interface DecoItem {
 	kind: string;
 }
 
-/** Per item (`n`): visibility tracks per node path inside the prop. */
-export type DecoClipTracks = Record<
-	string,
-	{ visible: Record<string, VisibilityTrack> }
->;
+/** What one prop does during one clip of the character. */
+export interface DecoItemTracks {
+	/** Visibility tracks per node path inside the prop. */
+	visible: Record<string, VisibilityTrack>;
+	/**
+	 * The clip the prop's own animator plays meanwhile, a path beside the
+	 * index. A prop with no mount (a companion) is placed by it alone.
+	 */
+	clip?: string;
+	loop?: boolean;
+}
+
+/** Per item (`n`). */
+export type DecoClipTracks = Record<string, DecoItemTracks>;
 
 export interface DecoIndex {
 	id: string;
@@ -151,10 +160,13 @@ export function parseDecoIndex(json: unknown): DecoIndex | null {
 			for (const [n, rawItem] of Object.entries(
 				rawItems as Record<string, unknown>,
 			)) {
-				const visible = tracks(
-					(rawItem as Record<string, unknown> | null)?.visible,
-				);
-				perItem[n] = { visible };
+				const item = (rawItem ?? {}) as Record<string, unknown>;
+				const own = str(item.clip);
+				perItem[n] = { visible: tracks(item.visible) };
+				if (own) {
+					perItem[n].clip = own;
+					perItem[n].loop = item.loop === true;
+				}
 			}
 			clips[file] = perItem;
 		}
@@ -221,6 +233,50 @@ export function decoVisibility(
 		out[path] = sampleTrack(t, time) >= 0.5;
 	}
 	return out;
+}
+
+/** The clip a prop plays by itself during `clip`, if any. */
+export function decoClip(
+	index: DecoIndex,
+	item: DecoItem,
+	clip: string | null,
+): { file: string; loop: boolean } | null {
+	if (!clip) return null;
+	const own = index.clips[clip]?.[String(item.n)];
+	return own?.clip ? { file: own.clip, loop: own.loop === true } : null;
+}
+
+/** Every clip file a prop plays by itself, once each. */
+export function decoClipFiles(index: DecoIndex, item: DecoItem): string[] {
+	const files = new Set<string>();
+	for (const perItem of Object.values(index.clips)) {
+		const file = perItem[String(item.n)]?.clip;
+		if (file) files.add(file);
+	}
+	return [...files];
+}
+
+/**
+ * Whether a prop shows during a clip. Tracked nodes decide when there are
+ * any; a prop with only a clip of its own is shown, since its clip is what
+ * hides it (it scales the prop to nothing).
+ */
+export function decoShown(
+	visible: Record<string, boolean>,
+	playsOwnClip: boolean,
+): boolean {
+	const paths = Object.keys(visible);
+	return paths.length ? paths.some((p) => visible[p]) : playsOwnClip;
+}
+
+/** Where a prop's clip of `duration` seconds stands at the character's clip time. */
+export function propClipTime(
+	time: number,
+	duration: number,
+	loop: boolean,
+): number {
+	if (!(duration > 0) || !(time > 0)) return 0;
+	return loop ? time % duration : Math.min(time, duration);
 }
 
 /** The last path segment of a node path (`a/b/Mesh_all` → `Mesh_all`). */

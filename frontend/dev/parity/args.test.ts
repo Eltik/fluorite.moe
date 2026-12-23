@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
 	isModelRequest,
+	modelFilePath,
 	parseArgs,
 	type ShotState,
 	stateMismatch,
@@ -21,6 +22,7 @@ describe("parseArgs", () => {
 			maxDeltaE: null,
 			tweak: null,
 			model: null,
+			files: null,
 			scale: 1,
 		});
 	});
@@ -92,6 +94,21 @@ describe("isModelRequest", () => {
 			isModelRequest("https://x.test/files/models/operator/other.glb", id),
 		).toBe(false);
 		expect(parseArgs(["--model", "/tmp/a.glb"]).model).toBe("/tmp/a.glb");
+	});
+
+	test("finds the path of a model file request, and nothing else", () => {
+		expect(
+			modelFilePath(
+				"https://x.test/files/models/charinfo/deco/chr_1/clips/1/a%20b.glb",
+			),
+		).toBe("charinfo/deco/chr_1/clips/1/a b.glb");
+		expect(modelFilePath("https://x.test/api/catalog/operators")).toBeNull();
+		expect(modelFilePath("https://x.test/files/models/")).toBeNull();
+		expect(
+			modelFilePath("https://x.test/files/models/a/%2E%2E/%2E%2E/secret"),
+		).toBeNull();
+		expect(parseArgs(["--files", "/tmp/models/"]).files).toBe("/tmp/models");
+		expect(() => parseArgs(["diff", "--files", "/tmp/m"])).toThrow(/diff/);
 		expect(() => parseArgs(["diff", "--model", "/tmp/a.glb"])).toThrow(/diff/);
 	});
 });

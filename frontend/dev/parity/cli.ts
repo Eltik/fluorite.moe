@@ -11,6 +11,8 @@
  *          --t <seconds>       clip time on both sides; without it, the time
  *                              Warfarin's idle is paused at
  *          --clip <stem>       our clip, when it is not the menu's idle loop
+ *          --files <dir>       a local models folder: files in it replace the
+ *                              published ones of the same path on our page
  *          --ours http://localhost:3000  --out /tmp/studio-parity
  *          --max-delta-e <n>   exit 1 when the whole-figure mean ΔE is above n
  *          --model <file.glb>  serve this local model to our page in place of the
@@ -27,12 +29,19 @@
  *
  * Needs Google Chrome installed (it is driven headless with the real GPU).
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { PNG } from "pngjs";
 import {
 	isModelRequest,
+	modelFilePath,
 	type Options,
 	parseArgs,
 	type ShotState,
@@ -117,6 +126,28 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			},
 		);
 	}
+	let local = 0;
+	if (o.files) {
+		const root = o.files;
+		await page.route(
+			(url) => modelFilePath(url.href) !== null,
+			(route) => {
+				const rest = modelFilePath(route.request().url());
+				const file = rest ? join(root, rest) : null;
+				if (!file || !existsSync(file) || !statSync(file).isFile()) {
+					return route.fallback();
+				}
+				local += 1;
+				return route.fulfill({
+					body: readFileSync(file),
+					contentType: file.endsWith(".json")
+						? "application/json"
+						: "model/gltf-binary",
+					headers: { "access-control-allow-origin": "*" },
+				});
+			},
+		);
+	}
 	// The last pass is the Parts surface view: one flat colour per material.
 	for (const pass of [...BACKDROPS, "parts"] as const) {
 		const query = new URLSearchParams({
@@ -148,6 +179,9 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 				"ours: the page never asked for the model --model replaces",
 			);
 		}
+		if (o.files && local === 0) {
+			throw new Error("ours: the page asked for no file that --files holds");
+		}
 		if (tweak && pass !== "parts") await page.evaluate(tweak);
 		// Textures decode and shaders compile for a few frames after the pose lands.
 		await page.waitForTimeout(1500);
@@ -162,6 +196,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			camera,
 			tweak: o.tweak,
 			model: o.model,
+			files: o.files,
 			scale: o.scale,
 			capturedAt: new Date().toISOString(),
 		});
