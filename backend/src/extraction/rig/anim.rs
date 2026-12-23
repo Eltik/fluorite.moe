@@ -865,6 +865,27 @@ mod tests {
             }),
             1.0,
         );
+        // By binding: the streamed position, the dense rotation, the constant float of a
+        // GameObject and the constant scale, each with its own width.
+        let bound = decode_bound(&clip).unwrap();
+        let shape: Vec<(u32, i64, u32, usize)> = bound
+            .curves
+            .iter()
+            .map(|c| (c.path, c.type_id, c.attribute, c.width))
+            .collect();
+        assert_eq!(
+            shape,
+            [(7, 4, 1, 3), (7, 4, 2, 4), (7, 1, 99, 1), (9, 4, 3, 3)]
+        );
+        let xs: Vec<f32> = bound.curves[0].values.iter().step_by(3).copied().collect();
+        assert!(
+            xs.iter()
+                .zip([1.0, 2.0, 3.0])
+                .all(|(a, b)| (a - b).abs() < 1e-5),
+            "{xs:?}"
+        );
+        assert_eq!(bound.curves[2].values, [1.0; 3]);
+        assert_eq!(bound.curves[3].values, [2.0; 9]);
         let d = decode_clip_any(&clip).unwrap();
         assert_eq!((d.num_samples, d.tracks.len()), (3, 2));
         let at =
