@@ -70,6 +70,25 @@ pub struct Perform {
 const ON_CHARACTER: i64 = 1;
 const ON_OBJECT: i64 = 3;
 
+impl Perform {
+    /// The latest time the perform sets: a show, a hide or an effect's start or stop.
+    #[must_use]
+    pub fn last_time(&self) -> f64 {
+        let shown = self
+            .attachments
+            .iter()
+            .flat_map(|a| a.shown.iter().map(|k| k[0]));
+        let plays = self
+            .effects
+            .iter()
+            .flat_map(|e| e.plays.iter().flat_map(|(from, to)| [*from, *to]));
+        shown
+            .chain(plays)
+            .filter(|t| t.is_finite())
+            .fold(0.0, f64::max)
+    }
+}
+
 fn num(v: &Value, key: &str) -> f64 {
     v.get(key).and_then(Value::as_f64).unwrap_or(0.0)
 }
@@ -356,6 +375,12 @@ pub fn track_after(track: &[[f64; 2]], by: f64) -> Vec<[f64; 2]> {
     out
 }
 
+/// Whether an object with this step track is out at any time from `by` seconds on.
+#[must_use]
+pub fn out_after(track: &[[f64; 2]], by: f64) -> bool {
+    track_after(track, by).iter().any(|k| k[1] >= 0.5)
+}
+
 /// Play windows as a clip that starts `by` seconds on sees them: one over by then is left
 /// out, one still going has begun before the clip (a start below zero).
 #[must_use]
@@ -519,6 +544,8 @@ pub fn clip_suffixes(kind: &str, anim: Option<&str>) -> Vec<String> {
         match key.trim_end_matches(|c: char| c.is_ascii_digit()) {
             "spidle" => vec![format!("relax_sp_{n:02}")],
             "sitsp" => vec!["interact_sit_sp".into()],
+            "dead" => vec!["battle_dead".into()],
+            "blow" => vec!["battle_blown_end".into()],
             "spdashl" => vec!["sprint_dash_sp_l".into()],
             "spdashr" => vec!["sprint_dash_sp_r".into()],
             "spdash" => vec!["sprint_dash_sp_l".into(), "sprint_dash_sp_r".into()],
@@ -604,6 +631,26 @@ mod tests {
         assert_eq!(free(json!([lets_go(1.0, true, 3.333)])), Some(4.333));
         // A time alone is not the switch.
         assert_eq!(free(json!([lets_go(0.0, false, 2.2833)])), None);
+    }
+
+    #[test]
+    fn a_performs_last_time_is_the_latest_it_sets() {
+        let config = json!({
+            "tmpObjects": [{"tmpObjectPath": "Weapons/wpn_misc_0065"}],
+            "effects": [{"effectPath": "P_fx_a"}],
+            "endActions": [
+                show(0, 0.0, 4.633, 0),
+                {"$type": "EffectPlayActData", "actorIndex": 0, "attachedActorType": 1,
+                 "delay": 5.5, "show": true},
+            ],
+        });
+        assert_eq!(parse("X_SpdashL", &config).unwrap().last_time(), 5.5);
+        // What nothing ends sets no time but its start.
+        let open = json!({
+            "tmpObjects": [{"tmpObjectPath": "Weapons/wpn_misc_0065"}],
+            "endActions": [show(0, 0.5, -1.0, 0)],
+        });
+        assert_eq!(parse("X_SpdashL", &open).unwrap().last_time(), 0.5);
     }
 
     #[test]
@@ -697,6 +744,11 @@ mod tests {
         // A track that starts after zero holds its first value before it.
         assert_eq!(track_after(&[[1.0, 1.0]], 0.5), [[0.0, 1.0], [0.5, 1.0]]);
         assert_eq!(track_after(&[], 1.0), [[0.0, 0.0]]);
+
+        assert!(out_after(&shown, 3.1));
+        assert!(!out_after(&shown, 4.633));
+        assert!(out_after(&late, 2.0));
+        assert!(!out_after(&[], 0.0));
 
         let plays = [
             (0.0, 2.0),
@@ -919,6 +971,8 @@ mod tests {
             ["interact_camera_01"]
         );
         assert_eq!(clip_suffixes("SpdashL", None), ["sprint_dash_sp_l"]);
+        assert_eq!(clip_suffixes("Dead", None), ["battle_dead"]);
+        assert_eq!(clip_suffixes("Blow", None), ["battle_blown_end"]);
         assert_eq!(
             clip_suffixes("Spdash", None),
             ["sprint_dash_sp_l", "sprint_dash_sp_r"]

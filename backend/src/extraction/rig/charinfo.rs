@@ -1578,13 +1578,62 @@ fn prop_controller(
         .and_then(|r| load_controller(&mut ex, r, clips))
 }
 
+fn warn_once(warnings: &mut Vec<String>, warning: String) {
+    if !warnings.contains(&warning) {
+        warnings.push(warning);
+    }
+}
+
+/// An attachment's entry for a clip that starts `already` seconds into its perform: the
+/// tracks counted from the clip's start, `"at"` (when its own clip starts) and `"free"`
+/// (when it lets go) likewise. One that let go before the clip is taken as letting go as
+/// it starts: how far the character had left it behind by then is not known here.
+fn carried(
+    shown: &[[f64; 2]],
+    visible: &Map<String, Value>,
+    at: f64,
+    free: Option<f64>,
+    already: f64,
+) -> Map<String, Value> {
+    let mut entry = Map::new();
+    if already > 0.0 {
+        let visible: Map<String, Value> = visible
+            .iter()
+            .filter_map(|(node, track)| {
+                let track: Vec<[f64; 2]> = serde_json::from_value(track.clone()).ok()?;
+                Some((node.clone(), json!(performs::track_after(&track, already))))
+            })
+            .collect();
+        entry.insert("visible".into(), Value::Object(visible));
+        entry.insert("shown".into(), json!(performs::track_after(shown, already)));
+    } else {
+        entry.insert("visible".into(), Value::Object(visible.clone()));
+        entry.insert("shown".into(), json!(shown));
+    }
+    let at = round4(at - already);
+    if at != 0.0 {
+        entry.insert("at".into(), json!(at));
+    }
+    if let Some(free) = free {
+        entry.insert("free".into(), json!(round4(free - already).max(0.0)));
+    }
+    entry
+}
+
 /// The state an animator sent to `state` at `at` seconds is in `by` seconds on, and when
-/// it came into it: it leaves a state at its exit time, no trigger being pulled here.
+/// it came into it: it leaves a state at its exit time, no trigger being pulled here. An
+/// exit within a frame after `by` counts: the character's clip and the object's are
+/// measured apart and end together. States that go round without end leave it where it
+/// was sent.
 fn state_at(menu: &Value, state: &str, at: f64, by: f64) -> (String, f64) {
+    const FRAME: f64 = 0.05;
+    const STEPS: usize = 256;
     let states = menu.get("states").and_then(Value::as_object);
     let (mut now, mut since) = (state.to_string(), at);
-    // Bounded: states may exit into one another in a ring.
-    for _ in 0..16 {
+    for step in 0..=STEPS {
+        if step == STEPS {
+            return (state.to_string(), at);
+        }
         let exit = states
             .and_then(|s| s.iter().find(|(k, _)| k.eq_ignore_ascii_case(&now)))
             .and_then(|(_, v)| v.get("exit"));
@@ -1594,7 +1643,7 @@ fn state_at(menu: &Value, state: &str, at: f64, by: f64) -> (String, f64) {
         ) else {
             break;
         };
-        if after <= 0.0 || since + after > by + 1e-4 {
+        if after <= 0.0 || since + after > by + FRAME {
             break;
         }
         since += after;
@@ -1604,12 +1653,15 @@ fn state_at(menu: &Value, state: &str, at: f64, by: f64) -> (String, f64) {
 }
 
 /// The clips a perform plays over, `(suffix, file, seconds the perform has run when the
-/// clip starts)`: each clip named, and after it the clip that ends it (`<clip>_end`), over
-/// which what the perform still has out stays out.
+/// clip starts)`: each clip named and, when the perform sets a time past that clip's end
+/// (`last`, see [`performs::Perform::last_time`]), the clip that ends it (`<clip>_end`),
+/// over which what the perform still has out stays out. A clip that loops has no end to
+/// count from.
 fn perform_clips(
     clips: &ClipIndex,
     name: &str,
     suffixes: Vec<String>,
+    last: f64,
 ) -> Vec<(String, String, f64)> {
     let mut files = Vec::new();
     for suffix in suffixes {
@@ -1618,6 +1670,8 @@ fn perform_clips(
         };
         files.push((suffix.clone(), clip.file.clone(), 0.0));
         if clip.duration > 0.0
+            && !clip.looping
+            && last > clip.duration
             && let Some(end) = clips.get(&format!("A_actor_{name}_{suffix}_end"))
         {
             files.push((suffix, end.file.clone(), clip.duration));
@@ -1666,6 +1720,7 @@ fn attachments(
             clips,
             name,
             performs::clip_suffixes(&kind, perform.anim.as_deref()),
+            perform.last_time(),
         );
         if files.is_empty() {
             warnings.push(format!(
@@ -1768,6 +1823,9 @@ fn attachments(
                 if files.len() > 1 && performs::other_side(sent.map(|s| s.0), suffix) {
                     continue;
                 }
+                if !performs::out_after(&att.shown, *already) {
+                    continue;
+                }
                 // In a clip that follows, the object's animator has gone on by itself.
                 let (state, at) = match (sent, prop.ctrl.as_ref()) {
                     (Some((state, at)), Some(ctrl)) if *already > 0.0 => {
@@ -1785,14 +1843,14 @@ fn attachments(
                         .map(|(_, clip)| *clip)
                 });
                 if state.is_some() && own_clip.is_none() {
-                    let warning = format!(
-                        "attachment {}: no state {} in its controller",
-                        att.prefab,
-                        state.unwrap_or_default()
+                    warn_once(
+                        warnings,
+                        format!(
+                            "attachment {}: no state {} in its controller",
+                            att.prefab,
+                            state.unwrap_or_default()
+                        ),
                     );
-                    if !warnings.contains(&warning) {
-                        warnings.push(warning);
-                    }
                 }
                 let mut visible = Map::new();
                 let mut moves = None;
@@ -1808,11 +1866,14 @@ fn attachments(
                                 .and_then(Value::as_str)
                                 .map(str::to_string);
                         }
-                        Some(Err(e)) => warnings.push(format!(
-                            "attachment {}: clip of state {} not readable: {e}",
-                            att.prefab,
-                            state.unwrap_or_default()
-                        )),
+                        Some(Err(e)) => warn_once(
+                            warnings,
+                            format!(
+                                "attachment {}: clip of state {} not readable: {e}",
+                                att.prefab,
+                                state.unwrap_or_default()
+                            ),
+                        ),
                         None => {}
                     }
                     if let Ok(curves) = clip_curves(ctrl, clip) {
@@ -1840,35 +1901,9 @@ fn attachments(
                         }
                     }
                 }
-                let mut entry = Map::new();
-                if *already > 0.0 {
-                    let shown = performs::track_after(&att.shown, *already);
-                    if shown.iter().all(|k| k[1] < 0.5) {
-                        continue;
-                    }
-                    let visible: Map<String, Value> = visible
-                        .iter()
-                        .filter_map(|(node, track)| {
-                            let track: Vec<[f64; 2]> =
-                                serde_json::from_value(track.clone()).ok()?;
-                            Some((node.clone(), json!(performs::track_after(&track, *already))))
-                        })
-                        .collect();
-                    entry.insert("visible".into(), Value::Object(visible));
-                    entry.insert("shown".into(), json!(shown));
-                } else {
-                    entry.insert("visible".into(), Value::Object(visible.clone()));
-                    entry.insert("shown".into(), json!(att.shown));
-                }
-                let at = round4(at - already);
-                if at != 0.0 {
-                    entry.insert("at".into(), json!(at));
-                }
-                // One that let go in the clip before is taken as letting go as this starts:
-                // how far the character left it behind by then is not known here.
-                if let Some(free) = att.free {
-                    entry.insert("free".into(), json!(round4(free - already).max(0.0)));
-                }
+                // Only what hangs on the character's root is left behind in the Studio.
+                let free = att.free.filter(|_| att.mount == 0);
+                let entry = carried(&att.shown, &visible, at, free, *already);
                 per_clip
                     .entry(file.clone())
                     .or_default()
@@ -2187,6 +2222,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_attachments_entry_counts_from_the_start_of_the_clip_it_is_for() {
+        let shown = [[0.0, 1.0], [4.633, 0.0]];
+        let visible: Map<String, Value> = json!({"Saddle": [[0.0, 1.0], [3.5, 0.0]]})
+            .as_object()
+            .unwrap()
+            .clone();
+        // The perform's own clip: as given, nothing said that is not so.
+        assert_eq!(
+            Value::Object(carried(&shown, &visible, 0.0, None, 0.0)),
+            json!({"shown": shown, "visible": visible})
+        );
+        assert_eq!(
+            Value::Object(carried(&shown, &visible, 1.5, Some(3.333), 0.0)),
+            json!({"shown": shown, "visible": visible, "at": 1.5, "free": 3.333})
+        );
+        // The clip after it, 3.1 s on.
+        assert_eq!(
+            Value::Object(carried(&shown, &visible, 3.1, Some(3.333), 3.1)),
+            json!({"shown": [[0.0, 1.0], [1.533, 0.0]],
+                   "visible": {"Saddle": [[0.0, 1.0], [0.4, 0.0]]}, "free": 0.233})
+        );
+        // Its own clip began before this one; it let go before it too.
+        assert_eq!(
+            Value::Object(carried(&shown, &Map::new(), 0.0, Some(1.0), 3.1)),
+            json!({"shown": [[0.0, 1.0], [1.533, 0.0]], "visible": {}, "at": -3.1, "free": 0.0})
+        );
+    }
+
+    #[test]
     fn an_animator_left_alone_moves_on_at_each_exit_time() {
         let menu = json!({"states": {
             "SpDash_L": {"exit": {"at": 3.1, "to": "SpDash_L_end"}},
@@ -2202,8 +2266,13 @@ mod tests {
         assert_eq!(at("SpDash_L", 0.5, 3.1), ("SpDash_L".to_string(), 0.5));
         assert_eq!(at("SpDash_L", 0.5, 9.0), ("SpDash_L_end".to_string(), 3.6));
         assert_eq!(at("A", 0.0, 2.5), ("A".to_string(), 2.0));
-        // A ring, or a state that exits at once, is walked a bounded number of times.
-        assert_eq!(at("A", 0.0, 1e9).1, 16.0);
+        // An exit a frame late is still the hand-over: the two clips are measured apart.
+        assert_eq!(
+            at("SpDash_L", 0.0, 3.0667),
+            ("SpDash_L_end".to_string(), 3.1)
+        );
+        // States that go round without end leave it where it was sent.
+        assert_eq!(at("A", 0.0, 1e9), ("A".to_string(), 0.0));
         assert_eq!(at("Still", 0.0, 5.0), ("Still".to_string(), 0.0));
         assert_eq!(at("Unknown", 1.0, 5.0), ("Unknown".to_string(), 1.0));
     }
@@ -2215,15 +2284,15 @@ mod tests {
             json!({"clip": "A_actor_x_sprint_dash_sp_l_end", "file": "l_end.glb", "duration": 1.7}),
             json!({"clip": "A_actor_x_relax_sp_01", "file": "relax.glb", "duration": 9.0}),
             json!({"clip": "A_actor_x_still", "file": "still.glb"}),
+            json!({"clip": "A_actor_x_round", "file": "round.glb", "duration": 2.0, "loop": true}),
+            json!({"clip": "A_actor_x_round_end", "file": "round_end.glb", "duration": 1.0}),
             json!({"clip": "A_actor_x_still_end", "file": "still_end.glb", "duration": 1.0}),
         ]);
-        let of = |suffixes: &[&str]| {
-            perform_clips(
-                &clips,
-                "x",
-                suffixes.iter().map(ToString::to_string).collect(),
-            )
+        let over = |suffixes: &[&str], last: f64| {
+            let suffixes = suffixes.iter().map(ToString::to_string).collect();
+            perform_clips(&clips, "x", suffixes, last)
         };
+        let of = |suffixes: &[&str]| over(suffixes, 4.633);
         assert_eq!(
             of(&["sprint_dash_sp_l", "sprint_dash_sp_r", "relax_sp_01"]),
             [
@@ -2232,6 +2301,11 @@ mod tests {
                 ("relax_sp_01".to_string(), "relax.glb".to_string(), 0.0),
             ]
         );
+        // A perform that sets no time past its clip is not known to outlast it.
+        assert_eq!(over(&["sprint_dash_sp_l"], 3.1).len(), 1);
+        assert_eq!(over(&["sprint_dash_sp_l"], 0.0).len(), 1);
+        // A clip that loops has no end to count from.
+        assert_eq!(over(&["round"], 99.0).len(), 1);
         // A clip of no known length cannot say when the one after it starts.
         assert_eq!(
             of(&["still"]),
