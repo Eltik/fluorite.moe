@@ -544,8 +544,6 @@ pub fn clip_suffixes(kind: &str, anim: Option<&str>) -> Vec<String> {
         match key.trim_end_matches(|c: char| c.is_ascii_digit()) {
             "spidle" => vec![format!("relax_sp_{n:02}")],
             "sitsp" => vec!["interact_sit_sp".into()],
-            "dead" => vec!["battle_dead".into()],
-            "blow" => vec!["battle_blown_end".into()],
             "spdashl" => vec!["sprint_dash_sp_l".into()],
             "spdashr" => vec!["sprint_dash_sp_r".into()],
             "spdash" => vec!["sprint_dash_sp_l".into(), "sprint_dash_sp_r".into()],
@@ -557,10 +555,14 @@ pub fn clip_suffixes(kind: &str, anim: Option<&str>) -> Vec<String> {
         }
     };
     let by_anim = anim.map(known).unwrap_or_default();
-    if by_anim.is_empty() {
-        known(kind)
-    } else {
-        by_anim
+    if !by_anim.is_empty() {
+        return by_anim;
+    }
+    // Named for what happens to the character, by the perform alone.
+    match kind.to_ascii_lowercase().as_str() {
+        "dead" => vec!["battle_dead".into()],
+        "blow" => vec!["battle_blown_end".into()],
+        _ => known(kind),
     }
 }
 
@@ -629,6 +631,11 @@ mod tests {
         assert_eq!(free(json!([lets_go(0.0, true, 3.333)])), Some(3.333));
         // Counted from when it is shown.
         assert_eq!(free(json!([lets_go(1.0, true, 3.333)])), Some(4.333));
+        // Shown twice, it is free from the first time it lets go.
+        assert_eq!(
+            free(json!([lets_go(2.0, true, 1.0), lets_go(0.0, true, 0.5)])),
+            Some(0.5)
+        );
         // A time alone is not the switch.
         assert_eq!(free(json!([lets_go(0.0, false, 2.2833)])), None);
     }
@@ -973,6 +980,8 @@ mod tests {
         assert_eq!(clip_suffixes("SpdashL", None), ["sprint_dash_sp_l"]);
         assert_eq!(clip_suffixes("Dead", None), ["battle_dead"]);
         assert_eq!(clip_suffixes("Blow", None), ["battle_blown_end"]);
+        assert!(clip_suffixes("Dead2", None).is_empty());
+        assert_eq!(clip_suffixes("Spidle", Some("Blow")), ["relax_sp_01"]);
         assert_eq!(
             clip_suffixes("Spdash", None),
             ["sprint_dash_sp_l", "sprint_dash_sp_r"]

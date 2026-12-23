@@ -1578,6 +1578,10 @@ fn prop_controller(
         .and_then(|r| load_controller(&mut ex, r, clips))
 }
 
+/// A character's clip and the times set beside it (a perform's, an object's own clip) are
+/// measured apart: within this many seconds they are the same moment.
+const FRAME: f64 = 0.05;
+
 fn warn_once(warnings: &mut Vec<String>, warning: String) {
     if !warnings.contains(&warning) {
         warnings.push(warning);
@@ -1626,7 +1630,6 @@ fn carried(
 /// measured apart and end together. States that go round without end leave it where it
 /// was sent.
 fn state_at(menu: &Value, state: &str, at: f64, by: f64) -> (String, f64) {
-    const FRAME: f64 = 0.05;
     const STEPS: usize = 256;
     let states = menu.get("states").and_then(Value::as_object);
     let (mut now, mut since) = (state.to_string(), at);
@@ -1643,7 +1646,7 @@ fn state_at(menu: &Value, state: &str, at: f64, by: f64) -> (String, f64) {
         ) else {
             break;
         };
-        if after <= 0.0 || since + after > by + FRAME {
+        if after < 0.0 || since + after > by + FRAME {
             break;
         }
         since += after;
@@ -1671,7 +1674,7 @@ fn perform_clips(
         files.push((suffix.clone(), clip.file.clone(), 0.0));
         if clip.duration > 0.0
             && !clip.looping
-            && last > clip.duration
+            && last > clip.duration + FRAME
             && let Some(end) = clips.get(&format!("A_actor_{name}_{suffix}_end"))
         {
             files.push((suffix, end.file.clone(), clip.duration));
@@ -1819,8 +1822,13 @@ fn attachments(
             }
             item_of.insert(att.index, prop.n);
             let sent = att.state.as_ref().map(|(s, at)| (s.as_str(), *at));
+            let sides = files
+                .iter()
+                .map(|f| f.0.as_str())
+                .collect::<HashSet<_>>()
+                .len();
             for (suffix, file, already) in &files {
-                if files.len() > 1 && performs::other_side(sent.map(|s| s.0), suffix) {
+                if sides > 1 && performs::other_side(sent.map(|s| s.0), suffix) {
                     continue;
                 }
                 if !performs::out_after(&att.shown, *already) {
@@ -2258,6 +2266,7 @@ mod tests {
             "A": {"exit": {"at": 1.0, "to": "B"}},
             "B": {"exit": {"at": 1.0, "to": "A"}},
             "Still": {"exit": {"at": 0.0, "to": "Still"}},
+            "In": {"exit": {"at": 0.0, "to": "SpDash_L_end"}},
         }});
         let at = |state: &str, at: f64, by: f64| state_at(&menu, state, at, by);
         assert_eq!(at("spdash_l", 0.0, 3.1), ("SpDash_L_end".to_string(), 3.1));
@@ -2274,6 +2283,8 @@ mod tests {
         // States that go round without end leave it where it was sent.
         assert_eq!(at("A", 0.0, 1e9), ("A".to_string(), 0.0));
         assert_eq!(at("Still", 0.0, 5.0), ("Still".to_string(), 0.0));
+        // A state that exits at once is left at once.
+        assert_eq!(at("In", 0.5, 3.1), ("SpDash_L_end".to_string(), 0.5));
         assert_eq!(at("Unknown", 1.0, 5.0), ("Unknown".to_string(), 1.0));
     }
 
@@ -2301,6 +2312,9 @@ mod tests {
                 ("relax_sp_01".to_string(), "relax.glb".to_string(), 0.0),
             ]
         );
+        // A hide written to three places at a clip's end of four is not past it.
+        assert_eq!(over(&["sprint_dash_sp_l"], 3.1004).len(), 1);
+        assert_eq!(over(&["sprint_dash_sp_l"], 3.2).len(), 2);
         // A perform that sets no time past its clip is not known to outlast it.
         assert_eq!(over(&["sprint_dash_sp_l"], 3.1).len(), 1);
         assert_eq!(over(&["sprint_dash_sp_l"], 0.0).len(), 1);
