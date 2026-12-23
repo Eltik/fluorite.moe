@@ -298,7 +298,26 @@ export function decoShown(
 	return paths.length ? paths.some((p) => visible[p]) : playsOwnClip;
 }
 
-/** Where a prop's clip of `duration` seconds stands at the character's clip time. */
+/**
+ * How far a prop's own clock moves between two readings of the character's
+ * clip time. A prop's animator runs beside the character's, not off it: its
+ * loop is often a different length (Deepfin's is 3.15 s under a 2.5 s idle),
+ * so when the character's loop wraps the prop carries on. `previous` is null
+ * when the character has just changed clip, whose time is then all that has
+ * passed.
+ */
+export function propClockStep(
+	previous: number | null,
+	time: number,
+	duration: number,
+	loops: boolean,
+): number {
+	if (previous === null) return Math.max(time, 0);
+	const step = time - previous;
+	return loops && duration > 0 && step < -duration / 2 ? step + duration : step;
+}
+
+/** Where a prop's clip of `duration` seconds stands `time` seconds into it. */
 export function propClipTime(
 	time: number,
 	duration: number,

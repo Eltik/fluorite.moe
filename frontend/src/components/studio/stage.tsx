@@ -1615,7 +1615,9 @@ function CharProps({
 			entry?.file ?? null,
 			entry?.source ?? null,
 			controller?.time ?? 0,
-			controller?.state.menuState ?? null,
+			controller?.playingState ?? null,
+			entry?.duration ?? 0,
+			controller?.state.loop ?? false,
 		);
 		if (changed) invalidate();
 	});

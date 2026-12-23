@@ -129,6 +129,22 @@ describe("AnimationController", () => {
 		controller.dispose();
 	});
 
+	test("the playing state follows the clip, not the selection", async () => {
+		const { controller } = setup();
+		controller.play();
+		// Chosen, its clip still on the way: props must not be asked about a
+		// state whose clip is not the one on screen.
+		expect(controller.state.menuState).toBe("Overview.Start");
+		expect(controller.playingState).toBeNull();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(controller.playingState).toBe("Overview.Start");
+		expect(controller.currentEntry?.file).toBe(START);
+		expect(await controller.select("a_x_uiteam_idle_01")).toBe(true);
+		expect(controller.playingState).toBeNull();
+		controller.dispose();
+	});
+
 	test("a deep-linked clip loads and plays", async () => {
 		const { controller } = setup();
 		expect(await controller.select("a_x_uiteam_idle_01")).toBe(true);

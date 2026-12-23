@@ -104,9 +104,17 @@ describe("isModelRequest", () => {
 		).toBe("charinfo/deco/chr_1/clips/1/a b.glb");
 		expect(modelFilePath("https://x.test/api/catalog/operators")).toBeNull();
 		expect(modelFilePath("https://x.test/files/models/")).toBeNull();
-		expect(
-			modelFilePath("https://x.test/files/models/a/%2E%2E/%2E%2E/secret"),
-		).toBeNull();
+		// The URL parser folds plain and %2E dot segments itself; an encoded
+		// slash, a backslash, an empty segment and a bad escape are ours.
+		for (const rest of [
+			"a%2F..%2F..%2Fsecret",
+			"a%5C..%5Csecret",
+			"/etc/passwd",
+			"a/%00",
+			"a/%E0%A4%A",
+		]) {
+			expect(modelFilePath(`https://x.test/files/models/${rest}`)).toBeNull();
+		}
 		expect(parseArgs(["--files", "/tmp/models/"]).files).toBe("/tmp/models");
 		expect(() => parseArgs(["diff", "--files", "/tmp/m"])).toThrow(/diff/);
 		expect(() => parseArgs(["diff", "--model", "/tmp/a.glb"])).toThrow(/diff/);

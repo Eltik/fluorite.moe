@@ -127,6 +127,10 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 		await page.route(
 			(url) => modelFilePath(url.href) !== null,
 			(route) => {
+				// Registered last, so asked first: --model keeps the character.
+				if (o.model && isModelRequest(route.request().url(), o.id)) {
+					return route.fallback();
+				}
 				const rest = modelFilePath(route.request().url());
 				const file = rest ? join(root, rest) : null;
 				if (!file || !existsSync(file) || !statSync(file).isFile()) {

@@ -73,6 +73,7 @@ export class AnimationController {
 	private readonly root: Object3D;
 	private action: AnimationAction | null = null;
 	private current: { entry: ClipEntry; clip: AnimationClip } | null = null;
+	private currentState: string | null = null;
 	/** Rest position of each root node, captured before anything plays. */
 	private readonly rest = new Map<string, Vec3>();
 	/** Root-placed variants of clips per root-motion mode, built once per clip. */
@@ -156,6 +157,15 @@ export class AnimationController {
 	/** The entry currently playing, if any. */
 	get currentEntry(): ClipEntry | null {
 		return this.current?.entry ?? null;
+	}
+
+	/**
+	 * The menu state `currentEntry` is playing for, null for a raw clip.
+	 * `state.menuState` moves on as soon as a state is chosen; this follows
+	 * only once its clip has loaded and started, and stays put if it fails.
+	 */
+	get playingState(): string | null {
+		return this.currentState;
 	}
 
 	subscribe = (listener: () => void): (() => void) => {
@@ -303,6 +313,7 @@ export class AnimationController {
 		}
 		if (token !== this.selectToken || this.disposed) return false;
 		this.start(entry, clip, options.autoplay, options.time, options.fade);
+		this.currentState = options.menuState;
 		return true;
 	}
 
@@ -574,6 +585,7 @@ export class AnimationController {
 		this.travelling.clear();
 		this.action = null;
 		this.current = null;
+		this.currentState = null;
 		this.listeners.clear();
 	}
 }

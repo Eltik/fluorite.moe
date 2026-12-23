@@ -15,7 +15,7 @@ import {
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { fetchBytes } from "@/components/studio/bytes";
-import { loadClipUrl } from "@/components/studio/clip-library";
+import { fetchClip } from "@/components/studio/clip-library";
 import {
 	disposeObject,
 	type LoadedModel,
@@ -38,6 +38,7 @@ import {
 	decoVisibility,
 	nodeName,
 	propClipTime,
+	propClockStep,
 	type WeaponInfo,
 	weaponVisible,
 } from "@/lib/props";
@@ -101,6 +102,8 @@ interface MountedDeco {
 	clips: Map<string, AnimationClip>;
 	mixer: AnimationMixer | null;
 	playing: AnimationAction | null;
+	/** Seconds into the clip it plays, on its own clock. */
+	clock: number;
 }
 
 export type Look = ShadingLook;
@@ -166,14 +169,20 @@ export class PropsRig {
 				if (!item.file) continue;
 				const path = dir ? `${dir}/${item.file}` : item.file;
 				const own = decoClipFiles(cs.deco, item);
+				// Not through the shared clip cache: the rig holds these itself,
+				// and dozens of them would push the character's clips out of it.
+				let missed = false;
 				const clips = Promise.all(
 					own.map((file) =>
-						loadClipUrl(modelFileUrl(dir ? `${dir}/${file}` : file)).then(
+						fetchClip(modelFileUrl(dir ? `${dir}/${file}` : file)).then(
 							(clip) => [file, clip] as const,
 							() => {
-								this.warnings.push(
-									`A clip of prop ${item.prefab} couldn't be loaded.`,
-								);
+								if (!missed) {
+									this.warnings.push(
+										`Some clips of prop ${item.prefab} couldn't be loaded.`,
+									);
+								}
+								missed = true;
 								return null;
 							},
 						),
@@ -271,6 +280,7 @@ export class PropsRig {
 			clips,
 			mixer: clips.size ? new AnimationMixer(scene) : null,
 			playing: null,
+			clock: 0,
 		});
 		this.lastClip = undefined;
 	}
@@ -320,15 +330,17 @@ export class PropsRig {
 		source: ClipSource | null,
 		time: number,
 		state: string | null = null,
+		duration = 0,
+		loops = false,
 	): boolean {
 		if (this.disposed) return false;
-		if (
-			clip === this.lastClip &&
-			time === this.lastTime &&
-			state === this.lastState
-		) {
-			return false;
-		}
+		const sameClip = clip === this.lastClip && state === this.lastState;
+		if (sameClip && time === this.lastTime) return false;
+		// `lastClip` is unset after a remount or a toggle, not a change of clip.
+		const step =
+			this.lastClip === undefined
+				? 0
+				: propClockStep(sameClip ? this.lastTime : null, time, duration, loops);
 		this.lastState = state;
 		this.lastClip = clip;
 		this.lastTime = time;
@@ -351,7 +363,7 @@ export class PropsRig {
 				const own = this.propsOn
 					? decoClip(cs.deco, deco.item, clip, state)
 					: null;
-				const any = decoShown(vis, this.pose(deco, own, time));
+				const any = decoShown(vis, this.pose(deco, own, time, step));
 				if (deco.root.visible !== any) {
 					deco.root.visible = any;
 					changed = true;
@@ -387,6 +399,7 @@ export class PropsRig {
 		deco: MountedDeco,
 		own: { file: string; loop: boolean } | null,
 		time: number,
+		step: number,
 	): boolean {
 		const clip = own ? deco.clips.get(own.file) : undefined;
 		if (!deco.mixer) return false;
@@ -396,9 +409,13 @@ export class PropsRig {
 			deco.playing?.stop();
 			next?.play();
 			deco.playing = next;
+			// A clip starts in step with the character's.
+			deco.clock = time;
+		} else {
+			deco.clock += step;
 		}
 		if (!next || !clip || !own) return false;
-		next.time = propClipTime(time, clip.duration, own.loop);
+		next.time = propClipTime(deco.clock, clip.duration, own.loop);
 		deco.mixer.update(0);
 		return true;
 	}

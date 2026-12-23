@@ -154,11 +154,21 @@ export function isModelRequest(url: string, id: string): boolean {
  * not for a model file.
  */
 export function modelFilePath(url: string): string | null {
-	const path = decodeURIComponent(new URL(url).pathname);
+	let path: string;
+	try {
+		path = decodeURIComponent(new URL(url).pathname);
+	} catch {
+		return null;
+	}
 	const at = path.indexOf("/files/models/");
 	if (at < 0) return null;
 	const rest = path.slice(at + "/files/models/".length);
-	return rest && !rest.split("/").includes("..") ? rest : null;
+	// Joined onto a local folder: nothing that could step out of it.
+	if (/[\\\0]/.test(rest)) return null;
+	const parts = rest.split("/");
+	return parts.every((part) => part && part !== "." && part !== "..")
+		? rest
+		: null;
 }
 
 /** Clip times this far apart still count as the same frame (seconds). */

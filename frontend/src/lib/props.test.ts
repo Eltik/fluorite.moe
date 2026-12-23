@@ -9,6 +9,7 @@ import {
 	parseDecoIndex,
 	parseWeaponInfo,
 	propClipTime,
+	propClockStep,
 	sampleTrack,
 	type WeaponInfo,
 	weaponVisible,
@@ -265,7 +266,9 @@ describe("a prop that differs between states sharing one clip", () => {
 		format: 1,
 		id: "chr_0034_typhoea",
 		items: [{ n: 1, prefab: "p", file: "1.glb", mount: "wep_R" }],
-		clips: {},
+		clips: {
+			"raw.glb": { "1": { visible: {}, clip: "clips/1/raw.glb", loop: true } },
+		},
 		states: {
 			"Document.DocumentIdle": {
 				"1": { visible: {}, clip: "clips/1/idle.glb", loop: true },
@@ -298,6 +301,12 @@ describe("a prop that differs between states sharing one clip", () => {
 
 	test("a clip played outside the menu, and an export without states, go by clip", () => {
 		expect(decoClip(PLATFORM, platform, "idle.glb")).toBeNull();
+		expect(decoClip(PLATFORM, platform, "raw.glb")?.file).toBe(
+			"clips/1/raw.glb",
+		);
+		expect(
+			decoClip(PLATFORM, platform, "raw.glb", "Overview.OverviewIdle"),
+		).toBeNull();
 		const [sheep] = COMPANION.items;
 		expect(COMPANION.states).toBeNull();
 		expect(
@@ -306,6 +315,40 @@ describe("a prop that differs between states sharing one clip", () => {
 	});
 
 	test("clips named only by a state are still fetched", () => {
-		expect(decoClipFiles(PLATFORM, platform)).toEqual(["clips/1/idle.glb"]);
+		expect(decoClipFiles(PLATFORM, platform).sort()).toEqual([
+			"clips/1/idle.glb",
+			"clips/1/raw.glb",
+		]);
+	});
+});
+
+describe("a prop's own clock", () => {
+	test("moves with the character's clip time", () => {
+		expect(propClockStep(1, 1.25, 2.5, true)).toBeCloseTo(0.25);
+		expect(propClockStep(1, 1, 2.5, true)).toBe(0);
+	});
+
+	test("carries on when the character's loop wraps", () => {
+		// 2.4 s → 0.1 s of a 2.5 s loop is 0.2 s passing, not 2.3 s back.
+		expect(propClockStep(2.4, 0.1, 2.5, true)).toBeCloseTo(0.2);
+		// Deepfin's 3.15 s prop loop under a 2.5 s idle: no jump at the wrap.
+		let clock = 0;
+		let previous: number | null = null;
+		for (const t of [0, 1, 2, 2.4, 0.1, 1.1]) {
+			clock += propClockStep(previous, t, 2.5, true);
+			previous = t;
+		}
+		expect(clock).toBeCloseTo(3.6);
+		expect(propClipTime(clock, 3.15, true)).toBeCloseTo(0.45);
+	});
+
+	test("follows a seek back, and a clip that does not loop", () => {
+		expect(propClockStep(2, 1.5, 2.5, true)).toBeCloseTo(-0.5);
+		expect(propClockStep(2.4, 0.1, 2.5, false)).toBeCloseTo(-2.3);
+	});
+
+	test("starts from the new clip's time when the character changes clip", () => {
+		expect(propClockStep(null, 0.3, 2.5, true)).toBe(0.3);
+		expect(propClockStep(null, -1, 2.5, true)).toBe(0);
 	});
 });
