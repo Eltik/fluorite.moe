@@ -333,11 +333,15 @@ fn effects(config: &Value, actions: &[&Value], when: &dyn Fn(&str) -> Option<f64
                 let stopped = event_time(a, "useEventStop", "stopEventId", when);
                 (
                     at,
-                    if lasts > 0.0 {
-                        at + lasts
-                    } else {
-                        stopped.filter(|s| *s > at).unwrap_or(f64::INFINITY)
-                    },
+                    // Whichever comes first of its own length and the event that stops it.
+                    stopped
+                        .filter(|s| *s > at)
+                        .unwrap_or(f64::INFINITY)
+                        .min(if lasts > 0.0 {
+                            at + lasts
+                        } else {
+                            f64::INFINITY
+                        }),
                 )
             })
             .collect();
@@ -480,7 +484,8 @@ pub fn plays_after(plays: &[(f64, f64)], by: f64) -> Vec<(f64, f64)> {
 
 /// `time` counted from `by`, without the noise a subtraction leaves in the last digits.
 fn later(time: f64, by: f64) -> f64 {
-    ((time - by) * 1e4).round() / 1e4
+    // Adding zero turns a negative zero into zero.
+    ((time - by) * 1e4).round() / 1e4 + 0.0
 }
 
 /// The name a character's clips and performs go by (`A_actor_<name>_…`): the third part of
@@ -775,6 +780,53 @@ mod tests {
         both["endActions"][0]["detachAttachTime"] = json!(3.333);
         let p = parse_timed("X_SpdashL", &both, &when).unwrap();
         assert_eq!(p.attachments[0].free, Some(3.32));
+        // A stop alone is waited for too.
+        let stop_only = json!({
+            "effects": [{"effectPath": "P_a"}, {"effectPath": "P_b"}],
+            "endActions": [
+                play(0, json!({"useEventStop": true, "stopEventId": "DashEnd"})),
+                // One with a length of its own ends at the earlier of the two.
+                play(1, json!({"duration": 5.0, "useEventStop": true, "stopEventId": "DashEnd"})),
+            ],
+        });
+        let p = parse("X_SpdashL", &stop_only).unwrap();
+        assert_eq!(p.awaits, ["DashEnd"]);
+        let p = p.timed(&when).unwrap();
+        assert_eq!(p.effects[0].plays, [(0.0, 3.11)]);
+        assert_eq!(p.effects[1].plays, [(0.0, 3.11)]);
+        assert_eq!(
+            parse_timed("X_SpdashL", &stop_only, &|_| Some(7.0))
+                .unwrap()
+                .effects[1]
+                .plays,
+            [(0.0, 5.0)]
+        );
+        // A detach that waits for no event happens at its delay.
+        let mut by_delay = config.clone();
+        by_delay["endActions"][1] = json!({"$type": "ObjectDetachAttachActData",
+            "actorIndex": 0, "delay": 2.5});
+        assert_eq!(
+            parse("X_SpdashL", &by_delay).unwrap().attachments[0].free,
+            Some(2.5)
+        );
+        // Where an effect rides is its earliest show's, by when the event falls.
+        let rides = json!({
+            "tmpObjects": [{"tmpObjectPath": "Weapons/wpn_misc_0065"}],
+            "effects": [{"effectPath": "P_a"}],
+            "endActions": [
+                show(0, 0.0, 9.0, 0),
+                play(0, json!({"delay": 1.0})),
+                play(0, json!({"delay": 4.0, "useEvent": true, "eventId": "HorseBreak",
+                    "attachedActorType": 3, "charIndex": 0, "mountPoint": 160})),
+            ],
+        });
+        let early = |event: &str| (event == "HorseBreak").then_some(0.5);
+        let p = parse_timed("X_SpdashL", &rides, &early).unwrap();
+        assert_eq!((p.effects[0].on, p.effects[0].mount), (Some(0), 160));
+        let p = parse("X_SpdashL", &rides).unwrap();
+        assert_eq!((p.effects[0].on, p.effects[0].mount), (None, 0));
+        // A window that ends as the clip starts ends at zero, not below it.
+        assert!(plays_after(&[(0.0, 3.1)], 3.1)[0].1.is_sign_positive());
         // A stop that falls before the start is no stop.
         let early = |event: &str| (event == "DashEnd").then_some(0.0);
         assert_eq!(

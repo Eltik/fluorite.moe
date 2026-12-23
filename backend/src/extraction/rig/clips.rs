@@ -1146,9 +1146,15 @@ pub struct ClipEntry {
 }
 
 /// The animation events of an AnimationClip that interact performs wait for: those calling
-/// `CharPerform`, by the name they pass, in the order they fire.
+/// `CharPerform`, by the name they pass, in the order they fire, in seconds from the clip's
+/// first sample (its start time is where the exported clip begins).
 #[must_use]
 pub fn perform_events(clip: &Value) -> Vec<(f32, String)> {
+    let start = clip
+        .pointer("/m_MuscleClip/m_StartTime")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite())
+        .unwrap_or(0.0);
     let mut events: Vec<(f32, String)> = clip
         .get("m_Events")
         .and_then(Value::as_array)
@@ -1161,7 +1167,7 @@ pub fn perform_events(clip: &Value) -> Vec<(f32, String)> {
             let time = e.get("time")?.as_f64().filter(|t| t.is_finite())?;
             #[allow(clippy::cast_possible_truncation)]
             Some((
-                ((time.max(0.0) * 1e4).round() / 1e4) as f32,
+                (((time - start).max(0.0) * 1e4).round() / 1e4) as f32,
                 name.to_string(),
             ))
         })
@@ -1518,6 +1524,12 @@ mod tests {
             ]
         );
         assert!(perform_events(&serde_json::json!({})).is_empty());
+        // A clip cut from a longer take starts later than zero.
+        let cut = serde_json::json!({
+            "m_MuscleClip": {"m_StartTime": 2.0},
+            "m_Events": [{"functionName": "CharPerform", "data": "DashEnd", "time": 2.25}],
+        });
+        assert_eq!(perform_events(&cut), [(0.25, "DashEnd".to_string())]);
     }
 
     #[test]

@@ -1846,10 +1846,18 @@ fn attachments(
                 .filter(|f| side.is_none_or(|side| side == f.0))
                 .cloned()
                 .collect();
-            let timed = side.and_then(|_| {
-                let events = events_over(clips, name, &files);
-                perform.timed(&|event| events.get(event).copied())
-            });
+            // Read with its events, it may bring out nothing: then nothing shows, not
+            // what was guessed without them.
+            let timed = match side {
+                Some(_) => {
+                    let events = events_over(clips, name, &files);
+                    match perform.timed(&|event| events.get(event).copied()) {
+                        Some(timed) => Some(timed),
+                        None => continue,
+                    }
+                }
+                None => None,
+            };
             let perform = timed.as_ref().unwrap_or(perform);
             let mut copies: HashMap<String, usize> = HashMap::new();
             let mut item_of: HashMap<usize, usize> = HashMap::new();
