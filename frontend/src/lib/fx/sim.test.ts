@@ -415,6 +415,34 @@ describe("particle simulation", () => {
 		expect(sim.count).toBe(3);
 	});
 
+	test("a burst too far off to tell one cycle from the next never fires, and costs nothing", () => {
+		for (const [time, repeatInterval] of [
+			[-1e13, 0],
+			[-1e17, 1],
+		]) {
+			const sim = new ParticleSim(
+				system({
+					lengthInSec: 1,
+					looping: true,
+					EmissionModule: {
+						rateOverTime: constant(0),
+						m_Bursts: [
+							{
+								time,
+								countCurve: constant(1),
+								cycleCount: 0,
+								repeatInterval,
+								probability: 1,
+							},
+						],
+					},
+				}),
+			);
+			sim.advance(1);
+			expect(sim.count).toBe(0);
+		}
+	});
+
 	test("a death sub-emitter bursts where the particle died", () => {
 		const child = new ParticleSim(
 			system({

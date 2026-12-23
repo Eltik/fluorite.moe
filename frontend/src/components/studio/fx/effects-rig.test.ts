@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
 	BufferAttribute,
 	BufferGeometry,
+	DoubleSide,
+	FrontSide,
 	Group,
 	type Mesh,
 	Object3D,
@@ -829,5 +831,363 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(rig.simsOf("clip").map((sims) => sims.length)).toEqual([1, 0, 0]);
 		update(60);
 		expect(rig.simsOf("clip").map((sims) => sims.length)).toEqual([1, 1, 0]);
+	});
+
+	test("a mesh is taken away when its play window ends, and is back when sought before it", () => {
+		const { mount, update } = stage(
+			[{ template: panel([]), plays: [[0.5, 1]] }],
+			still,
+		);
+		update(0.75);
+		const [mesh] = drawn(mount);
+		expect(mesh.visible).toBe(true);
+		update(5);
+		expect(mesh.visible).toBe(false);
+		update(0.9);
+		expect(mesh.visible).toBe(true);
+	});
+
+	test("a switch a clip threw is back as the file has it when sought before the clip threw it", () => {
+		const off = (prop: "active" | "enabled"): EffectAnim => ({
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{
+						node: 1,
+						prop: "s",
+						name: "",
+						channel: 0,
+						values: [1, 1, 1, 1, 1, 1],
+					},
+				],
+			},
+			loop: {
+				rate: 1,
+				samples: 2,
+				tracks: [{ node: 1, prop, name: "", channel: 0, values: [0, 0] }],
+			},
+		});
+		for (const prop of ["active", "enabled"] as const) {
+			const { mount, update } = stage(
+				[{ template: panel([off(prop)]) }],
+				still,
+			);
+			update(1.5);
+			const [mesh] = drawn(mount);
+			const on = () => mesh.visible && mesh.parent?.visible;
+			expect(on()).toBe(false);
+			update(0.5);
+			expect(on()).toBe(true);
+		}
+	});
+
+	const sprites = (root: Object3D, mode: number) => {
+		const out: Mesh<BufferGeometry, ShaderMaterial>[] = [];
+		root.traverse((o) => {
+			const mesh = o as Mesh<BufferGeometry, ShaderMaterial>;
+			if (mesh.isMesh && mesh.material.defines?.FX_MODE === mode)
+				out.push(mesh);
+		});
+		return out;
+	};
+	const emitter = (
+		anims: EffectAnim[],
+		over: Partial<SystemDoc> = {},
+		renderer: Partial<NonNullable<SystemDoc["renderer"]>> = {},
+	) => {
+		const t = template(
+			[system({ node: 1, moveWithTransform: 1, ...over })],
+			null,
+			[node, { ...node, name: "emitter", parent: 0 }],
+		);
+		t.doc.materials = [panelMaterial, panelMaterial];
+		t.doc.systems[0].renderer = {
+			m_RenderMode: 0,
+			materials: [0, 1],
+			meshes: [],
+			...renderer,
+		};
+		t.textures.set("0", new Texture());
+		t.textures.set("0:srgb", new Texture());
+		t.doc.anims = anims;
+		return t;
+	};
+	const flick = (
+		prop: "active" | "enabled" | "float",
+		values: number[],
+		name = "",
+	): EffectAnim => ({
+		node: 0,
+		start: {
+			rate: 1,
+			samples: values.length,
+			tracks: [{ node: 1, prop, name, channel: 0, values }],
+		},
+		loop: null,
+	});
+
+	test("a clip changes the material of particles and of their trail, and its switches hide both", () => {
+		const trails = { TrailModule: { enabled: true, lifetime: constant(1) } };
+		const faded = stage(
+			[
+				{
+					template: emitter(
+						[flick("float", [1, 0], "_TintColorAlpha")],
+						trails as Partial<SystemDoc>,
+					),
+				},
+			],
+			turning,
+		);
+		faded.update(0.5);
+		const root = faded.mount.parent as Object3D;
+		expect(sprites(root, 0)[0].material.uniforms.uAlpha.value).toBeCloseTo(
+			0.5,
+			9,
+		);
+		expect(sprites(root, 5)[0].material.uniforms.uAlpha.value).toBeCloseTo(
+			0.5,
+			9,
+		);
+
+		for (const prop of ["active", "enabled"] as const) {
+			const { mount, update } = stage(
+				[
+					{
+						template: emitter(
+							[flick(prop, [1, 0, 1])],
+							trails as Partial<SystemDoc>,
+						),
+					},
+				],
+				turning,
+			);
+			const all = mount.parent as Object3D;
+			update(0.9);
+			expect(sprites(all, 5).map((m) => m.visible)).toEqual([true]);
+			update(1.4);
+			expect(sprites(all, 5).map((m) => m.visible)).toEqual([false]);
+			expect(sprites(all, 0).map((m) => m.visible)).toEqual([false]);
+		}
+	});
+
+	test("a particle renderer the file has off draws once a clip turns it on, and not without one", () => {
+		const off = { m_Enabled: false };
+		const woken = stage(
+			[{ template: emitter([flick("enabled", [0, 1, 1])], {}, off) }],
+			still,
+		);
+		const root = woken.mount.parent as Object3D;
+		woken.update(0.4);
+		expect(sprites(root, 0).map((m) => m.visible)).toEqual([false]);
+		woken.update(1.5);
+		expect(sprites(root, 0).map((m) => m.visible)).toEqual([true]);
+		woken.update(0.4);
+		expect(sprites(root, 0).map((m) => m.visible)).toEqual([false]);
+		const asleep = stage([{ template: emitter([], {}, off) }], still);
+		asleep.update(1.5);
+		expect(sprites(asleep.mount.parent as Object3D, 0)).toHaveLength(0);
+	});
+
+	test("a window that starts late, with a delay, steps a clip-moved emitter the same sought, played or scrubbed", () => {
+		const carried: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 3,
+				samples: 4,
+				tracks: [
+					{
+						node: 1,
+						prop: "t",
+						name: "",
+						channel: 0,
+						values: [0, 0, 0, 4, 0, 0, 4, 6, 0, 1, 1, 1],
+					},
+				],
+			},
+			loop: null,
+		};
+		const make = () => {
+			const t = template(
+				[
+					system(
+						{ node: 1, moveWithTransform: 1 },
+						{ gravityModifier: constant(1) },
+					),
+				],
+				{ delay: 0.3, duration: 0, loop: true },
+				[node, { ...node, name: "emitter", parent: 0 }],
+			);
+			t.doc.anims = [carried];
+			return stage([{ template: t, plays: [[0.25, 2.2]] }]);
+		};
+		for (const to of [0.7, 1.3, 2.6]) {
+			const played = make();
+			played.play(to);
+			const sought = make();
+			sought.update(to);
+			const scrubbed = make();
+			for (const at of [2.9, 0.1, 1.77, 0.6, 2.2]) scrubbed.update(at);
+			scrubbed.update(to);
+			const a = state(played.rig.simsOf("clip"));
+			expect(a[0][0].count).toBeGreaterThan(0);
+			expect(state(sought.rig.simsOf("clip"))).toEqual(a);
+			expect(state(scrubbed.rig.simsOf("clip"))).toEqual(a);
+		}
+	});
+
+	test("mesh particles hand the rim light their normals, and a mesh is culled as its material says", () => {
+		const rim: EffectMaterial = {
+			...panelMaterial,
+			keywords: ["_USE_FRESNEL"],
+			floats: { _UseFresnel: 1, _CullMode: 2 },
+		};
+		const geometry = new BufferGeometry();
+		geometry.setAttribute(
+			"position",
+			new BufferAttribute(new Float32Array(9), 3),
+		);
+		geometry.setAttribute(
+			"normal",
+			new BufferAttribute(new Float32Array(9), 3),
+		);
+		const t = emitter([], {}, { m_RenderMode: 4, meshes: [0] });
+		t.doc.materials = [rim];
+		t.meshes.set(0, geometry);
+		const made = stage([{ template: t }], still);
+		made.update(0.5);
+		const [mesh] = sprites(made.mount.parent as Object3D, 4);
+		expect(mesh.material.defines.FX_NORMALS).toBe("");
+		expect(mesh.geometry.getAttribute("normal")).toBe(
+			geometry.getAttribute("normal"),
+		);
+
+		const bare = new BufferGeometry();
+		bare.setAttribute("position", new BufferAttribute(new Float32Array(9), 3));
+		const flatOne = panel([], rim);
+		flatOne.meshes.set(0, bare);
+		const plain = stage([{ template: flatOne }], still);
+		plain.update(0);
+		const [solidMesh] = drawn(plain.mount);
+		expect(solidMesh.material.defines.FX_NORMALS).toBeUndefined();
+		expect(solidMesh.material.side).toBe(FrontSide);
+		const both = stage([{ template: panel([], panelMaterial) }], still);
+		both.update(0);
+		expect(drawn(both.mount)[0].material.side).toBe(DoubleSide);
+	});
+
+	test("a clip fades a blend texture by its tint", () => {
+		const blended: EffectMaterial = {
+			...panelMaterial,
+			keywords: ["_SAMPLE_TEX0"],
+			floats: { _SampleTex0Use: 4, _UseBlend: 1 },
+			colors: { _BlendTint: [1, 1, 1, 1] },
+			textures: {
+				_MainTex: { texture: 0, name: "t" },
+				_SampleTex0: { texture: 0, name: "over" },
+			},
+		};
+		const fade: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{
+						node: 1,
+						prop: "vector",
+						name: "_BlendTint",
+						channel: 3,
+						values: [1, 0],
+					},
+				],
+			},
+			loop: null,
+		};
+		const { mount, update } = stage(
+			[{ template: panel([fade], blended) }],
+			still,
+		);
+		update(0.75);
+		expect(drawn(mount)[0].material.uniforms.uBlendTint.value.w).toBeCloseTo(
+			0.25,
+			9,
+		);
+	});
+
+	test("particles are left where the effect's own clip had the emitter when they were born, counted from the window's start", () => {
+		const slide: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 3,
+				tracks: [
+					{
+						node: 1,
+						prop: "t",
+						name: "",
+						channel: 0,
+						values: [0, 0, 0, 3, 0, 0, 6, 0, 0],
+					},
+				],
+			},
+			loop: null,
+		};
+		const t = template(
+			[
+				system(
+					{ node: 1, moveWithTransform: 1 },
+					{ startSpeed: constant(0), startLifetime: constant(9) },
+				),
+			],
+			null,
+			[node, { ...node, name: "emitter", parent: 0 }],
+		);
+		t.doc.anims = [slide];
+		const { rig, update } = stage([{ template: t, plays: [[1, null]] }], still);
+		update(2);
+		const [sim] = rig.simsOf("clip")[0];
+		const xs = Array.from({ length: sim.count }, (_, k) =>
+			Math.abs(sim.pos[k * 3]),
+		);
+		expect(sim.count).toBeGreaterThan(10);
+		// One second into the effect the emitter has gone from 0 to 3, not to 6.
+		expect(Math.min(...xs)).toBeLessThan(0.3);
+		expect(Math.max(...xs)).toBeGreaterThan(2.7);
+		expect(Math.max(...xs)).toBeLessThanOrEqual(3.0001);
+	});
+
+	test("a particle renderer a loop clip turns off is on again when sought before the loop", () => {
+		const late: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{
+						node: 1,
+						prop: "s",
+						name: "",
+						channel: 0,
+						values: [1, 1, 1, 1, 1, 1],
+					},
+				],
+			},
+			loop: {
+				rate: 1,
+				samples: 2,
+				tracks: [
+					{ node: 1, prop: "enabled", name: "", channel: 0, values: [0, 0] },
+				],
+			},
+		};
+		const { mount, update } = stage([{ template: emitter([late]) }], still);
+		const root = mount.parent as Object3D;
+		update(1.5);
+		expect(sprites(root, 0).map((m) => m.visible)).toEqual([false]);
+		update(0.5);
+		expect(sprites(root, 0).map((m) => m.visible)).toEqual([true]);
 	});
 });

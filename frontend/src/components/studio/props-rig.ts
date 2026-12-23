@@ -236,19 +236,24 @@ export class PropsRig {
 			const effects = new EffectsRig(this.model.content);
 			this.effects = effects;
 			// Not waited for: the weapon and the props show without their effects.
-			this.effectsLoaded = effects.load(
-				cs.deco.fx,
-				(file) => modelFileUrl(dir ? `${dir}/${file}` : file),
-				(play) => {
-					// Placed on a guess it would show in the wrong spot.
-					if (play.unplaced) return null;
-					if (play.on === null) return this.mountNode(play.mount);
-					const prop = this.decos.find((d) => d.item.n === play.on)?.root;
-					if (!prop || !play.mount) return prop ?? null;
-					return prop.getObjectByName(play.mount) ?? null;
-				},
-				signal,
-			);
+			this.effectsLoaded = effects
+				.load(
+					cs.deco.fx,
+					(file) => modelFileUrl(dir ? `${dir}/${file}` : file),
+					(play) => {
+						// Placed on a guess it would show in the wrong spot.
+						if (play.unplaced) return null;
+						if (play.on === null) return this.mountNode(play.mount);
+						const prop = this.decos.find((d) => d.item.n === play.on)?.root;
+						if (!prop || !play.mount) return prop ?? null;
+						return prop.getObjectByName(play.mount) ?? null;
+					},
+					signal,
+				)
+				// A clip held still while they loaded is stepped again to show them.
+				.finally(() => {
+					this.lastTime = Number.NaN;
+				});
 		}
 	}
 

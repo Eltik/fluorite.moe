@@ -580,7 +580,14 @@ export class ParticleSim {
 				// From the first cycle at or after the loop's start: one set
 				// before it never fires, and counting up to it could take for ever.
 				let k = Math.max(0, Math.floor((Math.max(lo, 0) - b.time) / every) - 1);
-				while (b.time + k * every <= lo || b.time + k * every < 0) k++;
+				// At most a few steps from there, unless the numbers are too
+				// large to tell one cycle from the next: such a burst never fires.
+				for (let left = 4; left > 0; left--) {
+					if (b.time + k * every > lo && b.time + k * every >= 0) break;
+					k++;
+				}
+				if (!(b.time + k * every > lo && b.time + k * every >= 0)) return;
+				if (!(k < 2 ** 53)) return;
 				for (; k <= last; k++) {
 					if (b.time + k * every > hi) break;
 					if (this.random() > (b.probability ?? 1)) continue;

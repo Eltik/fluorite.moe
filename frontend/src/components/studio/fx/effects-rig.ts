@@ -206,7 +206,8 @@ interface Draw {
 	/** The emitter's node in the instance's tree, and its number in the file. */
 	node: Object3D;
 	index: number;
-	/** Whether its renderer is on; a clip can switch it. */
+	/** Whether its renderer is on, in the file and now; a clip can switch it. */
+	on: boolean;
 	enabled: boolean;
 	particles: Mesh<InstancedBufferGeometry, ShaderMaterial> | null;
 	trail: Mesh<BufferGeometry, ShaderMaterial> | null;
@@ -239,7 +240,7 @@ function particleMesh(
 		source = typeof mesh === "number" ? template.meshes.get(mesh) : undefined;
 		if (!source) return null;
 		geometry.setIndex(source.index);
-		for (const name of ["position", "uv", "uv1", "color"]) {
+		for (const name of ["position", "uv", "uv1", "color", "normal"]) {
 			const attribute = source.getAttribute(name);
 			if (attribute) geometry.setAttribute(name, attribute);
 		}
@@ -509,10 +510,12 @@ class Instance {
 		this.nodes = nodes;
 		const moved = new Set<number>();
 		const switched = new Set<number>();
+		const flipped = new Set<number>();
 		for (const anim of this.anims) {
 			for (const clip of [anim.start, anim.loop]) {
 				for (const track of clip?.tracks ?? []) {
 					if (track.prop === "active") switched.add(track.node);
+					if (track.prop === "enabled") flipped.add(track.node);
 					if (track.name === "" && track.prop !== "enabled") {
 						moved.add(track.node);
 					}
@@ -575,7 +578,9 @@ class Instance {
 			const sim = sims[i];
 			if (!sim) return;
 			const node = nodes[system.node];
-			const shown = system.renderer?.m_Enabled !== false;
+			const on = system.renderer?.m_Enabled !== false;
+			// A renderer the file has off is built when a clip can turn it on.
+			const shown = on || flipped.has(system.node);
 			const particles = shown ? particleMesh(template, sim, system) : null;
 			const trailData = shown && system.TrailModule ? trailBuffers(sim) : null;
 			const trail = trailData ? trailMesh(template, system, trailData) : null;
@@ -603,7 +608,8 @@ class Instance {
 				sim,
 				node,
 				index: system.node,
-				enabled: true,
+				on,
+				enabled: on,
 				particles,
 				trail,
 				trailData,
@@ -646,6 +652,11 @@ class Instance {
 			const material = system.renderer?.materials?.[0];
 			if (drawn && typeof material === "number") {
 				skin(system.node, drawn.material, material);
+			}
+			const trail = this.draws.find((draw) => draw.sim === sims[i])?.trail;
+			const trailMaterial = system.renderer?.materials?.[1];
+			if (trail && typeof trailMaterial === "number") {
+				skin(system.node, trail.material, trailMaterial);
 			}
 		});
 		this.pathed = pathed;
@@ -706,8 +717,10 @@ class Instance {
 	 * Puts the effect's own nodes and materials where its clips have them
 	 * `time` seconds after it started.
 	 */
-	private animate(time: number): void {
+	private animate(time: number, materials = true): void {
+		for (const entry of this.meshes) entry[0].visible = entry[2];
 		if (this.anims.length === 0) return;
+		this.posing = materials;
 		// From the rest pose every time: what shows at a time must not depend
 		// on the times shown before it.
 		for (const rest of this.rests) {
@@ -716,15 +729,17 @@ class Instance {
 			rest.node.scale.set(rest.s[0], rest.s[1], rest.s[2]);
 			rest.node.visible = rest.visible;
 		}
-		for (const entry of this.meshes) entry[0].visible = entry[2];
-		for (const draw of this.draws) draw.enabled = true;
-		for (const list of this.skins.values()) {
-			for (const skin of list) {
-				restoreMaterial(skin.settings, skin.rest);
-				skin.wrote.length = 0;
+		for (const draw of this.draws) draw.enabled = draw.on;
+		if (materials) {
+			for (const list of this.skins.values()) {
+				for (const skin of list) {
+					restoreMaterial(skin.settings, skin.rest);
+					skin.wrote.length = 0;
+				}
 			}
 		}
 		for (const anim of this.anims) eachClipAt(anim, time, this.pose);
+		if (!materials) return;
 		for (const list of this.skins.values()) {
 			for (const skin of list) {
 				const { wrote, sent } = skin;
@@ -743,6 +758,9 @@ class Instance {
 			}
 		}
 	}
+
+	/** Whether the clip being laid changes materials too, not only nodes. */
+	private posing = true;
 
 	/** Lays one clip, at `time` of it, over the nodes and materials. */
 	private pose = (clip: EffectClip, time: number): void => {
@@ -772,6 +790,7 @@ class Instance {
 					}
 					break;
 				default:
+					if (!this.posing) break;
 					for (const skin of this.skins.get(track.node) ?? []) {
 						if (setProperty(skin.settings, track, sampled[0])) {
 							skin.wrote.push(sampled[0]);
@@ -783,8 +802,9 @@ class Instance {
 
 	/** Records where every emitter stands, the model being posed at `tick`. */
 	record(tick: number, root: Object3D): void {
-		// The effect's own clips move its emitters too.
-		this.animate(Math.max(0, tick / PATH_RATE - this.started));
+		// The effect's own clips move its emitters too; where they stand is all
+		// that is kept, so the materials are left alone.
+		this.animate(Math.max(0, tick / PATH_RATE - this.started), false);
 		const at = new Float32Array(this.draws.length * 16);
 		this.stand(root, at);
 		this.path.set(tick, at);
@@ -823,11 +843,13 @@ class Instance {
 		}
 		this.holder.visible = shown;
 		this.loose.visible = shown;
-		if (!this.at || !shown) {
+		if (!window || !this.at || !shown) {
 			this.at = null;
 			return null;
 		}
-		this.started = time - this.at.time;
+		// From the window's own numbers, not back from `time`: that would give
+		// a start a hair different each frame, and a path read a hair off.
+		this.started = this.play.plays[window.window][0] + (this.logic?.delay ?? 0);
 		if (!this.pathed) return null;
 		const from = this.started + this.sim.resumeTime(this.at.time);
 		return [Math.floor(from * PATH_RATE), Math.floor(time * PATH_RATE) + 1];
@@ -843,8 +865,11 @@ class Instance {
 		if (!at) return false;
 		const started = this.started;
 		this.animate(at.time);
+		// Particles outlive the window; a mesh is taken away with the effect.
+		const over = at.until !== null && at.time >= at.until;
 		for (const [mesh] of this.meshes) {
 			mesh.material.uniforms.uTime.value = at.time;
+			if (over) mesh.visible = false;
 		}
 		this.stand(root, this.live);
 		this.sim.advance(
