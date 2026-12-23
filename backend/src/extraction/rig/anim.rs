@@ -301,66 +301,242 @@ impl Dense {
     }
 }
 
-/// Decode the transform curves of a plain Mecanim clip: its value array runs over the
-/// generic bindings in order (3 curves per position, scale or Euler rotation, 4 per
-/// quaternion, 1 per other binding), the streamed curves first, then the dense ones, then
-/// the constants. Resampled at the clip's rate. Euler angles are composed in Unity's default
-/// order (Z, then X, then Y); a binding's own order is not read.
-pub fn decode_plain(clip: &Value) -> Result<DecodedClip, String> {
-    let name = clip
-        .get("m_Name")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+/// The curve data of a plain Mecanim clip: its value array runs over the generic bindings in
+/// order (3 curves per position, scale or Euler rotation, 4 per quaternion, 1 per other
+/// binding), the streamed curves first, then the dense ones, then the constants.
+struct Plain {
+    name: String,
+    start: f32,
+    rate: f32,
+    num_samples: usize,
+    streamed_count: usize,
+    words: Vec<u32>,
+    dense: Dense,
+    constant: Vec<f32>,
+}
+
+impl Plain {
+    fn read(clip: &Value) -> Result<Self, String> {
+        let name = clip
+            .get("m_Name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let muscle = clip.get("m_MuscleClip").ok_or("clip has no muscle clip")?;
+        let data = muscle
+            .pointer("/m_Clip/data")
+            .ok_or("clip has no curve data")?;
+        let f = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).map(|x| x as f32);
+        let start = f(muscle, "m_StartTime").unwrap_or(0.0);
+        let stop = f(muscle, "m_StopTime").ok_or("clip has no stop time")?;
+        let rate = f(clip, "m_SampleRate")
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .ok_or("clip has no sample rate")?;
+        let length = stop - start;
+        if !(length.is_finite() && length >= 0.0) {
+            return Err(format!("clip has invalid length {length}"));
+        }
+        let frames = (length * rate).round();
+        if frames >= MAX_PLAIN_SAMPLES as f32 {
+            return Err(format!("clip is too long to resample ({frames} frames)"));
+        }
+        let dense = Dense::read(data.get("m_DenseClip"));
+        if !dense.complete() {
+            return Err("dense clip is shorter than its header says".into());
+        }
+        let floats = |pointer: &str| -> Vec<f64> {
+            data.pointer(pointer)
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_f64).collect())
+                .unwrap_or_default()
+        };
+        Ok(Self {
+            name,
+            start,
+            rate,
+            num_samples: frames as usize + 1,
+            streamed_count: data
+                .pointer("/m_StreamedClip/curveCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize,
+            words: data
+                .pointer("/m_StreamedClip/data")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|w| w.as_u64().map(|w| w as u32))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            dense,
+            constant: floats("/m_ConstantClip/data")
+                .into_iter()
+                .map(|x| x as f32)
+                .collect(),
+        })
+    }
+
+    /// The streamed curves, once the bindings are known to name exactly `curves` curves.
+    fn streamed(&self, curves: usize) -> Result<Vec<StreamedCurve>, String> {
+        let total = self
+            .streamed_count
+            .checked_add(self.dense.curves)
+            .and_then(|n| n.checked_add(self.constant.len()));
+        if total != Some(curves) {
+            return Err(format!(
+                "bindings name {curves} curves, the clip holds {}",
+                total.map_or("too many".to_string(), |n| n.to_string())
+            ));
+        }
+        Ok(streamed_curves(&self.words, self.streamed_count))
+    }
+
+    /// Curve `curve` at `t`; `rest` where a streamed curve holds no key.
+    fn value(
+        &self,
+        streamed: &[StreamedCurve],
+        curve: usize,
+        t: f32,
+        attribute: i64,
+        rest: f32,
+    ) -> f32 {
+        if curve < self.streamed_count {
+            streamed_value(&streamed[curve], t).unwrap_or(rest)
+        } else if curve < self.streamed_count + self.dense.curves {
+            self.dense.value(curve - self.streamed_count, t, attribute)
+        } else {
+            self.constant[curve - self.streamed_count - self.dense.curves]
+        }
+    }
+}
+
+/// Unity's default Euler order (Z, then X, then Y), degrees, as a quaternion.
+fn euler_quat(e: [f32; 3]) -> [f32; 4] {
+    let [(sx, cx), (sy, cy), (sz, cz)] = e.map(|a| (a.to_radians() / 2.0).sin_cos());
+    [
+        sx * cy * cz + cx * sy * sz,
+        cx * sy * cz - sx * cy * sz,
+        cx * cy * sz - sx * sy * cz,
+        cx * cy * cz + sx * sy * sz,
+    ]
+}
+
+/// What one binding of a plain clip animates, sampled at the clip's rate.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoundCurve {
+    /// CRC32 of the object's path below the animated root.
+    pub path: u32,
+    /// The Unity class the binding is on (4 Transform, 1 GameObject, 23 MeshRenderer, ...).
+    pub type_id: i64,
+    /// On a Transform: 1 position, 2 rotation (a quaternion, Euler curves included), 3
+    /// scale. Elsewhere: the CRC32 of the property's name.
+    pub attribute: u32,
+    /// Values per sample: 3, 4 or 1.
+    pub width: usize,
+    /// `values[sample * width + k]`.
+    pub values: Vec<f32>,
+}
+
+/// Every curve of a plain Mecanim clip, by binding. Object-reference curves are left out.
+pub struct BoundCurves {
+    pub name: String,
+    pub sample_rate: f32,
+    pub num_samples: usize,
+    pub curves: Vec<BoundCurve>,
+}
+
+/// Decode every binding of a plain Mecanim clip, transforms and properties alike.
+pub fn decode_bound(clip: &Value) -> Result<BoundCurves, String> {
     let bindings = clip
         .pointer("/m_ClipBindingConstant/genericBindings")
         .and_then(Value::as_array)
         .ok_or("clip has no generic bindings")?;
-    let muscle = clip.get("m_MuscleClip").ok_or("clip has no muscle clip")?;
-    let data = muscle
-        .pointer("/m_Clip/data")
-        .ok_or("clip has no curve data")?;
-    let f = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64).map(|x| x as f32);
-    let start = f(muscle, "m_StartTime").unwrap_or(0.0);
-    let stop = f(muscle, "m_StopTime").ok_or("clip has no stop time")?;
-    let rate = f(clip, "m_SampleRate")
-        .filter(|r| r.is_finite() && *r > 0.0)
-        .ok_or("clip has no sample rate")?;
-    let length = stop - start;
-    if !(length.is_finite() && length >= 0.0) {
-        return Err(format!("clip has invalid length {length}"));
+    let plain = Plain::read(clip)?;
+    // (binding, first curve, curves in the clip)
+    let mut slots: Vec<(&Value, usize, usize)> = Vec::new();
+    let mut cursor = 0usize;
+    for b in bindings {
+        let int = |k: &str| b.get(k).and_then(Value::as_i64);
+        let width = match (int("typeID"), int("attribute")) {
+            (Some(TYPE_TRANSFORM), Some(ATTR_ROTATION)) => 4,
+            (Some(TYPE_TRANSFORM), Some(ATTR_POSITION | ATTR_SCALE | ATTR_EULER)) => 3,
+            (Some(TYPE_TRANSFORM), other) => {
+                return Err(format!("transform attribute {other:?} is not supported"));
+            }
+            _ => 1,
+        };
+        if int("isPPtrCurve").unwrap_or(0) == 0 {
+            slots.push((b, cursor, width));
+            cursor += width;
+        } else {
+            cursor += 1;
+        }
     }
-    let frames = (length * rate).round();
-    if frames >= MAX_PLAIN_SAMPLES as f32 {
-        return Err(format!("clip is too long to resample ({frames} frames)"));
+    let streamed = plain.streamed(cursor)?;
+    let mut curves = Vec::with_capacity(slots.len());
+    for (b, first, width) in slots {
+        let int = |k: &str| b.get(k).and_then(Value::as_i64);
+        let type_id = int("typeID").unwrap_or(0);
+        let raw = int("attribute").unwrap_or(0);
+        let on_transform = type_id == TYPE_TRANSFORM;
+        let euler = on_transform && raw == ATTR_EULER;
+        let out_width = if euler { 4 } else { width };
+        let mut values = Vec::with_capacity(plain.num_samples * out_width);
+        for s in 0..plain.num_samples {
+            let t = plain.start + s as f32 / plain.rate;
+            let mut v = [0.0f32; 4];
+            for (c, slot) in v.iter_mut().enumerate().take(width) {
+                let rest = match (on_transform, raw) {
+                    (true, ATTR_SCALE) => 1.0,
+                    (true, ATTR_ROTATION) if c == 3 => 1.0,
+                    _ => 0.0,
+                };
+                let attribute = if on_transform { raw } else { 0 };
+                *slot = plain.value(&streamed, first + c, t, attribute, rest);
+            }
+            if euler {
+                v = euler_quat([v[0], v[1], v[2]]);
+            }
+            if on_transform && (euler || raw == ATTR_ROTATION) {
+                let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+                v = if norm > 1e-6 {
+                    v.map(|x| x / norm)
+                } else {
+                    [0.0, 0.0, 0.0, 1.0]
+                };
+            }
+            values.extend_from_slice(&v[..out_width]);
+        }
+        curves.push(BoundCurve {
+            path: b.get("path").and_then(Value::as_u64).unwrap_or(0) as u32,
+            type_id,
+            attribute: if euler {
+                ATTR_ROTATION as u32
+            } else {
+                raw as u32
+            },
+            width: out_width,
+            values,
+        });
     }
-    let num_samples = frames as usize + 1;
-    let streamed_count = data
-        .pointer("/m_StreamedClip/curveCount")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
-    let words: Vec<u32> = data
-        .pointer("/m_StreamedClip/data")
+    Ok(BoundCurves {
+        name: plain.name,
+        sample_rate: plain.rate,
+        num_samples: plain.num_samples,
+        curves,
+    })
+}
+
+/// Decode the transform curves of a plain Mecanim clip (see [`Plain`]), resampled at the
+/// clip's rate. Euler angles are composed in Unity's default order (Z, then X, then Y); a
+/// binding's own order is not read.
+pub fn decode_plain(clip: &Value) -> Result<DecodedClip, String> {
+    let bindings = clip
+        .pointer("/m_ClipBindingConstant/genericBindings")
         .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|w| w.as_u64().map(|w| w as u32))
-                .collect()
-        })
-        .unwrap_or_default();
-    let dense = Dense::read(data.get("m_DenseClip"));
-    if !dense.complete() {
-        return Err("dense clip is shorter than its header says".into());
-    }
-    let constant: Vec<f32> = data
-        .pointer("/m_ConstantClip/data")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_f64().map(|x| x as f32))
-                .collect()
-        })
-        .unwrap_or_default();
+        .ok_or("clip has no generic bindings")?;
+    let plain = Plain::read(clip)?;
+    let num_samples = plain.num_samples;
 
     let as_rotation: Vec<Value> = bindings
         .iter()
@@ -403,17 +579,8 @@ pub fn decode_plain(clip: &Value) -> Result<DecodedClip, String> {
         slots.push((track, offset, attribute, cursor, width));
         cursor += width;
     }
-    let total = streamed_count
-        .checked_add(dense.curves)
-        .and_then(|n| n.checked_add(constant.len()));
-    if total != Some(cursor) {
-        return Err(format!(
-            "bindings name {cursor} curves, the clip holds {}",
-            total.map_or("too many".to_string(), |n| n.to_string())
-        ));
-    }
     // Only now is the streamed count known to be no more than the bindings name.
-    let streamed = streamed_curves(&words, streamed_count);
+    let streamed = plain.streamed(cursor)?;
     let n = tracks.len();
     let rest = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
     let mut samples = Vec::with_capacity(num_samples * n * TRANSFORM_STRIDE);
@@ -421,29 +588,16 @@ pub fn decode_plain(clip: &Value) -> Result<DecodedClip, String> {
         samples.extend_from_slice(&rest);
     }
     for s in 0..num_samples {
-        let t = start + s as f32 / rate;
+        let t = plain.start + s as f32 / plain.rate;
         for &(track, offset, attribute, first, width) in &slots {
             let at = (s * n + track) * TRANSFORM_STRIDE + offset;
             for c in 0..width {
-                let curve = first + c;
-                samples[at + c] = if curve < streamed_count {
-                    // A curve without keys leaves the rest value.
-                    streamed_value(&streamed[curve], t).unwrap_or(samples[at + c])
-                } else if curve < streamed_count + dense.curves {
-                    dense.value(curve - streamed_count, t, attribute)
-                } else {
-                    constant[curve - streamed_count - dense.curves]
-                };
+                // A curve without keys leaves the rest value.
+                samples[at + c] = plain.value(&streamed, first + c, t, attribute, samples[at + c]);
             }
             if attribute == ATTR_EULER {
-                let [x, y, z] = [0, 1, 2].map(|k| (samples[at + k].to_radians() / 2.0).sin_cos());
-                let ((sx, cx), (sy, cy), (sz, cz)) = (x, y, z);
-                samples[at..at + 4].copy_from_slice(&[
-                    sx * cy * cz + cx * sy * sz,
-                    cx * sy * cz - sx * cy * sz,
-                    cx * cy * sz - sx * sy * cz,
-                    cx * cy * cz + sx * sy * sz,
-                ]);
+                let q = euler_quat([samples[at], samples[at + 1], samples[at + 2]]);
+                samples[at..at + 4].copy_from_slice(&q);
             }
             if attribute == ATTR_ROTATION {
                 let q = &mut samples[at..at + 4];
@@ -457,8 +611,8 @@ pub fn decode_plain(clip: &Value) -> Result<DecodedClip, String> {
         }
     }
     Ok(DecodedClip {
-        name,
-        sample_rate: rate,
+        name: plain.name,
+        sample_rate: plain.rate,
         num_samples,
         tracks,
         samples,
@@ -764,6 +918,45 @@ mod tests {
         assert!(near(at(1)[7], 0.125 + 0.5 + 1.5 + 4.0), "{:?}", at(1));
         assert!(near(at(2)[7], 10.0));
         assert_eq!(&at(2)[8..10], &[1.0, 1.0]);
+    }
+
+    #[test]
+    fn every_binding_of_a_plain_clip_is_read_with_its_class_and_attribute() {
+        // A scale, an object reference (a curve of its own, left out) and a material
+        // float, all constant.
+        let clip = plain_clip(
+            json!([
+                binding(3, 9),
+                json!({"typeID": 23, "attribute": 5, "path": 9, "isPPtrCurve": 1}),
+                json!({"typeID": 23, "attribute": 2_292_127_880u32, "path": 11, "isPPtrCurve": 0}),
+            ]),
+            json!({
+                "m_StreamedClip": {"curveCount": 0, "data": []},
+                "m_DenseClip": {"m_CurveCount": 0, "m_FrameCount": 0, "m_SampleRate": 2.0,
+                    "m_BeginTime": 0.0, "m_SampleArray": [], "m_ACLArray": [],
+                    "m_PositionFactor": 1.0, "m_ScaleFactor": 1.0},
+                "m_ConstantClip": {"data": [2.0, 3.0, 4.0, 77.0, 0.5]},
+            }),
+            1.0,
+        );
+        let d = decode_bound(&clip).unwrap();
+        assert_eq!(
+            (d.name.as_str(), d.sample_rate, d.num_samples),
+            ("plain", 2.0, 3)
+        );
+        assert_eq!(d.curves.len(), 2);
+        let scale = &d.curves[0];
+        assert_eq!(
+            (scale.path, scale.type_id, scale.attribute, scale.width),
+            (9, 4, 3, 3)
+        );
+        assert_eq!(scale.values, [2.0, 3.0, 4.0].repeat(3));
+        let float = &d.curves[1];
+        assert_eq!(
+            (float.path, float.type_id, float.attribute, float.width),
+            (11, 23, 2_292_127_880, 1)
+        );
+        assert_eq!(float.values, [0.5; 3]);
     }
 
     #[test]

@@ -7,11 +7,17 @@
 //! colours and texture slots). Textures are the document's glTF textures and particle meshes
 //! its glTF meshes, both named by index from the data. Everything stays in Unity's
 //! left-handed space: the player mirrors the whole effect once, where it mounts it.
+//!
+//! A node may also carry a plain mesh (`mesh`: a MeshFilter with its MeshRenderer's
+//! materials), and the effect the clips its script plays over it (`anims`): one start, loop
+//! and end clip per animated root, each a list of sampled tracks that move a node, show or
+//! hide it, or change a property of its material.
 
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+use super::anim::{self, BoundCurve};
 use super::export::{ExportOptions, Exporter, ObjRef};
 use super::gltf::ARRAY_BUFFER;
 use super::material::{self, TextureRole};
@@ -21,6 +27,17 @@ const CLASS_PARTICLE_SYSTEM: i32 = 198;
 const CLASS_PARTICLE_RENDERER: i32 = 199;
 const CLASS_MATERIAL: i32 = 21;
 const CLASS_MONO_BEHAVIOUR: i32 = 114;
+const CLASS_GAME_OBJECT: i64 = 1;
+const CLASS_TRANSFORM: i64 = 4;
+const CLASS_MESH_RENDERER: i32 = 23;
+const CLASS_MESH_FILTER: i32 = 33;
+const CLASS_SKINNED_MESH_RENDERER: i32 = 137;
+/// The clips an effect's script plays, in the order it plays them.
+const CLIP_SLOTS: [(&str, &str); 3] = [
+    ("start", "startAnimationClip"),
+    ("loop", "loopAnimationClip"),
+    ("end", "endAnimationClip"),
+];
 
 /// Version of the `effect` data, for the player to refuse what it does not know.
 pub const FORMAT: u32 = 1;
@@ -69,6 +86,9 @@ struct Walk<'a, 'b> {
     mesh_of: HashMap<ObjRef, Option<usize>>,
     /// The effect's own timing, from the component on its root.
     logic: Option<Value>,
+    /// Per animated node: the script's clip references, in `CLIP_SLOTS` order.
+    clips: Vec<(usize, [Option<ObjRef>; 3])>,
+    mesh_nodes: usize,
     warnings: &'b mut Vec<String>,
 }
 
@@ -188,15 +208,52 @@ impl Walk<'_, '_> {
             .unwrap_or_default();
         let mut system = None;
         let mut renderer = None;
+        let mut filter = None;
+        let mut drawn = None;
         for c in components {
             match self.exp.class_of(c) {
                 Some(CLASS_PARTICLE_SYSTEM) => system = Some(c),
                 Some(CLASS_PARTICLE_RENDERER) => renderer = Some(c),
-                Some(CLASS_MONO_BEHAVIOUR) if parent.is_none() && self.logic.is_none() => {
-                    self.logic = self.exp.read(c).and_then(|(_, b)| logic(&b));
+                Some(CLASS_MESH_FILTER) => filter = Some(c),
+                Some(CLASS_MESH_RENDERER) => drawn = Some(c),
+                Some(CLASS_SKINNED_MESH_RENDERER) => {
+                    let said = "skinned mesh in an effect is not exported";
+                    if !self.warnings.iter().any(|w| w == said) {
+                        self.warnings.push(said.into());
+                    }
+                }
+                Some(CLASS_MONO_BEHAVIOUR) => {
+                    let Some((_, b)) = self.exp.read(c) else {
+                        continue;
+                    };
+                    if parent.is_none() && self.logic.is_none() {
+                        self.logic = logic(&b);
+                    }
+                    if b.get(CLIP_SLOTS[0].1).is_some() {
+                        let refs = CLIP_SLOTS.map(|(_, key)| self.exp.resolve(c.file, b.get(key)));
+                        if refs.iter().any(Option::is_some) {
+                            self.clips.push((index, refs));
+                        }
+                    }
                 }
                 _ => {}
             }
+        }
+        if let (Some(f), Some(d)) = (filter, drawn)
+            && let Some((_, fv)) = self.exp.read(f)
+            && let Some((_, dv)) = self.exp.read(d)
+            && let Some(mesh) = self
+                .exp
+                .resolve(f.file, fv.get("m_Mesh"))
+                .and_then(|m| self.mesh(m))
+        {
+            let materials = self.material_list(d.file, &dv);
+            self.nodes[index]["mesh"] = json!({
+                "mesh": mesh,
+                "materials": materials,
+                "enabled": dv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
+            });
+            self.mesh_nodes += 1;
         }
         if let Some(sref) = system
             && let Some((_, ps)) = self.exp.read(sref)
@@ -260,7 +317,21 @@ impl Walk<'_, '_> {
                 out.insert((*key).to_string(), v.clone());
             }
         }
-        let materials: Vec<Value> = rv
+        let materials = self.material_list(file, rv);
+        out.insert("materials".into(), Value::Array(materials));
+        let mut meshes = Vec::new();
+        for key in ["m_Mesh", "m_Mesh1", "m_Mesh2", "m_Mesh3"] {
+            if let Some(m) = self.exp.resolve(file, rv.get(key)) {
+                meshes.push(json!(self.mesh(m)));
+            }
+        }
+        out.insert("meshes".into(), Value::Array(meshes));
+        Value::Object(out)
+    }
+
+    /// A renderer's materials as indices into `materials`; null where one cannot be read.
+    fn material_list(&mut self, file: usize, renderer: &Value) -> Vec<Value> {
+        renderer
             .get("m_Materials")
             .and_then(Value::as_array)
             .map(|list| {
@@ -271,16 +342,98 @@ impl Walk<'_, '_> {
                     })
                     .collect()
             })
-            .unwrap_or_default();
-        out.insert("materials".into(), Value::Array(materials));
-        let mut meshes = Vec::new();
-        for key in ["m_Mesh", "m_Mesh1", "m_Mesh2", "m_Mesh3"] {
-            if let Some(m) = self.exp.resolve(file, rv.get(key)) {
-                meshes.push(json!(self.mesh(m)));
+            .unwrap_or_default()
+    }
+
+    /// The clips each animated node's script plays, decoded into tracks on the effect's
+    /// nodes.
+    fn anims(&mut self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (root, refs) in std::mem::take(&mut self.clips) {
+            let paths = node_paths(&self.nodes, root);
+            let mut entry = Map::new();
+            entry.insert("node".into(), json!(root));
+            for ((slot, _), clip) in CLIP_SLOTS.iter().zip(refs) {
+                let Some((_, clip)) = clip.and_then(|c| self.exp.read(c)) else {
+                    continue;
+                };
+                match anim::decode_bound(&clip) {
+                    Ok(bound) => {
+                        let mut tracks = Vec::new();
+                        let mut unbound = 0usize;
+                        for curve in &bound.curves {
+                            let target = paths.get(&curve.path).copied().and_then(|node| {
+                                let names = self.property_names(node);
+                                track(curve, node, &names)
+                            });
+                            match target {
+                                Some(t) => tracks.push(t),
+                                None => unbound += 1,
+                            }
+                        }
+                        if unbound > 0 {
+                            self.warnings.push(format!(
+                                "clip {}: {unbound} of {} curve(s) animate what is not exported",
+                                bound.name,
+                                bound.curves.len()
+                            ));
+                        }
+                        entry.insert(
+                            (*slot).to_string(),
+                            json!({
+                                "name": bound.name,
+                                "rate": bound.sample_rate,
+                                "samples": bound.num_samples,
+                                "tracks": tracks,
+                            }),
+                        );
+                    }
+                    Err(e) => {
+                        let name = clip.get("m_Name").and_then(Value::as_str).unwrap_or("");
+                        self.warnings.push(format!("clip {name}: {e}"));
+                    }
+                }
+            }
+            if entry.len() > 1 {
+                out.push(Value::Object(entry));
             }
         }
-        out.insert("meshes".into(), Value::Array(meshes));
-        Value::Object(out)
+        out
+    }
+
+    /// The material properties a curve on `node` can name: `(name, kind)` over the
+    /// materials of its mesh or of its particle system.
+    fn property_names(&self, node: usize) -> Vec<(String, PropertyKind)> {
+        let mut materials: Vec<usize> = Vec::new();
+        let mut list = |v: Option<&Value>| {
+            for m in v.and_then(Value::as_array).into_iter().flatten() {
+                if let Some(i) = m.as_u64() {
+                    materials.push(i as usize);
+                }
+            }
+        };
+        list(self.nodes[node].pointer("/mesh/materials"));
+        for system in &self.systems {
+            if system.get("node").and_then(Value::as_u64) == Some(node as u64) {
+                list(system.pointer("/renderer/materials"));
+            }
+        }
+        let mut out = Vec::new();
+        for i in materials {
+            let Some(m) = self.materials.get(i) else {
+                continue;
+            };
+            for (key, kind) in [
+                ("floats", PropertyKind::Float),
+                ("colors", PropertyKind::Vector),
+                ("textures", PropertyKind::Tiling),
+            ] {
+                for name in m.get(key).and_then(Value::as_object).into_iter().flatten() {
+                    out.push((name.0.clone(), kind));
+                }
+            }
+        }
+        out
     }
 
     fn material(&mut self, mref: ObjRef) -> Option<usize> {
@@ -420,8 +573,118 @@ impl Walk<'_, '_> {
     }
 }
 
-/// Export the effect prefab whose root GameObject is `root`. `Ok(None)` when it holds no
-/// particle system.
+/// What kind of material property a curve changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PropertyKind {
+    Float,
+    /// A colour or vector: one of its four components.
+    Vector,
+    /// A texture's tiling (components 0, 1) and offset (2, 3).
+    Tiling,
+}
+
+/// The CRC32 of each node's path below `root` (names joined by `/`, the root itself the
+/// empty path), which is how a clip names what it animates.
+fn node_paths(nodes: &[Value], root: usize) -> HashMap<u32, usize> {
+    let mut out = HashMap::new();
+    for index in 0..nodes.len() {
+        let mut names: Vec<&str> = Vec::new();
+        let mut at = index;
+        // A node's parent comes before it; the bound guards data that says otherwise.
+        let mut left = nodes.len();
+        while at != root {
+            names.push(nodes[at].get("name").and_then(Value::as_str).unwrap_or(""));
+            let Some(parent) = nodes[at].get("parent").and_then(Value::as_u64) else {
+                break;
+            };
+            at = parent as usize;
+            left -= 1;
+            if at >= nodes.len() || left == 0 {
+                break;
+            }
+        }
+        if at != root {
+            continue;
+        }
+        names.reverse();
+        out.entry(anim::crc32(names.join("/").as_bytes()))
+            .or_insert(index);
+    }
+    out
+}
+
+/// A material property binding names its property by the low 28 bits of the CRC32 of the
+/// property's name (a texture's tiling: the name with `_ST`), and a vector's component in
+/// the two bits above.
+fn property(attribute: u32, names: &[(String, PropertyKind)]) -> Option<(&str, PropertyKind, u32)> {
+    const NAME: u32 = 0x0FFF_FFFF;
+    names.iter().find_map(|(name, kind)| {
+        let hashed = match kind {
+            PropertyKind::Tiling => anim::crc32(format!("{name}_ST").as_bytes()),
+            _ => anim::crc32(name.as_bytes()),
+        };
+        (hashed & NAME == attribute & NAME).then_some((name.as_str(), *kind, (attribute >> 28) & 3))
+    })
+}
+
+/// One curve of a clip as a track on `node`; `None` for what the player has no use for.
+/// A track's values run sample by sample, or hold one sample when the curve never changes.
+fn track(curve: &BoundCurve, node: usize, names: &[(String, PropertyKind)]) -> Option<Value> {
+    let mut out = Map::new();
+    out.insert("node".into(), json!(node));
+    let renderer = [
+        i64::from(CLASS_MESH_RENDERER),
+        i64::from(CLASS_PARTICLE_RENDERER),
+    ]
+    .contains(&curve.type_id);
+    if curve.type_id == CLASS_TRANSFORM {
+        let prop = match curve.attribute {
+            1 => "t",
+            2 => "r",
+            3 => "s",
+            _ => return None,
+        };
+        out.insert("prop".into(), json!(prop));
+    } else if curve.type_id == CLASS_GAME_OBJECT && curve.attribute == anim::crc32(b"m_IsActive") {
+        out.insert("prop".into(), json!("active"));
+    } else if renderer && curve.attribute == anim::crc32(b"m_Enabled") {
+        out.insert("prop".into(), json!("enabled"));
+    } else if renderer {
+        let (name, kind, channel) = property(curve.attribute, names)?;
+        let prop = match kind {
+            PropertyKind::Float => "float",
+            PropertyKind::Vector => "vector",
+            PropertyKind::Tiling => "tiling",
+        };
+        out.insert("prop".into(), json!(prop));
+        out.insert("name".into(), json!(name));
+        if kind != PropertyKind::Float {
+            out.insert("channel".into(), json!(channel));
+        }
+    } else {
+        return None;
+    }
+    let width = curve.width.max(1);
+    let still = curve
+        .values
+        .chunks(width)
+        .all(|c| c == &curve.values[..width.min(curve.values.len())]);
+    let kept = if still {
+        &curve.values[..width.min(curve.values.len())]
+    } else {
+        &curve.values[..]
+    };
+    // Five decimals: a tenth of a millimetre, and JSON a third the size.
+    let rounded: Vec<f64> = kept
+        .iter()
+        .map(|v| (f64::from(*v) * 1e5).round() / 1e5)
+        .collect();
+    out.insert("values".into(), json!(rounded));
+    Some(Value::Object(out))
+}
+
+/// Export the effect prefab whose root GameObject is `root`. `Ok(None)` when it holds
+/// neither a particle system nor a mesh.
 pub fn export(
     src: &mut CabSource,
     opts: &ExportOptions,
@@ -438,6 +701,8 @@ pub fn export(
         material_of: HashMap::new(),
         mesh_of: HashMap::new(),
         logic: None,
+        clips: Vec::new(),
+        mesh_nodes: 0,
         warnings,
     };
     let top = walk
@@ -445,10 +710,11 @@ pub fn export(
         .transform_of(root)
         .ok_or("effect prefab has no transform")?;
     walk.visit(top, None, 0);
-    if walk.systems.is_empty() {
+    if walk.systems.is_empty() && walk.mesh_nodes == 0 {
         return Ok(None);
     }
     walk.link();
+    let anims = walk.anims();
     let stats = Stats {
         systems: walk.systems.len(),
         materials: walk.materials.len(),
@@ -466,6 +732,7 @@ pub fn export(
             "nodes": walk.nodes,
             "systems": walk.systems,
             "materials": walk.materials,
+            "anims": anims,
         }
     });
     // glTF wants a scene: one empty node, and every mesh on a node of its own so that
@@ -488,6 +755,140 @@ fn wrap_modes(settings: Option<&Value>) -> Option<[i64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn curve(type_id: i64, attribute: u32, width: usize, values: &[f32]) -> BoundCurve {
+        BoundCurve {
+            path: 0,
+            type_id,
+            attribute,
+            width,
+            values: values.to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_material_curve_names_its_property_by_28_bits_of_hash_and_a_component() {
+        let names = vec![
+            ("_TintColorAlpha".to_string(), PropertyKind::Float),
+            ("_BlendTint".to_string(), PropertyKind::Vector),
+            ("_BlendTex".to_string(), PropertyKind::Tiling),
+        ];
+        // crc32("_BlendTex_ST") = 0x2E9F910E: the low 28 bits name the property, the two
+        // above them the component, scale x and y then offset x and y.
+        assert_eq!(anim::crc32(b"_BlendTex_ST"), 0x2E9F_910E);
+        for (channel, attribute) in [245_338_382u32, 513_773_838, 782_209_294, 1_050_644_750]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                property(attribute, &names),
+                Some(("_BlendTex", PropertyKind::Tiling, channel as u32))
+            );
+        }
+        // A float's top bit is set; the name is still the low 28 bits.
+        assert_eq!(
+            property(2_292_127_880, &names),
+            Some(("_TintColorAlpha", PropertyKind::Float, 0))
+        );
+        let tint = anim::crc32(b"_BlendTint") & 0x0FFF_FFFF;
+        assert_eq!(
+            property(tint | 3 << 28, &names),
+            Some(("_BlendTint", PropertyKind::Vector, 3))
+        );
+        assert_eq!(property(tint ^ 1, &names), None);
+        assert_eq!(property(tint, &[]), None);
+    }
+
+    #[test]
+    fn a_curves_node_is_found_by_the_hash_of_its_path_below_the_animated_node() {
+        let nodes = vec![
+            json!({"name": "root", "parent": null}),
+            json!({"name": "all", "parent": 0}),
+            json!({"name": "panel", "parent": 1}),
+            json!({"name": "panel", "parent": 0}),
+            json!({"name": "stray", "parent": null}),
+        ];
+        let below_root = node_paths(&nodes, 0);
+        assert_eq!(below_root.get(&anim::crc32(b"")), Some(&0));
+        assert_eq!(below_root.get(&anim::crc32(b"all")), Some(&1));
+        assert_eq!(below_root.get(&anim::crc32(b"all/panel")), Some(&2));
+        assert_eq!(below_root.get(&anim::crc32(b"panel")), Some(&3));
+        assert_eq!(below_root.get(&anim::crc32(b"stray")), None);
+        // The same nodes under an animated child: paths start below it, and what is not
+        // under it cannot be named.
+        let below_all = node_paths(&nodes, 1);
+        assert_eq!(below_all.get(&anim::crc32(b"")), Some(&1));
+        assert_eq!(below_all.get(&anim::crc32(b"panel")), Some(&2));
+        assert_eq!(below_all.len(), 2);
+    }
+
+    #[test]
+    fn a_curve_becomes_a_track_the_player_can_use_or_nothing() {
+        let names = vec![("_TintColorAlpha".to_string(), PropertyKind::Float)];
+        let alpha = anim::crc32(b"_TintColorAlpha") | 0x8000_0000;
+        // A curve that never changes holds one sample.
+        let still = track(
+            &curve(CLASS_TRANSFORM, 3, 3, &[2.0, 3.0, 4.0, 2.0, 3.0, 4.0]),
+            5,
+            &names,
+        )
+        .unwrap();
+        assert_eq!(
+            still,
+            json!({"node": 5, "prop": "s", "values": [2.0, 3.0, 4.0]})
+        );
+        let moving = track(
+            &curve(
+                i64::from(CLASS_MESH_RENDERER),
+                alpha,
+                1,
+                &[0.0, 0.123_456_7, 1.0],
+            ),
+            2,
+            &names,
+        )
+        .unwrap();
+        assert_eq!(
+            moving,
+            json!({"node": 2, "prop": "float", "name": "_TintColorAlpha", "values": [0.0, 0.12346, 1.0]})
+        );
+        let shown = track(
+            &curve(
+                CLASS_GAME_OBJECT,
+                anim::crc32(b"m_IsActive"),
+                1,
+                &[1.0, 0.0],
+            ),
+            1,
+            &names,
+        )
+        .unwrap();
+        assert_eq!(shown["prop"], "active");
+        let enabled = track(
+            &curve(
+                i64::from(CLASS_PARTICLE_RENDERER),
+                anim::crc32(b"m_Enabled"),
+                1,
+                &[1.0, 0.0],
+            ),
+            1,
+            &names,
+        )
+        .unwrap();
+        assert_eq!(enabled["prop"], "enabled");
+        // A property of a material the node does not draw with, a transform attribute
+        // with no meaning, and a class the player does not animate.
+        assert!(
+            track(
+                &curve(i64::from(CLASS_MESH_RENDERER), 7, 1, &[1.0]),
+                1,
+                &names
+            )
+            .is_none()
+        );
+        assert!(track(&curve(CLASS_TRANSFORM, 9, 3, &[0.0; 3]), 1, &names).is_none());
+        assert!(track(&curve(108, alpha, 1, &[1.0]), 1, &names).is_none());
+    }
 
     #[test]
     fn an_effects_own_timing_is_read_from_its_root_component() {
