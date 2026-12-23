@@ -569,6 +569,13 @@ fn shader_name(exp: &mut Exporter, shader: ObjRef) -> Option<String> {
     Some(name)
 }
 
+/// Whether a texture slot points at a texture at all (a null pointer has path id 0).
+fn assigned(env: &Value) -> bool {
+    env.pointer("/m_Texture/m_PathID")
+        .and_then(Value::as_i64)
+        .is_some_and(|id| id != 0)
+}
+
 /// Whether a material glows: the `_EMISSION` keyword with a colour that is not black.
 ///
 /// The shader does not decide it. With the map left out of NPR materials, the lit parts
@@ -614,6 +621,11 @@ fn build_material(exp: &mut Exporter, mref: ObjRef) -> Option<Value> {
         .unwrap_or_default();
     for (env_name, env) in &envs {
         let Some(tref) = exp.resolve(mref.file, env.get("m_Texture")) else {
+            // A texture that is assigned but out of reach keeps its slot, so a reader
+            // can tell it from a slot the material leaves empty.
+            if assigned(env) {
+                tex_extras.insert(env_name.clone(), json!({ "name": null, "texture": null }));
+            }
             continue;
         };
         let tex_name = exp.peek_name(tref);
@@ -1100,5 +1112,16 @@ mod tests {
         assert!(!emits(&on, [0.0, 0.0, 0.0, 1.0]));
         assert!(!emits(&json!(["_NORMALMAP"]), [1.0, 1.0, 1.0, 1.0]));
         assert!(!emits(&Value::Null, [1.0, 1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn an_empty_slot_is_told_from_an_assigned_one() {
+        assert!(assigned(
+            &json!({ "m_Texture": { "m_FileID": 3, "m_PathID": 77 } })
+        ));
+        assert!(!assigned(
+            &json!({ "m_Texture": { "m_FileID": 0, "m_PathID": 0 } })
+        ));
+        assert!(!assigned(&json!({})));
     }
 }

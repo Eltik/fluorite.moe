@@ -1562,7 +1562,7 @@ fn cmd_charinfo(
                     Ok(WrittenPropClips { files, left_out }) => {
                         if left_out > 0 {
                             warnings.push(format!(
-                                "prop {}: {left_out} clip(s) of its own not written, so it stays hidden where it plays them",
+                                "prop {}: {left_out} clip(s) of its own not written or named like another, so it is hidden or plays the wrong one there",
                                 prop.n
                             ));
                         }
