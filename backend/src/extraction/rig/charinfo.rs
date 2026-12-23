@@ -939,7 +939,7 @@ pub struct Tables {
     pub characters: Value,
     pub weapons: Value,
     pub display: Value,
-    /// Interact performs that show an attachment.
+    /// Interact performs that show an attachment, play an effect or wait for events.
     pub performs: Vec<Perform>,
     /// Perform configs that could not be read.
     pub performs_unreadable: usize,
@@ -1599,7 +1599,7 @@ fn perform_last(clips: &ClipIndex, name: &str, suffixes: &[String], perform: &Pe
     let events = events_over(clips, name, &own);
     perform
         .timed(&|event| events.get(event).copied())
-        .map_or(last, |timed| last.max(timed.last_time()))
+        .map_or(last, |timed| timed.last_time())
 }
 
 /// When each event a perform's clips fire falls, in seconds from the perform's start: the
@@ -1784,7 +1784,10 @@ fn perform_clips(
             && !clip.looping
             && let Some(end) = clips.get(&format!("A_actor_{name}_{suffix}_end"))
             && (last > clip.duration + FRAME
-                || end.events.iter().any(|(_, event)| awaits.contains(event)))
+                || end.events.iter().any(|(_, event)| {
+                    // One the clip itself has fired by then is not waited for any more.
+                    awaits.contains(event) && !clip.events.iter().any(|(_, own)| own == event)
+                }))
         {
             files.push((suffix, end.file.clone(), clip.duration));
         }
@@ -1802,7 +1805,8 @@ fn perform_clips(
 /// The performs' particle effects go in beside them: `fx.<file>` lists what plays over a
 /// clip, `{"effect": "fx-<name>.glb", "plays": [[from, to|null]], "on": <n>|null, "mount":
 /// <node>, "turns": bool, "offset": {"pos", "rot"}}` (a `from` below zero: it began in the
-/// clip before), each effect written once (see
+/// clip before; a `to` at or below zero as well: it stopped there, and what it let out may
+/// still be in the air), each effect written once (see
 /// [`super::effects`]).
 fn attachments(
     src: &mut CabSource,
@@ -1832,10 +1836,12 @@ fn attachments(
         let last = perform_last(clips, name, &suffixes, perform);
         let files = perform_clips(clips, name, suffixes, last, &perform.awaits);
         if files.is_empty() {
-            warnings.push(format!(
-                "perform {}: no clip of the character",
-                perform.name
-            ));
+            if perform.brings_out() {
+                warnings.push(format!(
+                    "perform {}: no clip of the character",
+                    perform.name
+                ));
+            }
             continue;
         }
         // A perform that waits for animation events is read again for each side it plays
@@ -2493,6 +2499,65 @@ mod tests {
         )
         .unwrap();
         assert_eq!(perform_last(&clips, "x", &suffixes, &by_delay), 2.5);
+        // The delay beside an event that is known does not count.
+        let early = performs::parse(
+            "X_SpdashL",
+            &config(json!({"$type": "EffectPlayActData", "actorIndex": 0,
+                "attachedActorType": 1, "delay": 3.5, "duration": 1.0, "show": true,
+                "useEvent": true, "eventId": "Go"})),
+        )
+        .unwrap();
+        assert_eq!(early.last_time(), 4.5);
+        assert_eq!(perform_last(&clips, "x", &suffixes, &early), 3.0);
+        // An event the clip itself fires is not what its end clip is entered for.
+        let twice = ClipIndex::from_entries(&[
+            json!({"clip": "A_actor_x_sprint_dash_sp_l", "file": "l.glb", "duration": 3.1,
+                   "events": [[2.0, "Go"]]}),
+            json!({"clip": "A_actor_x_sprint_dash_sp_l_end", "file": "l_end.glb", "duration": 1.7,
+                   "events": [[0.2, "Go"], [0.3, "Stop"]]}),
+        ]);
+        let pairs = |awaits: &[&str]| {
+            let awaits: Vec<String> = awaits.iter().map(ToString::to_string).collect();
+            perform_clips(&twice, "x", suffixes.to_vec(), 0.0, &awaits).len()
+        };
+        assert_eq!(pairs(&["Go"]), 1);
+        assert_eq!(pairs(&["Stop"]), 2);
+    }
+
+    #[test]
+    fn the_clip_index_carries_its_events_to_the_perform_reader() {
+        let entry = super::super::clips::ClipEntry {
+            file: "l_end.glb".into(),
+            name: "sprint dash sp l end".into(),
+            clip: "A_actor_x_sprint_dash_sp_l_end".into(),
+            source: "3c",
+            duration: 1.7333,
+            samples: 53,
+            fps: 30.0,
+            looping: false,
+            humanoid: true,
+            tracks: 1,
+            matched: 1,
+            size: 1,
+            root_motion: false,
+            root_node: None,
+            root_start: None,
+            root_end: None,
+            events: vec![(0.01, "DashEnd".into()), (0.22, "HorseDetach".into())],
+        };
+        let written: Value = serde_json::from_slice(&serde_json::to_vec(&entry).unwrap()).unwrap();
+        assert_eq!(
+            written["events"],
+            json!([[0.01, "DashEnd"], [0.22, "HorseDetach"]])
+        );
+        let clips = ClipIndex::from_entries(&[written]);
+        let read = clips.get("A_actor_x_sprint_dash_sp_l_end").unwrap();
+        let events: Vec<(f64, &str)> = read
+            .events
+            .iter()
+            .map(|(at, e)| (round4(*at), e.as_str()))
+            .collect();
+        assert_eq!(events, [(0.01, "DashEnd"), (0.22, "HorseDetach")]);
     }
 
     #[test]

@@ -1492,10 +1492,10 @@ fn cmd_charinfo(
         .filter(|(id, _)| ids.is_empty() || ids.iter().any(|f| id.contains(f.as_str())))
         .collect();
     eprintln!(
-        "{} operator(s), {} UI-model and attachment container(s), {} perform(s) with attachments ({} perform config(s) unreadable)",
+        "{} operator(s), {} UI-model and attachment container(s), {} perform(s) with attachments or effects ({} perform config(s) unreadable)",
         operators.len(),
         containers.len(),
-        tables.performs.len(),
+        tables.performs.iter().filter(|p| p.brings_out()).count(),
         tables.performs_unreadable
     );
     let ctx = charinfo::Context {

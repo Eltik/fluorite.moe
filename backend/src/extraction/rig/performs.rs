@@ -74,6 +74,12 @@ const ON_CHARACTER: i64 = 1;
 const ON_OBJECT: i64 = 3;
 
 impl Perform {
+    /// Whether it shows an attachment or plays an effect, as read.
+    #[must_use]
+    pub fn brings_out(&self) -> bool {
+        !self.attachments.is_empty() || !self.effects.is_empty()
+    }
+
     /// The perform read again with the times its animation events fall at (`when`, in
     /// seconds from the start of the perform), once the clips that fire them are known.
     #[must_use]
@@ -107,7 +113,9 @@ fn int(v: &Value, key: &str) -> i64 {
     v.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
-/// The perform of one config file; `None` when it shows no attachment and plays no effect.
+/// The perform of one config file; `None` when it shows no attachment, plays no effect and
+/// waits for no animation event (one that does may bring something out once the events
+/// are known: see [`Perform::timed`]).
 ///
 /// The phases are read as one timeline from the start of the clip: every per-character
 /// perform with attachments keeps its actions in a single phase.
@@ -530,7 +538,8 @@ pub fn other_side(state: Option<&str>, clip_suffix: &str) -> bool {
     matches!((state, side(clip_suffix, true)), (Some(a), Some(b)) if a != b)
 }
 
-/// Every perform with attachments below `dir`, sorted by name, and how many config files
+/// Every perform with attachments or effects (or that waits for events) below `dir`,
+/// sorted by name, and how many config files
 /// could not be read (the MemoryPack schema did not cover them).
 #[must_use]
 pub fn load_dir(dir: &Path) -> (Vec<Perform>, usize) {
@@ -801,6 +810,8 @@ mod tests {
         });
         let p = parse("X_SpdashL", &waits).unwrap();
         assert!(p.effects.is_empty());
+        assert!(!p.brings_out());
+        assert!(untimed.brings_out());
         let slap = |event: &str| (event == "DashSlap").then_some(1.0);
         assert_eq!(p.timed(&slap).unwrap().effects[0].plays, [(1.0, open)]);
         // A stop alone is waited for too.

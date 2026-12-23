@@ -1538,6 +1538,9 @@ mod tests {
                 {"functionName": "CharPerform", "data": "First", "time": 2.0},
                 {"functionName": "CharPerform", "data": "Last", "time": 4.0},
                 {"functionName": "CharPerform", "data": "Before", "time": 1.5},
+                // A hair outside, as a float leaves it, is still the clip's edge.
+                {"functionName": "CharPerform", "data": "Edge", "time": 1.9995},
+                {"functionName": "CharPerform", "data": "Rim", "time": 4.0005},
                 {"functionName": "CharPerform", "data": "After", "time": 4.5},
             ],
         });
@@ -1545,8 +1548,10 @@ mod tests {
             perform_events(&cut),
             [
                 (0.0, "First".to_string()),
+                (0.0, "Edge".to_string()),
                 (0.25, "DashEnd".to_string()),
-                (2.0, "Last".to_string())
+                (2.0, "Last".to_string()),
+                (2.0005, "Rim".to_string())
             ]
         );
     }
