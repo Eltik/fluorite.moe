@@ -624,7 +624,7 @@ fn build_material(exp: &mut Exporter, mref: ObjRef) -> Option<Value> {
             // A texture that is assigned but out of reach keeps its slot, so a reader
             // can tell it from a slot the material leaves empty.
             if assigned(env) {
-                tex_extras.insert(env_name.clone(), json!({ "name": null, "texture": null }));
+                tex_extras.insert(env_name.clone(), json!({ "texture": null }));
             }
             continue;
         };
