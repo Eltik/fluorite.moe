@@ -372,8 +372,13 @@ describe("fur", () => {
 		);
 		expect(material.uniforms.uFurDyeIntensity.value).toBeCloseTo(0.6);
 		expect(NPR_FRAGMENT).toContain(
-			"base.rgb = mix(base.rgb, texture2D(uFurDye, uv).rgb, uFurDyeIntensity);",
+			"base.rgb = mix(base.rgb, texture2D(uFurDye, uv).rgb * mix(vec3(1.0), strand, FUR_STRAND), uFurDyeIntensity);",
 		);
+	});
+
+	test("the dye keeps half of the strand texture under it", () => {
+		expect(NPR_FRAGMENT).toContain("#define FUR_STRAND 0.5");
+		expect(NPR_FRAGMENT).toContain("strand = texel.rgb;");
 	});
 
 	test("fur without the dye switch, or a dye map on plain cloth, is left alone", () => {

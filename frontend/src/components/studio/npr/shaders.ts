@@ -38,13 +38,20 @@ const BASE_SAMPLE_GLSL = /* glsl */ `
 // Small prints (a strap's lettering) sit a few dozen texels tall and smear
 // at the mip the screen footprint picks; this keeps them legible.
 #define MAP_LOD_BIAS -0.75
+// Dyed fur keeps half of its strand texture under the dye. Against Warfarin
+// Studio, Purrche's white fur is 5 L* light with none of it and 5 L* dark
+// with all of it.
+#define FUR_STRAND 0.5
 vec4 sampleBase(vec2 uv) {
 	vec4 base = vec4(uBaseColor, uOpacity);
+	vec3 strand = vec3(1.0);
 	#ifdef HAS_MAP
-	base *= texture2D(uMap, uv, MAP_LOD_BIAS);
+	vec4 texel = texture2D(uMap, uv, MAP_LOD_BIAS);
+	base *= texel;
+	strand = texel.rgb;
 	#endif
 	#ifdef FUR_DYE
-	base.rgb = mix(base.rgb, texture2D(uFurDye, uv).rgb, uFurDyeIntensity);
+	base.rgb = mix(base.rgb, texture2D(uFurDye, uv).rgb * mix(vec3(1.0), strand, FUR_STRAND), uFurDyeIntensity);
 	#endif
 	#ifdef EXTRA_ALPHA
 	// Fur cards: the strands are cut from a mask laid out on the second UV set.
