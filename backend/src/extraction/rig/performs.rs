@@ -169,6 +169,22 @@ fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
     let Some(list) = config.get("effects").and_then(Value::as_array) else {
         return Vec::new();
     };
+    // A delay counts from its phase's start, and only the first phase starts with the
+    // clip: effects spread over phases (generic performs with a start, a loop and an end
+    // animation; no character's own) cannot be put on one clip's time.
+    let is_play = |a: &Value| a.get("$type").and_then(Value::as_str) == Some("EffectPlayActData");
+    let phases = PHASES
+        .iter()
+        .filter(|p| {
+            config
+                .get(**p)
+                .and_then(Value::as_array)
+                .is_some_and(|list| list.iter().any(is_play))
+        })
+        .count();
+    if phases > 1 {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for (i, entry) in list.iter().enumerate() {
         let Some(prefab) = entry
@@ -184,9 +200,11 @@ fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
             .copied()
             .filter(|a| a.get("$type").and_then(Value::as_str) == Some("EffectPlayActData"))
             .filter(|a| usize::try_from(int(a, "actorIndex")).ok() == Some(i))
-            // An action an animation event starts has no time of its own: a hide read at
-            // its delay (zero) would close the effect before it opened.
-            .filter(|a| shows(a) || !on_event(a))
+            // An action an animation event starts has no time of its own. A hide read at its
+            // delay (zero) would close the effect before it opened, and a show would play at
+            // the clip's start; a show that carries a delay beside its event keeps it (the
+            // game's own configs time those to where the event falls).
+            .filter(|a| !on_event(a) || (shows(a) && num(a, "delay") > 0.0))
             .collect();
         // Where it rides is the earliest show's, whatever order the list is in.
         let Some(first) = mine
@@ -243,7 +261,7 @@ fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
         });
         out.push(Effect {
             prefab: prefab.to_string(),
-            plays: open_windows(windows, &hides),
+            plays: play_windows(windows, &hides),
             on,
             mount: int(first, "mountPoint"),
             turns: first.get("notRotFollow").and_then(Value::as_bool) != Some(true),
@@ -252,6 +270,23 @@ fn effects(config: &Value, actions: &[&Value]) -> Vec<Effect> {
     }
     out.retain(|e| !e.plays.is_empty());
     out
+}
+
+/// The times an effect plays, from its shows `(from, to)`: every show is a play of its own
+/// (two may overlap, and the later one starts the effect again), ended early by the first
+/// hide at or after it.
+fn play_windows(mut windows: Vec<(f64, f64)>, hides: &[f64]) -> Vec<(f64, f64)> {
+    for w in &mut windows {
+        for &h in hides {
+            if h >= w.0 {
+                w.1 = w.1.min(h);
+            }
+        }
+    }
+    windows.retain(|w| w.1 > w.0);
+    windows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    windows.dedup();
+    windows
 }
 
 /// The times an object is out, from its show windows `(from, to)`: while any window is open
@@ -612,6 +647,70 @@ mod tests {
         let p = parse("X_Snapshot_m_1", &config).unwrap();
         assert_eq!(p.effects[0].mount, 62);
         assert_eq!(p.effects[0].plays, vec![(1.0, 2.0), (5.0, 6.0)]);
+    }
+
+    #[test]
+    fn every_show_of_an_effect_is_a_play_of_its_own() {
+        let act = |delay: f64, lasts: f64, show: bool| {
+            json!({"$type": "EffectPlayActData", "actorIndex": 0, "attachedActorType": 1,
+                "delay": delay, "duration": lasts, "show": show, "mountPoint": 0})
+        };
+        let plays = |actions: Vec<Value>| {
+            let config = json!({"effects": [{"effectPath": "P_fx_a"}], "endActions": actions});
+            parse("X_Snapshot_m_1", &config).unwrap().effects[0]
+                .plays
+                .clone()
+        };
+        // Open-ended shows overlap for good; the second still starts the effect again.
+        assert_eq!(
+            plays(vec![act(1.0, -1.0, true), act(5.0, -1.0, true)]),
+            vec![(1.0, f64::INFINITY), (5.0, f64::INFINITY)]
+        );
+        assert_eq!(
+            plays(vec![act(0.0, 2.0, true), act(1.0, 2.0, true)]),
+            vec![(0.0, 2.0), (1.0, 3.0)]
+        );
+        // A hide ends what was showing, not what shows after it.
+        assert_eq!(
+            plays(vec![
+                act(0.0, -1.0, true),
+                act(2.0, -1.0, false),
+                act(3.0, -1.0, true)
+            ]),
+            vec![(0.0, 2.0), (3.0, f64::INFINITY)]
+        );
+    }
+
+    #[test]
+    fn an_effect_an_event_shows_plays_only_at_a_time_its_config_gives() {
+        let show = |actor: i64, delay: f64| {
+            json!({"$type": "EffectPlayActData", "actorIndex": actor, "attachedActorType": 1,
+                "delay": delay, "duration": -1.0, "show": true, "mountPoint": 0,
+                "useEvent": true, "eventId": "HorseBreak"})
+        };
+        let config = json!({
+            "effects": [{"effectPath": "P_fx_timed"}, {"effectPath": "P_fx_untimed"}],
+            "endActions": [show(0, 3.5), show(1, 0.0)],
+        });
+        let p = parse("X_SpdashL", &config).unwrap();
+        assert_eq!(p.effects.len(), 1);
+        assert_eq!(p.effects[0].prefab, "P_fx_timed");
+        assert_eq!(p.effects[0].plays, vec![(3.5, f64::INFINITY)]);
+    }
+
+    #[test]
+    fn effects_spread_over_phases_are_not_put_on_one_clip() {
+        let show = |delay: f64| {
+            json!({"$type": "EffectPlayActData", "actorIndex": 0, "attachedActorType": 1,
+                "delay": delay, "duration": -1.0, "show": true, "mountPoint": 0})
+        };
+        let config = json!({
+            "effects": [{"effectPath": "P_fx_a"}],
+            "startActions": [show(1.0)],
+            "endActions": [json!({"$type": "EffectPlayActData", "actorIndex": 0,
+                "attachedActorType": 1, "delay": 0.0, "show": false})],
+        });
+        assert!(parse("Fix_long", &config).is_none());
     }
 
     #[test]

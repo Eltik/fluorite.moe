@@ -20,6 +20,7 @@ use super::store::CabSource;
 const CLASS_PARTICLE_SYSTEM: i32 = 198;
 const CLASS_PARTICLE_RENDERER: i32 = 199;
 const CLASS_MATERIAL: i32 = 21;
+const CLASS_MONO_BEHAVIOUR: i32 = 114;
 
 /// Version of the `effect` data, for the player to refuse what it does not know.
 pub const FORMAT: u32 = 1;
@@ -66,7 +67,27 @@ struct Walk<'a, 'b> {
     materials: Vec<Value>,
     material_of: HashMap<ObjRef, usize>,
     mesh_of: HashMap<ObjRef, Option<usize>>,
+    /// The effect's own timing, from the component on its root.
+    logic: Option<Value>,
     warnings: &'b mut Vec<String>,
+}
+
+/// The timing an effect's root component (`effectLogicCfg`) gives it: how long after it is
+/// played it starts, how long it then lasts (zero or less: as long as it is played) and
+/// whether it starts over.
+fn logic(behaviour: &Value) -> Option<Value> {
+    let cfg = behaviour.get("effectLogicCfg")?;
+    let num = |k: &str| cfg.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+    let flag = |k: &str| match cfg.get(k) {
+        Some(Value::Bool(b)) => *b,
+        Some(v) => v.as_i64().unwrap_or(0) != 0,
+        None => false,
+    };
+    Some(json!({
+        "delay": num("delay").max(0.0),
+        "duration": num("duration"),
+        "loop": flag("isLoop"),
+    }))
 }
 
 fn xyz(v: Option<&Value>, default: f64) -> [f64; 3] {
@@ -171,6 +192,9 @@ impl Walk<'_, '_> {
             match self.exp.class_of(c) {
                 Some(CLASS_PARTICLE_SYSTEM) => system = Some(c),
                 Some(CLASS_PARTICLE_RENDERER) => renderer = Some(c),
+                Some(CLASS_MONO_BEHAVIOUR) if parent.is_none() && self.logic.is_none() => {
+                    self.logic = self.exp.read(c).and_then(|(_, b)| logic(&b));
+                }
                 _ => {}
             }
         }
@@ -413,6 +437,7 @@ pub fn export(
         materials: Vec::new(),
         material_of: HashMap::new(),
         mesh_of: HashMap::new(),
+        logic: None,
         warnings,
     };
     let top = walk
@@ -437,6 +462,7 @@ pub fn export(
         "effect": {
             "format": FORMAT,
             "name": name,
+            "logic": walk.logic,
             "nodes": walk.nodes,
             "systems": walk.systems,
             "materials": walk.materials,
@@ -462,6 +488,21 @@ fn wrap_modes(settings: Option<&Value>) -> Option<[i64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_effects_own_timing_is_read_from_its_root_component() {
+        let behaviour = json!({"effectLogicCfg": {"delay": 14.5, "duration": 4.8, "isLoop": 0}});
+        assert_eq!(
+            logic(&behaviour),
+            Some(json!({"delay": 14.5, "duration": 4.8, "loop": false}))
+        );
+        let looping = json!({"effectLogicCfg": {"delay": -1.0, "duration": -1.0, "isLoop": true}});
+        assert_eq!(
+            logic(&looping),
+            Some(json!({"delay": 0.0, "duration": -1.0, "loop": true}))
+        );
+        assert_eq!(logic(&json!({"objectMountPoints": {}})), None);
+    }
 
     #[test]
     fn wrap_modes_are_read_along_both_axes_or_not_at_all() {

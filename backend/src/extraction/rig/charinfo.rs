@@ -1806,7 +1806,8 @@ fn attachments(
                 },
             };
             let lower = effect.prefab.to_ascii_lowercase();
-            let file = fx_files.entry(lower.clone()).or_insert_with(|| {
+            // By the file's name: two spellings that come to one name are one file.
+            let file = fx_files.entry(fx_file_name(&lower)).or_insert_with(|| {
                 let (cab, root_go) = ctx
                     .containers
                     .get(&format!("{EFFECTS_DIR}{lower}.prefab"))
