@@ -422,8 +422,8 @@ export class AnimationController {
 
 	/**
 	 * How far over the ground the game would have carried the model by `time`
-	 * of the current clip, as a step in world space; null for a clip without
-	 * root motion. The same whether the clip is shown travelling or in place.
+	 * of the current clip, as a step in world space; null for a clip that
+	 * has no root track. The same whether the clip is shown travelling or in place.
 	 */
 	travelAt(time: number): Vector3 | null {
 		const node = this.current?.entry.rootNode;

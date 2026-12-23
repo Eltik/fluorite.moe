@@ -203,7 +203,9 @@ describe("AnimationController", () => {
 
 	test("travelAt() says how far the game carries the model, in place or not, in world space", async () => {
 		for (const rootMotion of [false, true]) {
-			const { controller, root } = setup(rootMotion);
+			const { controller, root, bone } = setup(rootMotion);
+			// Not the root node's own frame: its size is nothing to the track.
+			bone.scale.setScalar(3);
 			expect(controller.travelAt(1)).toBeNull();
 			await controller.select("a_x_battle_walk");
 			// The clip goes one unit along z over its two seconds.
