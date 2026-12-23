@@ -392,7 +392,10 @@ export function createNprMaterial(
 		side: s.side,
 		transparent,
 		depthTest: s.depthTest,
-		depthWrite: premulBlend ? f("_ZWrite", 1) !== 0 : s.depthWrite,
+		// A blended surface writes depth when the game's material does. Without
+		// it the far side of Minghe's sleeve draws over the near side in patches.
+		depthWrite:
+			f("_SurfaceType", 0) === 1 ? f("_ZWrite", 1) !== 0 : s.depthWrite,
 	});
 	if (premulBlend) {
 		material.blending = CustomBlending;

@@ -519,3 +519,25 @@ describe("cast shadows", () => {
 		expect(NPR_FRAGMENT).toContain("uShadowOn < 0.5 || uShadowReceive < 0.5");
 	});
 });
+
+describe("a blended surface", () => {
+	const blended = (zWrite: number) => {
+		const source = gameMaterial(
+			{ _SurfaceType: 1, _SrcBlend: 5, _DstBlend: 10, _ZWrite: zWrite },
+			[],
+		);
+		source.transparent = true;
+		source.depthWrite = false;
+		return build(source, "cloth");
+	};
+
+	test("writes depth when the game's material does", () => {
+		expect(blended(1).depthWrite).toBe(true);
+		expect(blended(0).depthWrite).toBe(false);
+	});
+
+	test("an opaque surface keeps what the model says", () => {
+		const source = gameMaterial({ _ZWrite: 0 }, []);
+		expect(build(source, "cloth").depthWrite).toBe(true);
+	});
+});
