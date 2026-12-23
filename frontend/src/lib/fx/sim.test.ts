@@ -646,6 +646,7 @@ describe("effect data", () => {
 			colors: {
 				_TintColor: [1, 0.5, 0, 1],
 				_SampleTex1UVSpeed: [0, 0.3, 0, 0],
+				_SampleTex1UVRotateMat: [0, 1, -1, 0],
 			},
 			textures: {
 				_SampleTex0: { texture: 0, name: "d" },
@@ -666,6 +667,7 @@ describe("effect data", () => {
 				slot: "_SampleTex0",
 				use: "disturb",
 				uvSet: 0,
+				rotate: [1, 0, 0, 1],
 				speed: [0, 0, 0, 0],
 				asAlpha: true,
 			},
@@ -673,10 +675,36 @@ describe("effect data", () => {
 				slot: "_SampleTex1",
 				use: "mask",
 				uvSet: 3,
+				rotate: [0, 1, -1, 0],
 				speed: [0, 0.3, 0, 0],
 				asAlpha: false,
 			},
 		]);
+	});
+
+	test("the UV a texture reads is the one its weights name, not the number beside them", () => {
+		const material = (
+			colors: Record<string, [number, number, number, number]>,
+		) =>
+			materialParams({
+				name: "m",
+				shader: "HGRP/Effect/VFXBaseV2",
+				keywords: ["_SAMPLE_TEX0"],
+				queue: 3000,
+				floats: { _MainUVSet: 2, _SampleTex0Use: 3, _SampleTex0UVSet: 3 },
+				colors,
+				textures: { _SampleTex0: { texture: 0, name: "m" } },
+			});
+		const stale = material({
+			_MainTexUVWeights: [1, 0, 0, 0],
+			_SampleTex0UVWeights: [0, 1, 0, 0],
+		});
+		expect(stale.mainUvSet).toBe(0);
+		expect(stale.samples[0].uvSet).toBe(1);
+		const polar = material({ _MainTexUVWeights: [0, 0, 1, 0] });
+		expect(polar.mainUvSet).toBe(2);
+		expect(polar.samples[0].uvSet).toBe(3);
+		expect(material({ _MainTexUVWeights: [0, 0, 0, 0] }).mainUvSet).toBe(0);
 	});
 
 	test("blend and dissolve textures are read with their settings", () => {

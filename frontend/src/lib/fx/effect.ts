@@ -4,7 +4,16 @@
  * called by `components/studio/fx/effects-rig.ts` and `lib/props.ts`. The
  * material half reads the game's effect shader settings by their names.
  */
+import { type EffectAnim, parseAnims } from "@/lib/fx/anim";
 import type { SystemDoc } from "@/lib/fx/sim";
+
+/** A plain mesh an effect node draws, with its renderer's materials. */
+export interface EffectNodeMesh {
+	/** Index among the GLB's `mesh:<i>` nodes. */
+	mesh: number;
+	materials: (number | null)[];
+	enabled: boolean;
+}
 
 export interface EffectNode {
 	name: string;
@@ -13,6 +22,7 @@ export interface EffectNode {
 	t: [number, number, number];
 	r: [number, number, number, number];
 	s: [number, number, number];
+	mesh?: EffectNodeMesh | null;
 }
 
 export interface EffectTexture {
@@ -51,6 +61,8 @@ export interface EffectDoc {
 	nodes: EffectNode[];
 	systems: SystemDoc[];
 	materials: EffectMaterial[];
+	/** The clips it plays over its own nodes. */
+	anims?: EffectAnim[];
 }
 
 /** The effect a GLB's `asset.extras` carries; null when it is not one this player reads. */
@@ -78,6 +90,19 @@ export function parseEffect(json: unknown): EffectDoc | null {
 					}
 				: null,
 		name: typeof effect.name === "string" ? effect.name : "",
+		anims: parseAnims(effect.anims, effect.nodes.length),
+		nodes: effect.nodes.map((node) => {
+			const mesh = node?.mesh;
+			const whole =
+				mesh &&
+				typeof mesh === "object" &&
+				typeof mesh.mesh === "number" &&
+				Array.isArray(mesh.materials);
+			return {
+				...node,
+				mesh: whole ? { ...mesh, enabled: mesh.enabled !== false } : null,
+			};
+		}),
 		// A hole keeps its place (systems name each other by index) as a
 		// system on no node, which nothing simulates.
 		systems: effect.systems.map((system) =>
@@ -262,6 +287,8 @@ export interface SampleParams {
 	use: SampleUse;
 	/** 0 first UV, 1 second UV, 2 polar, 3 screen. */
 	uvSet: number;
+	/** Row-major 2x2 the UV turns by, about its centre. */
+	rotate: [number, number, number, number];
 	/** Scroll a second, and scroll per unit of the particle's custom data. */
 	speed: [number, number, number, number];
 	/** Whether its brightness (not its alpha) is what counts. */
@@ -288,6 +315,17 @@ export interface MaterialParams {
 	disturb: [number, number];
 	/** The colour a blend texture lays over the main one, or null without one. */
 	blendTint: [number, number, number, number] | null;
+	/**
+	 * Light at glancing angles (or, flipped, facing ones): the colour it adds
+	 * and how far it takes the place of the alpha. Null without it.
+	 */
+	fresnel: {
+		color: [number, number, number];
+		power: number;
+		bias: number;
+		flip: boolean;
+		opacity: number;
+	} | null;
 	/** How hard a dissolve texture's edge is and where it starts, or null. */
 	dissolve: { sharp: number; offset: number } | null;
 	samples: SampleParams[];
@@ -311,6 +349,16 @@ const USES_B: SampleUse[] = [
 	"dissolve",
 ];
 
+/**
+ * Which UV a texture reads. The shader weighs the four by a vector; the
+ * number beside it is what the editor last showed and can be stale.
+ */
+function uvSet(weights: number[] | undefined, shown: number): number {
+	if (!weights) return shown;
+	const hot = weights.findIndex((w) => w > 0);
+	return hot < 0 ? 0 : hot;
+}
+
 /** The settings of the game's effect shader this player draws with. */
 export function materialParams(m: EffectMaterial): MaterialParams {
 	const f = (name: string, fallback: number) => m.floats[name] ?? fallback;
@@ -325,7 +373,11 @@ export function materialParams(m: EffectMaterial): MaterialParams {
 		samples.push({
 			slot: `_SampleTex${i}`,
 			use,
-			uvSet: f(`_SampleTex${i}UVSet`, 0),
+			uvSet: uvSet(
+				m.colors[`_SampleTex${i}UVWeights`],
+				f(`_SampleTex${i}UVSet`, 0),
+			),
+			rotate: m.colors[`_SampleTex${i}UVRotateMat`] ?? [1, 0, 0, 1],
 			speed: c(`_SampleTex${i}UVSpeed`),
 			asAlpha: f(`_UseSampleTex${i}AsAlpha`, 1) !== 0,
 		});
@@ -342,7 +394,7 @@ export function materialParams(m: EffectMaterial): MaterialParams {
 		intensity: f("_TintColorIntensity", 1),
 		alpha: f("_TintColorAlpha", 1),
 		mainAsAlpha: f("_UseMainTexAsAlpha", 0) !== 0,
-		mainUvSet: f("_MainUVSet", 0),
+		mainUvSet: uvSet(m.colors._MainTexUVWeights, f("_MainUVSet", 0)),
 		mainSpeed: c("_MainTexUVSpeed"),
 		mainRotate: m.colors._MainTexUVRotateMat ?? [1, 0, 0, 1],
 		disturb: disturbs
@@ -350,6 +402,20 @@ export function materialParams(m: EffectMaterial): MaterialParams {
 			: [0, 0],
 		blendTint:
 			f("_UseBlend", 0) !== 0 ? (m.colors._BlendTint ?? [1, 1, 1, 1]) : null,
+		fresnel:
+			f("_UseFresnel", 0) !== 0 && m.keywords.includes("_USE_FRESNEL")
+				? {
+						color: (m.colors._FresnelColor ?? [1, 1, 1, 1]).slice(0, 3) as [
+							number,
+							number,
+							number,
+						],
+						power: f("_FresnelPower", 1),
+						bias: f("_FresnelBias", 0),
+						flip: f("_FresnelFlip", 0) > 0.5,
+						opacity: f("_FresnelAffectOpacity", 0),
+					}
+				: null,
 		dissolve:
 			f("_UseDissolve", 0) !== 0
 				? {

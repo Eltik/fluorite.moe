@@ -1,0 +1,194 @@
+import { describe, expect, test } from "bun:test";
+import {
+	animAt,
+	type EffectClip,
+	type EffectTrack,
+	ownMaterial,
+	parseAnims,
+	sampleTrack,
+	setProperty,
+} from "@/lib/fx/anim";
+import type { EffectMaterial } from "@/lib/fx/effect";
+
+const track = (over: Partial<EffectTrack>): EffectTrack => ({
+	node: 0,
+	prop: "float",
+	name: "",
+	channel: 0,
+	values: [0],
+	...over,
+});
+const clip = (samples: number, tracks: EffectTrack[] = []): EffectClip => ({
+	rate: 2,
+	samples,
+	tracks,
+});
+const material = (): EffectMaterial => ({
+	name: "m",
+	shader: "s",
+	keywords: [],
+	queue: 3000,
+	floats: { _TintColorAlpha: 1 },
+	colors: { _BlendTint: [1, 2, 3, 4] },
+	textures: { _BlendTex: { texture: 0, name: "b" } },
+});
+
+describe("effect clips, reading", () => {
+	test("a clip keeps the tracks that are whole and drops the rest", () => {
+		const anims = parseAnims(
+			[
+				{
+					node: 1,
+					start: {
+						rate: 30,
+						samples: 2,
+						tracks: [
+							{ node: 1, prop: "t", values: [0, 0, 0, 1, 1, 1] },
+							{ node: 0, prop: "float", name: "_A", values: [0.5] },
+							{ node: 1, prop: "vector", name: "_C", channel: 3, values: [1] },
+							{ node: 2, prop: "t", values: [0, 0, 0] },
+							{ node: 1, prop: "t", values: [0, 0, 0, 1] },
+							{ node: 1, prop: "spin", values: [0] },
+							{ node: 1, prop: "s", values: [1, 1, Number.NaN] },
+							{ node: 1, prop: "float", values: "no" },
+							null,
+						],
+					},
+				},
+				{ node: 0, start: { rate: 0, samples: 2, tracks: [] } },
+				{ node: 0, start: { rate: 30, samples: 0, tracks: [] } },
+				"no",
+			],
+			2,
+		);
+		expect(anims).toHaveLength(1);
+		expect(anims[0].node).toBe(1);
+		expect(anims[0].loop).toBeNull();
+		expect(anims[0].start?.tracks).toEqual([
+			track({ node: 1, prop: "t", values: [0, 0, 0, 1, 1, 1] }),
+			track({ node: 0, name: "_A", values: [0.5] }),
+			track({ node: 1, prop: "vector", name: "_C", channel: 3, values: [1] }),
+		]);
+		expect(parseAnims(undefined, 2)).toEqual([]);
+	});
+});
+
+describe("effect clips, time", () => {
+	const start = clip(3);
+	const loop = clip(5);
+
+	test("a start clip plays once and holds its last frame", () => {
+		const anim = { node: 0, start, loop: null };
+		expect(animAt(anim, 0.25)).toEqual({ clip: start, time: 0.25 });
+		expect(animAt(anim, 7)).toEqual({ clip: start, time: 1 });
+		expect(animAt(anim, -3)).toEqual({ clip: start, time: 0 });
+	});
+
+	test("a loop clip follows the start clip and goes round", () => {
+		const anim = { node: 0, start, loop };
+		expect(animAt(anim, 0.5)).toEqual({ clip: start, time: 0.5 });
+		expect(animAt(anim, 1.5)).toEqual({ clip: loop, time: 0.5 });
+		expect(animAt(anim, 1 + 2 + 0.5)).toEqual({ clip: loop, time: 0.5 });
+		expect(animAt({ node: 0, start: null, loop }, 4.5)).toEqual({
+			clip: loop,
+			time: 0.5,
+		});
+		// A loop of one sample has no length to go round.
+		expect(animAt({ node: 0, start: null, loop: clip(1) }, 9)?.time).toBe(0);
+		expect(animAt({ node: 0, start: null, loop: null }, 1)).toBeNull();
+	});
+});
+
+describe("effect clips, values", () => {
+	test("a value lies between the two samples around the time and holds at the ends", () => {
+		const out: number[] = [];
+		const c = clip(3);
+		const t = track({ prop: "t", values: [0, 0, 0, 2, 4, 6, 2, 4, 8] });
+		sampleTrack(t, c, 0.25, out);
+		expect(out).toEqual([1, 2, 3]);
+		sampleTrack(t, c, 0.75, out);
+		expect(out).toEqual([2, 4, 7]);
+		sampleTrack(t, c, 99, out);
+		expect(out).toEqual([2, 4, 8]);
+		sampleTrack(t, c, -1, out);
+		expect(out).toEqual([0, 0, 0]);
+	});
+
+	test("a track of one sample is that sample at any time", () => {
+		const out: number[] = [];
+		sampleTrack(track({ prop: "s", values: [2, 3, 4] }), clip(9), 3, out);
+		expect(out).toEqual([2, 3, 4]);
+	});
+
+	test("a switch takes the sample before, it does not fade", () => {
+		const out: number[] = [];
+		const t = track({ prop: "active", values: [1, 0, 1] });
+		sampleTrack(t, clip(3), 0.49, out);
+		expect(out[0]).toBe(1);
+		sampleTrack(t, clip(3), 0.5, out);
+		expect(out[0]).toBe(0);
+	});
+
+	test("a rotation turns the nearer way and stays a unit quaternion", () => {
+		const out: number[] = [];
+		const half = Math.SQRT1_2;
+		// The second sample is the negative of a quarter turn about z: the same turn.
+		const t = track({ prop: "r", values: [0, 0, 0, 1, 0, 0, -half, -half] });
+		sampleTrack(t, clip(2), 0.25, out);
+		expect(Math.hypot(...out)).toBeCloseTo(1, 9);
+		expect(out[2]).toBeCloseTo(Math.sin(Math.PI / 8), 2);
+		expect(out[3]).toBeCloseTo(Math.cos(Math.PI / 8), 2);
+	});
+});
+
+describe("effect clips, material properties", () => {
+	test("a track sets the float, the vector part or the tiling part it names", () => {
+		const m = material();
+		expect(setProperty(m, track({ name: "_TintColorAlpha" }), 0.25)).toBe(true);
+		expect(m.floats._TintColorAlpha).toBe(0.25);
+		expect(
+			setProperty(
+				m,
+				track({ prop: "vector", name: "_BlendTint", channel: 3 }),
+				9,
+			),
+		).toBe(true);
+		expect(m.colors._BlendTint).toEqual([1, 2, 3, 9]);
+		for (const [channel, value] of [5, 6, 7, 8].entries()) {
+			expect(
+				setProperty(
+					m,
+					track({ prop: "tiling", name: "_BlendTex", channel }),
+					value,
+				),
+			).toBe(true);
+		}
+		expect(m.textures._BlendTex.scale).toEqual({ x: 5, y: 6 });
+		expect(m.textures._BlendTex.offset).toEqual({ x: 7, y: 8 });
+	});
+
+	test("what the material does not have is not set", () => {
+		const m = material();
+		expect(setProperty(m, track({ prop: "vector", name: "_No" }), 1)).toBe(
+			false,
+		);
+		expect(setProperty(m, track({ prop: "tiling", name: "_No" }), 1)).toBe(
+			false,
+		);
+		expect(setProperty(m, track({ prop: "t" }), 1)).toBe(false);
+		expect(m).toEqual(material());
+	});
+
+	test("a material of its own does not write through to the file's", () => {
+		const shared = material();
+		shared.textures._BlendTex.scale = { x: 1, y: 1 };
+		const own = ownMaterial(shared);
+		expect(own).toEqual(shared);
+		setProperty(own, track({ name: "_TintColorAlpha" }), 0);
+		setProperty(own, track({ prop: "vector", name: "_BlendTint" }), 0);
+		setProperty(own, track({ prop: "tiling", name: "_BlendTex" }), 0);
+		expect(shared.floats._TintColorAlpha).toBe(1);
+		expect(shared.colors._BlendTint[0]).toBe(1);
+		expect(shared.textures._BlendTex.scale).toEqual({ x: 1, y: 1 });
+	});
+});

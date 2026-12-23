@@ -35,14 +35,23 @@ import {
 	type DrawMode,
 	effectMaterial,
 	type MaterialTextures,
+	refreshMaterial,
 } from "@/components/studio/fx/material";
 import { EFFECT_LAYER, markHelper } from "@/components/studio/helpers";
+import {
+	animAt,
+	type EffectAnim,
+	ownMaterial,
+	sampleTrack,
+	setProperty,
+} from "@/lib/fx/anim";
 import { reach } from "@/lib/fx/curves";
 import {
 	EFFECT_SHADER,
 	type EffectDoc,
 	type EffectLogic,
 	type EffectMaterial,
+	type EffectNode,
 	effectClock,
 	effectTime,
 	type FxPlay,
@@ -266,6 +275,7 @@ function particleMesh(
 				pivot: pivot ? [pivot.x, pivot.y, pivot.z] : [0, 0, 0],
 				vertexColors: Boolean(source?.getAttribute("color")),
 				secondUv: Boolean(source?.getAttribute("uv1")),
+				normals: mode === 4 && Boolean(source?.getAttribute("normal")),
 			},
 		),
 	);
@@ -318,6 +328,46 @@ function trailMesh(
 	return drawn;
 }
 
+/** The plain mesh an effect node draws, or null when it cannot be drawn. */
+function nodeMesh(
+	template: Template,
+	node: EffectNode,
+): { drawn: Mesh<BufferGeometry, ShaderMaterial>; material: number } | null {
+	const index = node.mesh?.materials.find((m) => typeof m === "number");
+	const geometry = node.mesh ? template.meshes.get(node.mesh.mesh) : undefined;
+	if (!geometry || typeof index !== "number") return null;
+	const material = template.doc.materials[index];
+	if (!drawable(material)) return null;
+	const drawn = new Mesh(
+		geometry,
+		effectMaterial(
+			materialParams(material),
+			materialTextures(template, material),
+			{
+				mode: 6,
+				localAligned: false,
+				tiles: [1, 1],
+				lengthScale: 1,
+				velocityScale: 0,
+				pivot: [0, 0, 0],
+				vertexColors: Boolean(geometry.getAttribute("color")),
+				secondUv: Boolean(geometry.getAttribute("uv1")),
+				normals: Boolean(geometry.getAttribute("normal")),
+			},
+		),
+	);
+	const queue = material.queue > 0 ? material.queue : 3000;
+	drawn.renderOrder = 100 + (queue - 3000) / 100;
+	return { drawn, material: index };
+}
+
+/** A material a clip changes: the drawn one and the settings it is rebuilt from. */
+interface Skin {
+	shader: ShaderMaterial;
+	settings: EffectMaterial;
+	stale: boolean;
+}
+
 const PARTICLE_ATTRIBUTES = [
 	"iPos",
 	"iSize",
@@ -349,6 +399,7 @@ export type PoseSampler = (
 /** Emitter positions are kept this many times a second of the clip. */
 export const PATH_RATE = 30;
 
+const sampled = [0, 0, 0, 0];
 const scratch = new Matrix4();
 const inverse = new Matrix4();
 const turn = new Quaternion();
@@ -364,6 +415,14 @@ class Instance {
 	/** Particles that stay in the scene, under the rig's mirrored root. */
 	readonly loose = new Group();
 	private readonly draws: Draw[] = [];
+	private readonly template: Template;
+	private readonly nodes: Object3D[];
+	/** The plain meshes, each with the index of the node that carries it. */
+	private readonly meshes: [Mesh<BufferGeometry, ShaderMaterial>, number][] =
+		[];
+	private readonly anims: EffectAnim[];
+	/** Per node, the materials on it that a clip changes. */
+	private readonly skins = new Map<number, Skin[]>();
 	private readonly sim: EffectSim;
 	private readonly logic: EffectLogic | null;
 	/**
@@ -398,6 +457,8 @@ class Instance {
 		this.mount = mount;
 		this.content = content;
 		this.logic = template.doc.logic ?? null;
+		this.template = template;
+		this.anims = template.doc.anims ?? [];
 		this.holder.name = `fx:${template.doc.name}`;
 		this.holder.scale.set(-1, 1, 1);
 		this.holder.visible = false;
@@ -419,8 +480,11 @@ class Instance {
 			node.position.set(...n.t);
 			node.quaternion.set(...n.r);
 			node.scale.set(...n.s);
+			// Systems on a node that is off are not simulated; its meshes hide with it.
+			node.visible = n.active !== false;
 			return node;
 		});
+		this.nodes = nodes;
 		template.doc.nodes.forEach((n, i) => {
 			(n.parent === null ? placed : (nodes[n.parent] ?? placed)).add(nodes[i]);
 		});
@@ -481,6 +545,43 @@ class Instance {
 				system.VelocityModule?.inWorldSpace === true;
 			this.draws.push({ sim, node, particles, trail, trailData });
 		});
+		const changed = new Set<number>();
+		for (const anim of this.anims) {
+			for (const clip of [anim.start, anim.loop]) {
+				for (const track of clip?.tracks ?? []) {
+					if (track.name) changed.add(track.node);
+				}
+			}
+		}
+		const skin = (node: number, shader: ShaderMaterial, material: number) => {
+			if (!changed.has(node)) return;
+			const list = this.skins.get(node) ?? [];
+			list.push({
+				shader,
+				settings: ownMaterial(template.doc.materials[material]),
+				stale: false,
+			});
+			this.skins.set(node, list);
+		};
+		template.doc.nodes.forEach((n, i) => {
+			const made = nodeMesh(template, n);
+			if (!made) return;
+			const { drawn } = made;
+			drawn.visible = n.mesh?.enabled !== false;
+			drawn.frustumCulled = false;
+			drawn.layers.set(EFFECT_LAYER);
+			markHelper(drawn);
+			nodes[i].add(drawn);
+			this.meshes.push([drawn, i]);
+			skin(i, drawn.material, made.material);
+		});
+		systems.forEach((system, i) => {
+			const drawn = this.draws.find((draw) => draw.sim === sims[i])?.particles;
+			const material = system.renderer?.materials?.[0];
+			if (drawn && typeof material === "number") {
+				skin(system.node, drawn.material, material);
+			}
+		});
 		this.pathed = pathed;
 		this.sim = new EffectSim(this.draws.map((draw) => draw.sim));
 		const n = this.draws.length;
@@ -527,8 +628,62 @@ class Instance {
 		return !this.path.has(tick);
 	}
 
+	/**
+	 * Puts the effect's own nodes and materials where its clips have them
+	 * `time` seconds after it started.
+	 */
+	private animate(time: number): void {
+		for (const anim of this.anims) {
+			const at = animAt(anim, time);
+			if (!at) continue;
+			for (const track of at.clip.tracks) {
+				const node = this.nodes[track.node];
+				if (!node) continue;
+				sampleTrack(track, at.clip, at.time, sampled);
+				switch (track.prop) {
+					case "t":
+						node.position.set(sampled[0], sampled[1], sampled[2]);
+						break;
+					case "r":
+						node.quaternion.set(sampled[0], sampled[1], sampled[2], sampled[3]);
+						break;
+					case "s":
+						node.scale.set(sampled[0], sampled[1], sampled[2]);
+						break;
+					case "active":
+						node.visible = sampled[0] > 0.5;
+						break;
+					case "enabled":
+						for (const [mesh, on] of this.meshes) {
+							if (on === track.node) mesh.visible = sampled[0] > 0.5;
+						}
+						break;
+					default:
+						for (const skin of this.skins.get(track.node) ?? []) {
+							if (setProperty(skin.settings, track, sampled[0])) {
+								skin.stale = true;
+							}
+						}
+				}
+			}
+		}
+		for (const list of this.skins.values()) {
+			for (const skin of list) {
+				if (!skin.stale) continue;
+				skin.stale = false;
+				refreshMaterial(
+					skin.shader,
+					materialParams(skin.settings),
+					materialTextures(this.template, skin.settings),
+				);
+			}
+		}
+	}
+
 	/** Records where every emitter stands, the model being posed at `tick`. */
 	record(tick: number, root: Object3D): void {
+		// The effect's own clips move its emitters too.
+		this.animate(Math.max(0, tick / PATH_RATE - this.started));
 		const at = new Float32Array(this.draws.length * 16);
 		this.stand(root, at);
 		this.path.set(tick, at);
@@ -586,6 +741,10 @@ class Instance {
 		const at = this.at;
 		if (!at) return false;
 		const started = this.started;
+		this.animate(at.time);
+		for (const [mesh] of this.meshes) {
+			mesh.material.uniforms.uTime.value = at.time;
+		}
 		this.stand(root, this.live);
 		this.sim.advance(
 			at.time,
@@ -640,6 +799,8 @@ class Instance {
 				mesh.material.dispose();
 			}
 		}
+		// A plain mesh's geometry is the file's, shared by every instance.
+		for (const [mesh] of this.meshes) mesh.material.dispose();
 	}
 }
 

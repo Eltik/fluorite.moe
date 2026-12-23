@@ -30,8 +30,8 @@ import {
 } from "three";
 import type { MaterialParams } from "@/lib/fx/effect";
 
-/** How a system's particles are laid out; 5 is a trail ribbon. */
-export type DrawMode = 0 | 1 | 2 | 3 | 4 | 5;
+/** How a system's particles are laid out; 5 is a trail ribbon, 6 a plain mesh. */
+export type DrawMode = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface DrawOptions {
 	mode: DrawMode;
@@ -45,6 +45,8 @@ export interface DrawOptions {
 	vertexColors: boolean;
 	/** Whether the geometry carries a second UV set. */
 	secondUv: boolean;
+	/** Whether the geometry carries normals a rim light can read. */
+	normals?: boolean;
 }
 
 type ST = [number, number, number, number];
@@ -69,7 +71,7 @@ uniform vec3 uPivot;
 attribute vec3 aTangent;
 attribute float aSide;
 attribute vec4 aColor;
-#else
+#elif FX_MODE != 6
 attribute vec3 iPos;
 attribute vec3 iSize;
 attribute vec3 iRot;
@@ -89,6 +91,10 @@ varying vec2 vUv;
 varying vec2 vUv2;
 varying vec4 vColor;
 varying vec4 vCustom;
+#ifdef FX_NORMALS
+varying vec3 vNormal;
+varying vec3 vToEye;
+#endif
 
 vec2 turned(vec2 p, float angle) {
 	float c = cos(angle);
@@ -108,6 +114,11 @@ void main() {
 	vColor = aColor;
 	vCustom = vec4(0.0);
 	vUv = uv;
+#elif FX_MODE == 6
+	mv = modelViewMatrix * vec4(position, 1.0);
+	vColor = vec4(1.0);
+	vCustom = vec4(0.0);
+	vUv = uv;
 #else
 	vec2 corner = position.xy + uPivot.xy;
 	vColor = iColor;
@@ -121,6 +132,13 @@ void main() {
 	p.yz = vec2(p.y * cos(iRot.x) - p.z * sin(iRot.x), p.y * sin(iRot.x) + p.z * cos(iRot.x));
 	p.zx = vec2(p.z * cos(iRot.y) - p.x * sin(iRot.y), p.z * sin(iRot.y) + p.x * cos(iRot.y));
 	mv = modelViewMatrix * vec4(iPos + p, 1.0);
+#ifdef FX_NORMALS
+	vec3 n = normal;
+	n.xy = vec2(n.x * cos(iRot.z) - n.y * sin(iRot.z), n.x * sin(iRot.z) + n.y * cos(iRot.z));
+	n.yz = vec2(n.y * cos(iRot.x) - n.z * sin(iRot.x), n.y * sin(iRot.x) + n.z * cos(iRot.x));
+	n.zx = vec2(n.z * cos(iRot.y) - n.x * sin(iRot.y), n.z * sin(iRot.y) + n.x * cos(iRot.y));
+	vNormal = normalMatrix * n;
+#endif
 #elif FX_MODE == 1
 	mv = modelViewMatrix * vec4(iPos, 1.0);
 	vec3 flight = (modelViewMatrix * vec4(iVel, 0.0)).xyz;
@@ -159,6 +177,12 @@ void main() {
 #else
 	vUv2 = vUv;
 #endif
+#ifdef FX_NORMALS
+#if FX_MODE == 6
+	vNormal = normalMatrix * normal;
+#endif
+	vToEye = -mv.xyz;
+#endif
 	gl_Position = projectionMatrix * mv;
 }
 `;
@@ -178,6 +202,7 @@ uniform int uMainUvSet;
 uniform sampler2D uDisturb;
 uniform vec4 uDisturbST;
 uniform vec4 uDisturbSpeed;
+uniform vec4 uDisturbRotate;
 uniform vec2 uDisturbAmount;
 uniform int uDisturbUvSet;
 #endif
@@ -185,6 +210,7 @@ uniform int uDisturbUvSet;
 uniform sampler2D uMask0;
 uniform vec4 uMask0ST;
 uniform vec4 uMask0Speed;
+uniform vec4 uMask0Rotate;
 uniform int uMask0UvSet;
 uniform float uMask0AsAlpha;
 #endif
@@ -192,6 +218,7 @@ uniform float uMask0AsAlpha;
 uniform sampler2D uMask1;
 uniform vec4 uMask1ST;
 uniform vec4 uMask1Speed;
+uniform vec4 uMask1Rotate;
 uniform int uMask1UvSet;
 uniform float uMask1AsAlpha;
 #endif
@@ -199,14 +226,25 @@ uniform float uMask1AsAlpha;
 uniform sampler2D uBlend;
 uniform vec4 uBlendST;
 uniform vec4 uBlendSpeed;
+uniform vec4 uBlendRotate;
 uniform int uBlendUvSet;
 uniform float uBlendAsAlpha;
-uniform vec3 uBlendTint;
+uniform vec4 uBlendTint;
+#endif
+#ifdef FX_FRESNEL
+uniform vec3 uFresnelColor;
+// power, bias, flip, how far it replaces the alpha
+uniform vec4 uFresnel;
+#endif
+#ifdef FX_NORMALS
+varying vec3 vNormal;
+varying vec3 vToEye;
 #endif
 #ifdef FX_DISSOLVE
 uniform sampler2D uDissolve;
 uniform vec4 uDissolveST;
 uniform vec4 uDissolveSpeed;
+uniform vec4 uDissolveRotate;
 uniform int uDissolveUvSet;
 uniform vec2 uDissolveEdge;
 #endif
@@ -231,8 +269,9 @@ vec4 sampleAt(sampler2D map, vec2 uv) {
 	return texture2D(map, vec2(uv.x, 1.0 - uv.y));
 }
 
-vec2 placed(int set, vec4 st, vec4 speed, float custom) {
-	return uvOf(set) * st.xy + st.zw + speed.xy * uTime + speed.zw * custom;
+vec2 placed(int set, vec4 st, vec4 speed, float custom, vec4 rotate) {
+	vec2 c = uvOf(set) * st.xy + st.zw + speed.xy * uTime + speed.zw * custom - 0.5;
+	return vec2(dot(rotate.xy, c), dot(rotate.zw, c)) + 0.5;
 }
 
 void masked(vec4 mask, float asAlpha, inout vec3 rgb, inout float alpha) {
@@ -245,11 +284,9 @@ void masked(vec4 mask, float asAlpha, inout vec3 rgb, inout float alpha) {
 }
 
 void main() {
-	vec2 uv = placed(uMainUvSet, uMainST, uMainSpeed, vCustom.x);
-	vec2 c = uv - 0.5;
-	uv = vec2(dot(uMainRotate.xy, c), dot(uMainRotate.zw, c)) + 0.5;
+	vec2 uv = placed(uMainUvSet, uMainST, uMainSpeed, vCustom.x, uMainRotate);
 #ifdef FX_DISTURB
-	float push = sampleAt(uDisturb, placed(uDisturbUvSet, uDisturbST, uDisturbSpeed, vCustom.w)).r - 0.5;
+	float push = sampleAt(uDisturb, placed(uDisturbUvSet, uDisturbST, uDisturbSpeed, vCustom.w, uDisturbRotate)).r - 0.5;
 	uv += push * uDisturbAmount;
 #endif
 #ifdef FX_HAS_MAIN
@@ -264,21 +301,39 @@ void main() {
 #endif
 	vec3 rgb = base.rgb;
 #ifdef FX_MASK0
-	masked(sampleAt(uMask0, placed(uMask0UvSet, uMask0ST, uMask0Speed, vCustom.y)), uMask0AsAlpha, rgb, alpha);
+	masked(sampleAt(uMask0, placed(uMask0UvSet, uMask0ST, uMask0Speed, vCustom.y, uMask0Rotate)), uMask0AsAlpha, rgb, alpha);
 #endif
 #ifdef FX_MASK1
-	masked(sampleAt(uMask1, placed(uMask1UvSet, uMask1ST, uMask1Speed, vCustom.y)), uMask1AsAlpha, rgb, alpha);
+	masked(sampleAt(uMask1, placed(uMask1UvSet, uMask1ST, uMask1Speed, vCustom.y, uMask1Rotate)), uMask1AsAlpha, rgb, alpha);
 #endif
 	rgb *= uTint.rgb;
 #ifdef FX_BLENDTEX
-	vec4 over = sampleAt(uBlend, placed(uBlendUvSet, uBlendST, uBlendSpeed, 0.0));
-	rgb = mix(rgb, over.rgb * uBlendTint, uBlendAsAlpha > 0.5 ? over.r : over.a);
+	vec4 over = sampleAt(uBlend, placed(uBlendUvSet, uBlendST, uBlendSpeed, 0.0, uBlendRotate));
+	rgb = mix(rgb, over.rgb * uBlendTint.rgb, (uBlendAsAlpha > 0.5 ? over.r : over.a) * uBlendTint.a);
+#endif
+#ifdef FX_FRESNEL
+	// What has no normals of its own (a billboard, a ribbon) faces the view.
+	float facing = 1.0;
+#ifdef FX_NORMALS
+	facing = abs(dot(normalize(vNormal), normalize(vToEye)));
+#endif
+	float rim = clamp(pow(uFresnel.z > 0.5 ? facing : 1.0 - facing, uFresnel.x) + uFresnel.y, 0.0, 1.0);
+	alpha *= mix(1.0, rim, uFresnel.w);
 #endif
 #ifdef FX_DISSOLVE
-	float kept = sampleAt(uDissolve, placed(uDissolveUvSet, uDissolveST, uDissolveSpeed, vCustom.z)).r;
+	float kept = sampleAt(uDissolve, placed(uDissolveUvSet, uDissolveST, uDissolveSpeed, vCustom.z, uDissolveRotate)).r;
+#if FX_MODE == 6
+	// A mesh has no custom data: its clip moves the material's own progress.
+	alpha *= clamp((kept - uDissolveEdge.y) * uDissolveEdge.x, 0.0, 1.0);
+#else
 	alpha *= clamp((kept - vCustom.z) * uDissolveEdge.x, 0.0, 1.0);
 #endif
+#endif
 	rgb *= uIntensity * vColor.rgb;
+#ifdef FX_FRESNEL
+	// A light of its own, not the texture's colour made brighter.
+	rgb += uFresnelColor * rim;
+#endif
 	alpha = clamp(alpha * uTint.a * uAlpha * vColor.a, 0.0, 1.0);
 #if FX_BLEND == 2
 	// A factor the picture is multiplied by, not light: no tone curve, and
@@ -318,6 +373,7 @@ export function effectMaterial(
 	if (draw.localAligned) defines.FX_LOCAL_ALIGNED = "";
 	if (draw.vertexColors) defines.FX_VERTEX_COLORS = "";
 	if (draw.secondUv) defines.FX_SECOND_UV = "";
+	if (draw.normals && params.fresnel) defines.FX_NORMALS = "";
 	if (textures.main) defines.FX_HAS_MAIN = "";
 	if (params.mainAsAlpha) defines.FX_MAIN_AS_ALPHA = "";
 	if (textures.disturb && disturb) defines.FX_DISTURB = "";
@@ -342,20 +398,32 @@ export function effectMaterial(
 			value: new Vector4(...(textures.disturb?.st ?? [1, 1, 0, 0])),
 		},
 		uDisturbSpeed: { value: new Vector4(...(disturb?.speed ?? [0, 0, 0, 0])) },
+		uDisturbRotate: {
+			value: new Vector4(...(disturb?.rotate ?? [1, 0, 0, 1])),
+		},
 		uDisturbAmount: { value: new Vector2(...params.disturb) },
 		uDisturbUvSet: { value: disturb?.uvSet ?? 0 },
 	};
 	const blend = params.samples.find((s) => s.use === "blend");
 	if (textures.blend && blend && params.blendTint) {
-		const [br, bg, bb] = params.blendTint;
+		const [br, bg, bb, ba] = params.blendTint;
 		defines.FX_BLENDTEX = "";
 		uniforms.uBlend = { value: textures.blend.texture };
 		uniforms.uBlendST = { value: new Vector4(...textures.blend.st) };
 		uniforms.uBlendSpeed = { value: new Vector4(...blend.speed) };
+		uniforms.uBlendRotate = { value: new Vector4(...blend.rotate) };
 		uniforms.uBlendUvSet = { value: blend.uvSet };
 		uniforms.uBlendAsAlpha = { value: blend.asAlpha ? 1 : 0 };
 		uniforms.uBlendTint = {
-			value: new Vector3(linear(br), linear(bg), linear(bb)),
+			value: new Vector4(linear(br), linear(bg), linear(bb), ba),
+		};
+	}
+	if (params.fresnel) {
+		const { color, power, bias, flip, opacity } = params.fresnel;
+		defines.FX_FRESNEL = "";
+		uniforms.uFresnelColor = { value: new Vector3(...color) };
+		uniforms.uFresnel = {
+			value: new Vector4(power, bias, flip ? 1 : 0, opacity),
 		};
 	}
 	const dissolve = params.samples.find((s) => s.use === "dissolve");
@@ -364,6 +432,7 @@ export function effectMaterial(
 		uniforms.uDissolve = { value: textures.dissolve.texture };
 		uniforms.uDissolveST = { value: new Vector4(...textures.dissolve.st) };
 		uniforms.uDissolveSpeed = { value: new Vector4(...dissolve.speed) };
+		uniforms.uDissolveRotate = { value: new Vector4(...dissolve.rotate) };
 		uniforms.uDissolveUvSet = { value: dissolve.uvSet };
 		uniforms.uDissolveEdge = {
 			value: new Vector2(params.dissolve.sharp, params.dissolve.offset),
@@ -377,6 +446,7 @@ export function effectMaterial(
 		uniforms[`uMask${slot}`] = { value: loaded.texture };
 		uniforms[`uMask${slot}ST`] = { value: new Vector4(...loaded.st) };
 		uniforms[`uMask${slot}Speed`] = { value: new Vector4(...mask.speed) };
+		uniforms[`uMask${slot}Rotate`] = { value: new Vector4(...mask.rotate) };
 		uniforms[`uMask${slot}UvSet`] = { value: mask.uvSet };
 		uniforms[`uMask${slot}AsAlpha`] = { value: mask.asAlpha ? 1 : 0 };
 		slot++;
@@ -393,7 +463,7 @@ export function effectMaterial(
 		// Only a mesh has sides of its own: a billboard or a ribbon is built
 		// facing the view, and culling one would hide it whole.
 		side:
-			draw.mode !== 4
+			draw.mode !== 4 && draw.mode !== 6
 				? DoubleSide
 				: params.cull === 1
 					? BackSide
@@ -408,4 +478,40 @@ export function effectMaterial(
 		renderer.getDrawingBufferSize(material.uniforms.uResolution.value);
 	};
 	return material;
+}
+
+/**
+ * Brings a material up to settings a clip has changed: the numbers only,
+ * what it draws with (its textures, its blend mode) stays as built.
+ */
+export function refreshMaterial(
+	material: ShaderMaterial,
+	params: MaterialParams,
+	textures: MaterialTextures,
+): void {
+	const u = material.uniforms;
+	const [r, g, b, a] = params.tint;
+	u.uTint.value.set(linear(r), linear(g), linear(b), a);
+	u.uIntensity.value = params.intensity;
+	u.uAlpha.value = params.alpha;
+	u.uMainST.value.set(...textures.mainST);
+	u.uMainSpeed.value.set(...params.mainSpeed);
+	u.uDisturbAmount.value.set(...params.disturb);
+	if (textures.disturb) u.uDisturbST.value.set(...textures.disturb.st);
+	if (u.uBlendTint && params.blendTint) {
+		const [br, bg, bb, ba] = params.blendTint;
+		u.uBlendTint.value.set(linear(br), linear(bg), linear(bb), ba);
+	}
+	if (u.uBlendST && textures.blend) u.uBlendST.value.set(...textures.blend.st);
+	if (u.uFresnel && params.fresnel) {
+		const { color, power, bias, flip, opacity } = params.fresnel;
+		u.uFresnelColor.value.set(...color);
+		u.uFresnel.value.set(power, bias, flip ? 1 : 0, opacity);
+	}
+	if (u.uDissolveEdge && params.dissolve) {
+		u.uDissolveEdge.value.set(params.dissolve.sharp, params.dissolve.offset);
+	}
+	if (u.uDissolveST && textures.dissolve) {
+		u.uDissolveST.value.set(...textures.dissolve.st);
+	}
 }

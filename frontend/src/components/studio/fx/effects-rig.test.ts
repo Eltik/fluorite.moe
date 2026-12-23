@@ -1,12 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { Group, Object3D } from "three";
+import {
+	BufferAttribute,
+	BufferGeometry,
+	Group,
+	type Mesh,
+	Object3D,
+	type ShaderMaterial,
+	Texture,
+} from "three";
 import {
 	EffectsRig,
 	type PoseSampler,
 	type Template,
 } from "@/components/studio/fx/effects-rig";
+import type { EffectAnim } from "@/lib/fx/anim";
 import type { Curve, MinMaxCurve, MinMaxGradient } from "@/lib/fx/curves";
-import type { EffectLogic, EffectNode, FxPlay } from "@/lib/fx/effect";
+import type {
+	EffectLogic,
+	EffectMaterial,
+	EffectNode,
+	FxPlay,
+} from "@/lib/fx/effect";
 import type { ParticleSim, SystemDoc } from "@/lib/fx/sim";
 
 const flat: Curve = { m_Curve: [] };
@@ -345,5 +359,185 @@ describe("effects rig, failure and memory", () => {
 		expect(run.update(Number.POSITIVE_INFINITY)).toBe(false);
 		expect(run.update(Number.NaN)).toBe(false);
 		expect(run.rig.simsOf("clip")[0][0].count).toBe(10);
+	});
+});
+
+describe("effects rig, an effect's own meshes and clips", () => {
+	const panelMaterial: EffectMaterial = {
+		name: "m",
+		shader: "HGRP/Effect/VFXBaseV2",
+		keywords: [],
+		queue: 3000,
+		floats: { _TintColorAlpha: 1 },
+		colors: {},
+		textures: { _MainTex: { texture: 0, name: "t" } },
+	};
+	const still: Pose = () => {};
+	const moved: EffectAnim = {
+		node: 0,
+		start: {
+			rate: 1,
+			samples: 3,
+			tracks: [
+				{
+					node: 1,
+					prop: "t",
+					name: "",
+					channel: 0,
+					values: [0, 0, 0, 4, 0, 0, 4, 0, 0],
+				},
+				{ node: 1, prop: "active", name: "", channel: 0, values: [1, 1, 0] },
+				{
+					node: 1,
+					prop: "float",
+					name: "_TintColorAlpha",
+					channel: 0,
+					values: [1, 0.5, 0],
+				},
+			],
+		},
+		loop: null,
+	};
+
+	function panel(anims: EffectAnim[], material = panelMaterial): Template {
+		const geometry = new BufferGeometry();
+		geometry.setAttribute(
+			"position",
+			new BufferAttribute(new Float32Array(9), 3),
+		);
+		return {
+			doc: {
+				format: 1,
+				name: "t",
+				logic: null,
+				nodes: [
+					node,
+					{
+						...node,
+						name: "panel",
+						parent: 0,
+						mesh: { mesh: 0, materials: [0], enabled: true },
+					},
+				],
+				systems: [],
+				materials: [material],
+				anims,
+			},
+			textures: new Map([
+				["0", new Texture()],
+				["0:srgb", new Texture()],
+			]),
+			meshes: new Map([[0, geometry]]),
+		};
+	}
+	const drawn = (root: Object3D) => {
+		const out: Mesh<BufferGeometry, ShaderMaterial>[] = [];
+		root.traverse((o) => {
+			const mesh = o as Mesh<BufferGeometry, ShaderMaterial>;
+			if (mesh.isMesh && mesh.material.defines?.FX_MODE === 6) out.push(mesh);
+		});
+		return out;
+	};
+
+	test("a mesh node is drawn under its node, and a clip moves it, fades it and hides it", () => {
+		const { mount, update } = stage([{ template: panel([moved]) }], still);
+		update(0.5);
+		const [mesh] = drawn(mount);
+		expect(mesh.parent?.name).toBe("panel");
+		expect(mesh.parent?.position.x).toBeCloseTo(2, 9);
+		expect(mesh.parent?.visible).toBe(true);
+		expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(0.75, 9);
+		update(1.5);
+		expect(mesh.parent?.position.x).toBeCloseTo(4, 9);
+		expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(0.25, 9);
+		update(2);
+		expect(mesh.parent?.visible).toBe(false);
+		// Going back gives what playing gave.
+		update(0.5);
+		expect(mesh.parent?.position.x).toBeCloseTo(2, 9);
+		expect(mesh.parent?.visible).toBe(true);
+		expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(0.75, 9);
+	});
+
+	test("two plays of one effect do not share the material a clip changes", () => {
+		const shared = panel([moved]);
+		const { mount, update } = stage(
+			[
+				{
+					template: shared,
+					plays: [
+						[0, null],
+						[1, null],
+					],
+				},
+			],
+			still,
+		);
+		update(1.5);
+		const alphas = drawn(mount).map(
+			(mesh) => mesh.material.uniforms.uAlpha.value,
+		);
+		expect(alphas).toHaveLength(2);
+		expect(alphas[0]).toBeCloseTo(0.25, 9);
+		expect(alphas[1]).toBeCloseTo(0.75, 9);
+		expect(shared.doc.materials[0].floats._TintColorAlpha).toBe(1);
+	});
+
+	test("a mesh whose material this player cannot draw, or whose data is missing, is left out", () => {
+		const other = stage(
+			[{ template: panel([], { ...panelMaterial, shader: "HGRP/Lit" }) }],
+			still,
+		);
+		other.update(0.5);
+		expect(drawn(other.mount)).toHaveLength(0);
+		const unloaded = panel([]);
+		unloaded.meshes.clear();
+		const missing = stage([{ template: unloaded }], still);
+		missing.update(0.5);
+		expect(drawn(missing.mount)).toHaveLength(0);
+	});
+
+	test("an emitter a clip moves leaves its particles along the clip's path, sought or played", () => {
+		const emitter: EffectAnim = {
+			node: 0,
+			start: {
+				rate: 1,
+				samples: 3,
+				tracks: [
+					{
+						node: 1,
+						prop: "t",
+						name: "",
+						channel: 0,
+						values: [0, 0, 0, 4, 0, 0, 4, 6, 0],
+					},
+				],
+			},
+			loop: null,
+		};
+		const moving = () => {
+			const t = template(
+				[
+					system(
+						{ node: 1, moveWithTransform: 1 },
+						{ startSpeed: constant(0) },
+					),
+				],
+				null,
+				[node, { ...node, name: "emitter", parent: 0 }],
+			);
+			t.doc.anims = [emitter];
+			return t;
+		};
+		const played = stage([{ template: moving() }], still);
+		played.play(1.75);
+		const sought = stage([{ template: moving() }], still);
+		sought.update(1.75);
+		const a = state(played.rig.simsOf("clip"));
+		expect(state(sought.rig.simsOf("clip"))).toEqual(a);
+		const xs = a[0][0].pos.filter((_, i) => i % 3 === 0);
+		const ys = a[0][0].pos.filter((_, i) => i % 3 === 1);
+		expect(Math.min(...xs)).toBeGreaterThan(2.5);
+		expect(Math.max(...ys)).toBeGreaterThan(3);
 	});
 });
