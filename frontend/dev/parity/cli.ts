@@ -17,10 +17,11 @@
  *                              published one, to test an export before it ships
  *          --scale <1|2>       device pixels per CSS pixel on both sides; 2 scores
  *                              small parts (eyes) on four times the pixels
- *          --backdrop <#rrggbb> shoot our page once more on this colour, as
- *                              ours-backdrop.png: light that adds to what is
- *                              behind it reads on a mid grey as on neither
- *                              white nor black
+ *          --backdrop <#rrggbb|stage-light|stage-dark>
+ *                              shoot our page once more on this colour or
+ *                              stage, as ours-backdrop.png: light that adds to
+ *                              what is behind it reads on a mid grey as on
+ *                              neither white nor black
  *          --tweak <file.js>   run this script in our page before each shot, to
  *                              try a change without rebuilding (dev builds expose
  *                              the character as window.__studioModel)

@@ -33,7 +33,7 @@ bun run parity                 # capture both sides, then diff
 | `--files` | none | A local models folder (an exporter's `--output`): any published model file that also exists in it, at the same path, is served from it to our page. Tests a whole export (props, clips, lights) before it ships |
 | `--model` | none | A local `.glb` served to our page in place of the character's published model, to test an export before it ships |
 | `--scale` | `1` | Device pixels per CSS pixel on both sides (1 or 2; our canvas caps its own pixel ratio at 2). At 2 a small part such as an iris is scored on four times the pixels, in the same framing |
-| `--backdrop` | none | A colour (`#rrggbb`) our page is shot on once more, written as `ours-backdrop.png`. An effect that adds its light to what is behind it clips on a mid grey as it does on neither white nor black, so a composite of the pair understates it there |
+| `--backdrop` | none | A colour (`#rrggbb`) or one of the Studio's stages (`stage-light`, `stage-dark`) our page is shot on once more, written as `ours-backdrop.png`. A stage is drawn inside the canvas, so effects meet it there and not the page behind. An effect that adds its light to what is behind it clips on a mid grey as it does on neither white nor black, so a composite of the pair understates it there |
 | `--tweak` | none | A `.js` file run in our page before each shot, to try a change without rebuilding. Dev builds expose the character as `window.__studioModel`; a frame is drawn after the script |
 
 A normal loop while working on the renderer: capture both once, then

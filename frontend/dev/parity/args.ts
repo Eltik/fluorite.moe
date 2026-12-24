@@ -24,9 +24,11 @@ export interface Options {
 	/** Device pixels per CSS pixel of both shots: 2 scores small parts on four times the pixels. */
 	scale: number;
 	/**
-	 * A colour our page is shot on once more, as `ours-backdrop.png`: light
-	 * that adds to what is behind it clips on a mid grey as on neither white
-	 * nor black, so the pair cannot stand in for it.
+	 * A colour, or one of the Studio's two stages, our page is shot on once
+	 * more, as `ours-backdrop.png`: light that adds to what is behind it
+	 * clips on a mid grey as on neither white nor black, so the pair cannot
+	 * stand in for it; and a stage is drawn in the canvas, where the page's
+	 * own colour is behind it.
 	 */
 	backdrop: string | null;
 }
@@ -50,6 +52,7 @@ type Flag = (typeof FLAGS)[number];
 
 // Our canvas caps its pixel ratio at 2, so a 3x shot of it would be upscaled.
 const SCALES: readonly number[] = [1, 2];
+const STAGES: readonly string[] = ["stage-light", "stage-dark"];
 
 const COMMANDS = ["run", "capture", "diff"] as const;
 
@@ -94,8 +97,14 @@ export function parseArgs(argv: string[]): Options {
 		);
 	}
 	const backdrop = flags.get("backdrop") ?? null;
-	if (backdrop !== null && !/^#[0-9a-f]{6}$/i.test(backdrop)) {
-		throw new Error(`--backdrop takes a colour as #rrggbb, got "${backdrop}"`);
+	if (
+		backdrop !== null &&
+		!/^#[0-9a-f]{6}$/i.test(backdrop) &&
+		!STAGES.includes(backdrop)
+	) {
+		throw new Error(
+			`--backdrop takes a colour as #rrggbb or ${STAGES.join(", ")}, got "${backdrop}"`,
+		);
 	}
 	const resolved = command ?? "run";
 	if (resolved === "capture" && flags.has("max-delta-e")) {

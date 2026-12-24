@@ -28,9 +28,12 @@ describe("parseArgs", () => {
 		});
 	});
 
-	test("takes a backdrop colour for one more shot of ours, and only a colour", () => {
+	test("takes a backdrop colour or stage for one more shot of ours, and nothing else", () => {
 		expect(parseArgs(["capture", "--backdrop", "#B2b2b2"]).backdrop).toBe(
 			"#B2b2b2",
+		);
+		expect(parseArgs(["capture", "--backdrop", "stage-light"]).backdrop).toBe(
+			"stage-light",
 		);
 		expect(() => parseArgs(["--backdrop", "grey"])).toThrow(/#rrggbb/);
 		expect(() => parseArgs(["--backdrop", "#fff"])).toThrow(/#rrggbb/);
