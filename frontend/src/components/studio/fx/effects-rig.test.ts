@@ -820,6 +820,48 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(source.indexOf("alpha *= mix(1.0, rim", thin + 1)).toBe(-1);
 	});
 
+	test("a light brighter than the screen spends the excess as weight, where a low alpha used to lose it", () => {
+		const { mount, update } = stage([{ template: panel([]) }], still);
+		update(0);
+		const source: string = drawn(mount)[0].material.fragmentShader;
+		const peak = source.indexOf(
+			"float peak = max(1.0, max(rgb.r, max(rgb.g, rgb.b)));",
+		);
+		const shown = source.indexOf(
+			"gl_FragColor = vec4(weight <= 1.0 ? rgb / peak : rgb * alpha, 1.0);",
+		);
+		const curve = source.indexOf("#include <tonemapping_fragment>", shown);
+		const weighted = source.indexOf("gl_FragColor.rgb *= min(weight, 1.0);");
+		expect(peak).toBeGreaterThan(-1);
+		expect(source).toContain("float weight = peak * alpha;");
+		expect(shown).toBeGreaterThan(peak);
+		expect(curve).toBeGreaterThan(shown);
+		expect(weighted).toBeGreaterThan(curve);
+		expect(source).not.toContain("gl_FragColor.rgb *= alpha;");
+		// What covers the picture behind is still the alpha alone.
+		expect(source).toContain("gl_FragColor.a = alpha;");
+	});
+
+	test("a blend texture lays over by its brightness times its alpha, so a grey opaque one does not replace the colour", () => {
+		const blended: EffectMaterial = {
+			...panelMaterial,
+			keywords: ["_SAMPLE_TEX0"],
+			floats: { _SampleTex0Use: 4, _UseBlend: 1 },
+			colors: { _BlendTint: [1, 1, 1, 1] },
+			textures: {
+				_MainTex: { texture: 0, name: "t" },
+				_SampleTex0: { texture: 0, name: "over" },
+			},
+		};
+		const { mount, update } = stage([{ template: panel([], blended) }], still);
+		update(0);
+		const material = drawn(mount)[0].material;
+		expect(material.defines.FX_BLENDTEX).toBe("");
+		expect(material.fragmentShader).toContain(
+			"rgb = mix(rgb, over.rgb * uBlendTint.rgb, over.r * over.a * uBlendTint.a);",
+		);
+	});
+
 	test("a mesh keeps the clock of its effect, its renderer's switch, and gives its material back", () => {
 		const off = panel([]);
 		off.doc.nodes[1] = {
@@ -1355,7 +1397,9 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		const u = drawn(mount)[0].material.uniforms;
 		expect([u.uMainUvSet.value, u.uMask0UvSet.value]).toEqual([1, 2]);
 		expect(u.uMask0AsAlpha.value).toBe(0);
-		expect(u.uFresnelColor.value.y).toBe(4);
+		// The game marks the colour as gamma: 4 there is 4^2.2 in light.
+		expect(before.uFresnelColor.value.y).toBe(1);
+		expect(u.uFresnelColor.value.y).toBeCloseTo(4 ** 2.2, 5);
 	});
 
 	test("an effect starts its own delay after its window does: the clip is that far along", () => {

@@ -6,14 +6,19 @@
  * texture, a dissolve texture, the three blend modes. Which custom-data
  * component moves which texture is read off how the game's effects pair
  * them: x the main texture, y the masks, z the dissolve (and how far it has
- * eaten in), w the disturb. Two formulas are not in the data and are chosen
- * by how reference renders of the same clips look: the blend texture lays
- * over the main colour by its own alpha, and the dissolve keeps what its
- * texture has above the progress, with the edge the material gives (its
- * schedule offset is not used). The fresnel rim thins the alpha after it is
- * clamped: a material whose alpha multiplier is far above one (a water
- * ball at ten) is a rim in the reference renders, not a filled disc. Not
- * covered: soft blending against the scene depth, vertex offset.
+ * eaten in), w the disturb. Three formulas are not in the data and are
+ * chosen by how reference renders of the same clips look. The blend texture
+ * lays over the main colour by its brightness times its alpha: most are
+ * grey and opaque, and by alpha alone they would replace the main colour
+ * whole. The dissolve keeps what its texture has above the progress, with
+ * the edge the material gives (its schedule offset is not used). The
+ * fresnel rim thins the alpha after it is clamped: a material whose alpha
+ * multiplier is far above one (a water ball at ten) is a rim in the
+ * reference renders, not a filled disc. Colours the shader marks as gamma
+ * (tint, blend tint, fresnel) are raised to linear, above one included.
+ * Light brighter than the screen can show is not lost where the alpha is
+ * low: see the end of the fragment shader. Not covered: soft blending
+ * against the scene depth, vertex offset.
  */
 import {
 	BackSide,
@@ -252,7 +257,6 @@ uniform vec4 uBlendST;
 uniform vec4 uBlendSpeed;
 uniform vec4 uBlendRotate;
 uniform int uBlendUvSet;
-uniform float uBlendAsAlpha;
 uniform vec4 uBlendTint;
 #endif
 #ifdef FX_FRESNEL
@@ -333,7 +337,7 @@ void main() {
 	rgb *= uTint.rgb;
 #ifdef FX_BLENDTEX
 	vec4 over = sampleAt(uBlend, placed(uBlendUvSet, uBlendST, uBlendSpeed, 0.0, uBlendRotate));
-	rgb = mix(rgb, over.rgb * uBlendTint.rgb, (uBlendAsAlpha > 0.5 ? over.r : over.a) * uBlendTint.a);
+	rgb = mix(rgb, over.rgb * uBlendTint.rgb, over.r * over.a * uBlendTint.a);
 #endif
 #ifdef FX_FRESNEL
 	// What has no normals of its own (a billboard, a ribbon) faces the view.
@@ -369,10 +373,16 @@ void main() {
 #else
 	// The colour goes through the tone curve and the encoding before it is
 	// weighted by its alpha: weighted first, soft edges come out too bright.
-	gl_FragColor = vec4(rgb, 1.0);
+	// A colour brighter than the screen shows would lose that excess to the
+	// clamp before the weight, and a strong light at a low alpha came out
+	// faint. Its excess is spent as weight instead, up to a whole, and past
+	// that the light is what it is.
+	float peak = max(1.0, max(rgb.r, max(rgb.g, rgb.b)));
+	float weight = peak * alpha;
+	gl_FragColor = vec4(weight <= 1.0 ? rgb / peak : rgb * alpha, 1.0);
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
-	gl_FragColor.rgb *= alpha;
+	gl_FragColor.rgb *= min(weight, 1.0);
 #if FX_BLEND == 1
 	gl_FragColor.a = 0.0;
 #else
@@ -440,7 +450,6 @@ export function effectMaterial(
 		uniforms.uBlendSpeed = { value: new Vector4(...blend.speed) };
 		uniforms.uBlendRotate = { value: new Vector4(...blend.rotate) };
 		uniforms.uBlendUvSet = { value: blend.uvSet };
-		uniforms.uBlendAsAlpha = { value: blend.asAlpha ? 1 : 0 };
 		uniforms.uBlendTint = {
 			value: new Vector4(linear(br), linear(bg), linear(bb), ba),
 		};
@@ -448,7 +457,9 @@ export function effectMaterial(
 	if (params.fresnel) {
 		const { color, power, bias, flip, opacity } = params.fresnel;
 		defines.FX_FRESNEL = "";
-		uniforms.uFresnelColor = { value: new Vector3(...color) };
+		uniforms.uFresnelColor = {
+			value: new Vector3(...color.map(linear)),
+		};
 		uniforms.uFresnel = {
 			value: new Vector4(power, bias, flip ? 1 : 0, opacity),
 		};
@@ -545,12 +556,15 @@ export function refreshMaterial(
 	if (u.uBlendSpeed && blend) {
 		u.uBlendSpeed.value.set(...blend.speed);
 		u.uBlendUvSet.value = blend.uvSet;
-		u.uBlendAsAlpha.value = blend.asAlpha ? 1 : 0;
 		u.uBlendRotate.value.set(...blend.rotate);
 	}
 	if (u.uFresnel && params.fresnel) {
 		const { color, power, bias, flip, opacity } = params.fresnel;
-		u.uFresnelColor.value.set(...color);
+		u.uFresnelColor.value.set(
+			linear(color[0]),
+			linear(color[1]),
+			linear(color[2]),
+		);
 		u.uFresnel.value.set(power, bias, flip ? 1 : 0, opacity);
 	}
 	const dissolve = params.samples.find((s) => s.use === "dissolve");
