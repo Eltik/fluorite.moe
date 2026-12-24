@@ -913,9 +913,9 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		const peak = source.indexOf(
 			"float peak = max(1.0, max(rgb.r, max(rgb.g, rgb.b)));",
 		);
-		const shown = source.indexOf(
-			"gl_FragColor = vec4(weight <= 1.0 ? rgb / peak : rgb * alpha, 1.0);",
-		);
+		// The hue is kept at any weight: no channel is clamped on its own.
+		const shown = source.indexOf("gl_FragColor = vec4(rgb / peak, 1.0);");
+		expect(source).not.toContain("rgb * alpha, 1.0)");
 		const curve = source.indexOf("#include <tonemapping_fragment>", shown);
 		const weighted = source.indexOf("gl_FragColor.rgb *= min(weight, 1.0);");
 		expect(peak).toBeGreaterThan(-1);
@@ -926,6 +926,24 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(source).not.toContain("gl_FragColor.rgb *= alpha;");
 		// What covers the picture behind is still the alpha alone.
 		expect(source).toContain("gl_FragColor.a = alpha;");
+	});
+
+	test("a layer that adds its light covers what is behind by its least channel", () => {
+		const { mount, update } = stage([{ template: panel([]) }], still);
+		update(0);
+		const source: string = drawn(mount)[0].material.fragmentShader;
+		const weighted = source.indexOf("gl_FragColor.rgb *= min(weight, 1.0);");
+		const adds = source.indexOf("#if FX_BLEND == 1", weighted);
+		const cover = source.indexOf(
+			"gl_FragColor.a = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));",
+		);
+		const plain = source.indexOf("gl_FragColor.a = alpha;");
+		// Read off the colour as it is shown, so on black nothing changes.
+		expect(weighted).toBeGreaterThan(-1);
+		expect(adds).toBeGreaterThan(weighted);
+		expect(cover).toBeGreaterThan(adds);
+		expect(plain).toBeGreaterThan(cover);
+		expect(source).not.toContain("gl_FragColor.a = 0.0;");
 	});
 
 	test("a main texture read as alpha gives the number it stores, not the light it decodes to", () => {

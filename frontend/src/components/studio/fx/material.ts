@@ -18,8 +18,11 @@
  * (tint, blend tint, fresnel) are raised to linear, above one included.
  * A main texture read as alpha gives the number it stores, though the game
  * marks it as colour. Light brighter than the screen can show is not lost
- * where the alpha is low: see the end of the fragment shader. Not covered:
- * soft blending against the scene depth, vertex offset.
+ * where the alpha is low, keeps its hue, and a layer that adds its light
+ * covers a bright backdrop by its neutral part: see the end of the fragment
+ * shader. Not covered: soft blending against the scene depth, vertex
+ * offset, the "Exp" threshold and intensity most materials set (what they
+ * do is not in the data).
  */
 import {
 	BackSide,
@@ -379,16 +382,22 @@ void main() {
 	// weighted by its alpha: weighted first, soft edges come out too bright.
 	// A colour brighter than the screen shows would lose that excess to the
 	// clamp before the weight, and a strong light at a low alpha came out
-	// faint. Its excess is spent as weight instead, up to a whole, and past
-	// that the light is what it is.
+	// faint. Its excess is spent as weight instead, up to a whole. The hue
+	// is kept past that too: clamped channel by channel, a blue at sixty
+	// times came out white where the reference renders keep it blue.
 	float peak = max(1.0, max(rgb.r, max(rgb.g, rgb.b)));
 	float weight = peak * alpha;
-	gl_FragColor = vec4(weight <= 1.0 ? rgb / peak : rgb * alpha, 1.0);
+	gl_FragColor = vec4(rgb / peak, 1.0);
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
 	gl_FragColor.rgb *= min(weight, 1.0);
 #if FX_BLEND == 1
-	gl_FragColor.a = 0.0;
+	// Light added in display numbers piles up on a bright backdrop as light
+	// added in the game's linear ones does not: a faint veil whitens a grey
+	// stage. So what is behind is covered by the light's neutral part, its
+	// least channel, which is a screen for a white light, never darkens a
+	// channel, and changes nothing on black.
+	gl_FragColor.a = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));
 #else
 	gl_FragColor.a = alpha;
 #endif
