@@ -570,9 +570,10 @@ pub fn load_dir(dir: &Path) -> (Vec<Perform>, usize) {
     (out, unreadable)
 }
 
-/// The character node a numbered mount point of the game stands for. The numbers are an
-/// enum in the game's code that no table spells out; these are the ones the performs use,
-/// matched to nodes by where Warfarin's Studio hangs the same objects.
+/// The character node a numbered mount point stands for when the character's own table
+/// (`charinfo::Tables::mount`) is not at hand or does not name it: the numbers every
+/// character shares, and those of the performs first matched by where Warfarin's Studio
+/// hangs the same objects.
 #[must_use]
 pub fn mount_node(mount: i64) -> Option<&'static str> {
     Some(match mount {

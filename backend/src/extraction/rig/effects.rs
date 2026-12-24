@@ -11,7 +11,9 @@
 //! A node may also carry a plain mesh (`mesh`: a MeshFilter with its MeshRenderer's
 //! materials), and the effect the clips its script plays over it (`anims`): one start, loop
 //! and end clip per animated root, each a list of sampled tracks that move a node, show or
-//! hide it, or change a property of its material.
+//! hide it, or change a property of its material. A node with an Animator and no script of
+//! its own plays its controller's clip the same way: as the loop clip when the clip loops,
+//! else as the start clip.
 
 use std::collections::HashMap;
 
@@ -32,6 +34,8 @@ const CLASS_TRANSFORM: i64 = 4;
 const CLASS_MESH_RENDERER: i32 = 23;
 const CLASS_MESH_FILTER: i32 = 33;
 const CLASS_SKINNED_MESH_RENDERER: i32 = 137;
+const CLASS_ANIMATOR: i32 = 95;
+const CLASS_CONTROLLER: i32 = 91;
 /// The clips an effect's script plays, in the order it plays them.
 const CLIP_SLOTS: [(&str, &str); 3] = [
     ("start", "startAnimationClip"),
@@ -157,6 +161,22 @@ pub fn pruned_system(ps: &Value) -> Map<String, Value> {
     out
 }
 
+/// Whether an AnimationClip is set to loop.
+fn clip_loops(clip: &Value) -> bool {
+    clip.pointer("/m_MuscleClipInfo/m_LoopTime")
+        .or_else(|| clip.pointer("/m_AnimationClipSettings/m_LoopTime"))
+        .is_some_and(|v| v.as_bool().unwrap_or_else(|| v.as_i64() == Some(1)))
+}
+
+/// An Animator's own clip in the slots of `CLIP_SLOTS`.
+fn animator_slots(clip: ObjRef, loops: bool) -> [Option<ObjRef>; 3] {
+    if loops {
+        [None, Some(clip), None]
+    } else {
+        [Some(clip), None, None]
+    }
+}
+
 impl Walk<'_, '_> {
     fn visit(&mut self, t: ObjRef, parent: Option<usize>, depth: usize) {
         if depth > 64 || self.nodes.len() >= MAX_NODES {
@@ -210,12 +230,15 @@ impl Walk<'_, '_> {
         let mut renderer = None;
         let mut filter = None;
         let mut drawn = None;
+        let mut animator = None;
+        let mut scripted = false;
         for c in components {
             match self.exp.class_of(c) {
                 Some(CLASS_PARTICLE_SYSTEM) => system = Some(c),
                 Some(CLASS_PARTICLE_RENDERER) => renderer = Some(c),
                 Some(CLASS_MESH_FILTER) => filter = Some(c),
                 Some(CLASS_MESH_RENDERER) => drawn = Some(c),
+                Some(CLASS_ANIMATOR) => animator = Some(c),
                 Some(CLASS_SKINNED_MESH_RENDERER) => {
                     let said = "skinned mesh in an effect is not exported";
                     if !self.warnings.iter().any(|w| w == said) {
@@ -233,11 +256,20 @@ impl Walk<'_, '_> {
                         let refs = CLIP_SLOTS.map(|(_, key)| self.exp.resolve(c.file, b.get(key)));
                         if refs.iter().any(Option::is_some) {
                             self.clips.push((index, refs));
+                            scripted = true;
                         }
                     }
                 }
                 _ => {}
             }
+        }
+        // A script's clips play through the Animator beside it: that one is not a second
+        // player.
+        if !scripted
+            && let Some(a) = animator
+            && let Some(refs) = self.animator_clip(a, name)
+        {
+            self.clips.push((index, refs));
         }
         if let (Some(f), Some(d)) = (filter, drawn)
             && let Some((_, fv)) = self.exp.read(f)
@@ -343,6 +375,43 @@ impl Walk<'_, '_> {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// The clip an enabled Animator plays on its own, in the slot it plays it: the loop slot
+    /// when the clip loops, else the start slot. A controller with several clips plays its
+    /// first.
+    fn animator_clip(&mut self, animator: ObjRef, node: &str) -> Option<[Option<ObjRef>; 3]> {
+        let (_, a) = self.exp.read(animator)?;
+        if a.get("m_Enabled").and_then(Value::as_i64) == Some(0) {
+            return None;
+        }
+        let ctrl = self.exp.resolve(animator.file, a.get("m_Controller"))?;
+        let (class, controller) = self.exp.read(ctrl)?;
+        if class != CLASS_CONTROLLER {
+            return None;
+        }
+        let mut clips: Vec<ObjRef> = Vec::new();
+        for p in controller
+            .get("m_AnimationClips")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(c) = self.exp.resolve(ctrl.file, Some(p))
+                && !clips.contains(&c)
+            {
+                clips.push(c);
+            }
+        }
+        let first = *clips.first()?;
+        if clips.len() > 1 {
+            self.warnings.push(format!(
+                "animator on {node}: {} clips, the first is played",
+                clips.len()
+            ));
+        }
+        let (_, clip) = self.exp.read(first)?;
+        Some(animator_slots(first, clip_loops(&clip)))
     }
 
     /// The clips each animated node's script plays, decoded into tracks on the effect's
@@ -815,6 +884,24 @@ fn wrap_modes(settings: Option<&Value>) -> Option<[i64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_animators_clip_takes_the_slot_it_plays_in() {
+        let clip = ObjRef {
+            file: 0,
+            path_id: 7,
+        };
+        let once = json!({"m_MuscleClipInfo": {"m_LoopTime": false}});
+        let looping = json!({"m_MuscleClipInfo": {"m_LoopTime": true}});
+        let flagged = json!({"m_AnimationClipSettings": {"m_LoopTime": 1}});
+        assert!(!clip_loops(&once));
+        assert!(clip_loops(&looping));
+        assert!(clip_loops(&flagged));
+        // A clip that says nothing about looping plays once.
+        assert!(!clip_loops(&json!({})));
+        assert_eq!(animator_slots(clip, false), [Some(clip), None, None]);
+        assert_eq!(animator_slots(clip, true), [None, Some(clip), None]);
+    }
 
     fn curve(type_id: i64, attribute: u32, width: usize, values: &[f32]) -> BoundCurve {
         BoundCurve {

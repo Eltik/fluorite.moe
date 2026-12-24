@@ -1529,7 +1529,10 @@ mod store_rules {
         assert!(gained_file(&particles, 2));
         assert!(!gained_file(&particles, STORE_RULES));
         // One that holds a material was kept from the first rules on.
-        assert!(!gained_file(&rec(PREFAB, &[1, 4, 21, 142, 198, 199], &[]), 2));
+        assert!(!gained_file(
+            &rec(PREFAB, &[1, 4, 21, 142, 198, 199], &[]),
+            2
+        ));
 
         let store = Store::new("prefab-at-2", &[particles]);
         std::fs::write(store.0.join("index/C.rules"), "2\n").unwrap();

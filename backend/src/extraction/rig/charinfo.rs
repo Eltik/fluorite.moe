@@ -943,12 +943,16 @@ pub struct Tables {
     pub performs: Vec<Perform>,
     /// Perform configs that could not be read.
     pub performs_unreadable: usize,
+    /// Each character's mount points: its id to the game's mount number to the node the
+    /// number stands for on that character.
+    pub mounts: HashMap<String, HashMap<i64, String>>,
 }
 
 impl Tables {
     /// From an extraction root holding `decrypted/Table/TableCfg/*.json`,
-    /// `decrypted/JsonData/Json/CharInteractPerformCfgs/*.json` and
-    /// `gamedata/beyond/dynamicassets/gamedata/gameplayconfig/CharacterDisplayConfig.json`.
+    /// `decrypted/JsonData/Json/CharInteractPerformCfgs/*.json` and, under
+    /// `gamedata/beyond/dynamicassets/gamedata/`, `gameplayconfig/CharacterDisplayConfig.json`
+    /// and `characterdata/data_<id>.json`.
     #[must_use]
     pub fn load(data_root: &Path) -> Self {
         let read = |p: PathBuf| {
@@ -960,17 +964,69 @@ impl Tables {
         let tables = data_root.join("decrypted/Table/TableCfg");
         let (performs, performs_unreadable) =
             performs::load_dir(&data_root.join("decrypted/JsonData/Json/CharInteractPerformCfgs"));
+        let gamedata = data_root.join("gamedata/beyond/dynamicassets/gamedata");
+        let mounts = std::fs::read_dir(gamedata.join("characterdata"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_prefix("data_")?.strip_suffix(".json")?;
+                let table = character_mounts(&read(entry.path()));
+                (!table.is_empty()).then(|| (id.to_string(), table))
+            })
+            .collect();
         Self {
             performs,
             performs_unreadable,
+            mounts,
             gacha_presets: read(tables.join("GachaPoolCharPresetTable.json")),
             characters: read(tables.join("CharacterTable.json")),
             weapons: read(tables.join("WeaponBasicTable.json")),
-            display: read(data_root.join(
-                "gamedata/beyond/dynamicassets/gamedata/gameplayconfig/CharacterDisplayConfig.json",
-            )),
+            display: read(gamedata.join("gameplayconfig/CharacterDisplayConfig.json")),
         }
     }
+
+    /// The node mount number `mount` stands for on character `id`, by the table of the
+    /// character or, for a form of one (`chr_0037_minghe02`), of the character it is a form
+    /// of. The numbers past the shared low ones mean a different node on every character.
+    #[must_use]
+    pub fn mount(&self, id: &str, mount: i64) -> Option<&str> {
+        self.mounts
+            .iter()
+            .filter(|(owner, _)| id.starts_with(owner.as_str()))
+            .max_by_key(|(owner, _)| owner.len())
+            .and_then(|(_, table)| table.get(&mount))
+            .map(String::as_str)
+    }
+}
+
+/// The mount points a character's data file declares: every `mountPointData` table in it
+/// (`_keyData` numbers beside `_valueData` node names), the first to name a number keeping
+/// it. A number with no node name is left out.
+#[must_use]
+pub fn character_mounts(data: &Value) -> HashMap<i64, String> {
+    fn walk(value: &Value, out: &mut HashMap<i64, String>) {
+        match value {
+            Value::Object(map) => {
+                if let Some(table) = map.get("mountPointData") {
+                    for (key, name) in arr(table, "_keyData").iter().zip(arr(table, "_valueData")) {
+                        if let (Some(number), Some(name)) = (key.as_i64(), name.as_str())
+                            && !name.is_empty()
+                        {
+                            out.entry(number).or_insert_with(|| name.to_string());
+                        }
+                    }
+                }
+                map.values().for_each(|v| walk(v, out));
+            }
+            Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = HashMap::new();
+    walk(data, &mut out);
+    out
 }
 
 /// Stored UI-model containers and the prefabs performs bring out or play as effects
@@ -1173,6 +1229,17 @@ fn mount_points(src: &CabSource, file: usize) -> HashMap<i64, String> {
             .as_i64()?;
         Some(gos.get(&go)?.get("m_Name")?.as_str()?.to_string())
     })
+}
+
+/// The character node a mount number stands for: by the character's own table, else by the
+/// numbers known without one.
+fn character_mount<'a>(tables: &'a Tables, id: &str, mount: i64) -> Option<&'a str> {
+    if mount == 0 {
+        return Some("");
+    }
+    tables
+        .mount(id, mount)
+        .or_else(|| performs::mount_node(mount))
 }
 
 /// Reads `objectMountPoints` tables (`_keyData` numbers beside `_valueData` Transform
@@ -1653,9 +1720,10 @@ fn object_clips<'a>(
 /// from any state first, then from the state the animator starts in, then from another.
 fn triggered(menu: &Value, trigger: &str) -> Option<String> {
     let waits = |t: &&Value| {
-        t.get("when")
-            .and_then(Value::as_object)
-            .is_some_and(|w| w.iter().any(|(k, v)| k.eq_ignore_ascii_case(trigger) && v == true))
+        t.get("when").and_then(Value::as_object).is_some_and(|w| {
+            w.iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case(trigger) && v == true)
+        })
     };
     let to = |t: &Value| t.get("to").and_then(Value::as_str).map(str::to_string);
     if let Some(t) = arr(menu, "any").iter().find(waits) {
@@ -1921,7 +1989,7 @@ fn attachments(
                     let n = next;
                     next += 1;
                     let container = format!("{PREFABS_DIR}{}/{prefab}.prefab", att.folder);
-                    let mount = performs::mount_node(att.mount);
+                    let mount = character_mount(ctx.tables, id, att.mount);
                     let mut item = Map::new();
                     item.insert("n".into(), json!(n));
                     item.insert("prefab".into(), json!(att.prefab));
@@ -2148,7 +2216,7 @@ fn attachments(
                 } else if effect.mount == 0 {
                     Some(String::new())
                 } else {
-                    performs::mount_node(effect.mount)
+                    character_mount(ctx.tables, id, effect.mount)
                         .map(str::to_string)
                         .or(named)
                 };
@@ -2183,9 +2251,12 @@ fn attachments(
         }
     }
     if !fx_missing.is_empty() {
+        let mut names: Vec<&str> = fx_missing.iter().map(String::as_str).collect();
+        names.sort_unstable();
         warnings.push(format!(
-            "{} effect(s) of its performs are not stored or hold nothing to draw",
-            fx_missing.len()
+            "{} effect(s) of its performs are not stored or hold nothing to draw: {}",
+            fx_missing.len(),
+            names.join(", ")
         ));
     }
     if !fx_clips.is_empty()
@@ -2767,6 +2838,88 @@ mod tests {
             .map(|(k, v)| (k, v.to_string()))
             .collect();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_characters_mount_points_come_from_its_data_file() {
+        let data = json!({"references": {"RefIds": [
+            {"data": {"extraMountPointBundles": []}},
+            {"data": {"mountPointData": {
+                "_keyData": [51, 6, 152, 62],
+                "_valueData": ["Bip001_Head", "", "slot_L_vfx", "wep_L"]}}},
+            {"data": {"nested": [{"mountPointData": {
+                "_keyData": [152, 200, 7],
+                "_valueData": ["other", "Bip001_L_Hand"]}}]}},
+        ]}});
+        let got = character_mounts(&data);
+        // A nameless number is left out, the first table keeps 152, a key with no value is
+        // dropped.
+        let want: HashMap<i64, String> = [
+            (51, "Bip001_Head"),
+            (152, "slot_L_vfx"),
+            (62, "wep_L"),
+            (200, "Bip001_L_Hand"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k, v.to_string()))
+        .collect();
+        assert_eq!(got, want);
+        assert!(character_mounts(&json!({"mountPointData": 3})).is_empty());
+    }
+
+    #[test]
+    fn a_mount_number_means_the_node_its_character_gives_it() {
+        let table = |pairs: &[(i64, &str)]| -> HashMap<i64, String> {
+            pairs.iter().map(|(k, v)| (*k, (*v).to_string())).collect()
+        };
+        let tables = Tables {
+            mounts: [
+                (
+                    "chr_0037_minghe".to_string(),
+                    table(&[(152, "slot_M_vfx"), (200, "Bip001_L_Hand")]),
+                ),
+                (
+                    "chr_0040_sweetpie".to_string(),
+                    table(&[(152, "wpn_L_slot_01")]),
+                ),
+                ("chr_0030_zhuangfy".to_string(), table(&[(152, "base")])),
+                ("chr_0030_zhuangfy_ult".to_string(), table(&[(152, "ult")])),
+            ]
+            .into(),
+            ..Tables::default()
+        };
+        assert_eq!(
+            character_mount(&tables, "chr_0037_minghe", 152),
+            Some("slot_M_vfx")
+        );
+        assert_eq!(
+            character_mount(&tables, "chr_0040_sweetpie", 152),
+            Some("wpn_L_slot_01")
+        );
+        // A form reads the table of the character it is a form of, its own when it has one.
+        assert_eq!(
+            character_mount(&tables, "chr_0037_minghe02", 200),
+            Some("Bip001_L_Hand")
+        );
+        assert_eq!(
+            character_mount(&tables, "chr_0030_zhuangfy_ult", 152),
+            Some("ult")
+        );
+        assert_eq!(
+            character_mount(&tables, "chr_0030_zhuangfy", 152),
+            Some("base")
+        );
+        // Without a table the shared numbers still resolve; others stay unknown.
+        assert_eq!(
+            character_mount(&tables, "chr_0099_nobody", 62),
+            Some("wep_L")
+        );
+        assert_eq!(
+            character_mount(&tables, "chr_0037_minghe", 62),
+            Some("wep_L")
+        );
+        assert_eq!(character_mount(&tables, "chr_0099_nobody", 200), None);
+        assert_eq!(character_mount(&tables, "chr_0037_minghe", 0), Some(""));
     }
 
     fn pptr_list(n: usize) -> Vec<Option<String>> {
