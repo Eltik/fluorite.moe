@@ -150,6 +150,7 @@ export function legacyParams(m: EffectMaterial): MaterialParams {
 		intensity: f("_TintColorIntensity", 1),
 		alpha: f("_TintColorAlpha", 1),
 		mainAsAlpha: f("_UseMainTexAsAlpha", 0) !== 0,
+		noVertexColor: false,
 		mainUvSet: uvSet(m.colors._MainTexUVWeights, f("_MainUVSet", 0)),
 		mainSpeed: c("_MainTexUVSpeed"),
 		mainRotate: m.colors._MainTexUVRotateMat ?? [1, 0, 0, 1],

@@ -928,6 +928,22 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(source).toContain("gl_FragColor.a = alpha;");
 	});
 
+	test("custom data moves each texture by the component the shader's labels name", () => {
+		const { mount, update } = stage([{ template: panel([]) }], still);
+		update(0);
+		const source: string = drawn(mount)[0].material.fragmentShader;
+		const by = (texture: string) =>
+			new RegExp(
+				`placed\\(u${texture}UvSet, u${texture}ST, u${texture}Speed, ([^,]+),`,
+			).exec(source)?.[1];
+		expect(by("Main")).toBe("vCustom.x");
+		for (const texture of ["Mask0", "Mask1", "Blend", "Disturb", "Dissolve"]) {
+			expect(by(texture)).toBe("vCustom.y");
+		}
+		// How far the dissolve has eaten in stays on z.
+		expect(source).toContain("(kept - vCustom.z) * uDissolveEdge.x");
+	});
+
 	test("a layer that adds its light covers what is behind by its least channel", () => {
 		const { mount, update } = stage([{ template: panel([]) }], still);
 		update(0);
@@ -959,6 +975,29 @@ describe("effects rig, an effect's own meshes and clips", () => {
 			"float alpha = pow(max(base.r, 0.0), 1.0 / 2.2);",
 		);
 		expect(material.fragmentShader).not.toContain("float alpha = base.r;");
+	});
+
+	test("a material that turns vertex colour off draws white where a particle's colour would tint it", () => {
+		const off: EffectMaterial = {
+			...panelMaterial,
+			floats: { _DisableVertColor: 1 },
+		};
+		const { mount, update } = stage([{ template: panel([], off) }], still);
+		update(0);
+		const material = drawn(mount)[0].material;
+		expect(material.defines.FX_NO_VERTEX_COLOR).toBe("");
+		const set = material.vertexShader.indexOf(
+			"vColor = vec4(1.0);\n#endif\n#ifdef FX_SECOND_UV",
+		);
+		expect(set).toBeGreaterThan(
+			material.vertexShader.indexOf("vColor *= color;"),
+		);
+
+		const on = stage([{ template: panel([]) }], still);
+		on.update(0);
+		expect(
+			drawn(on.mount)[0].material.defines.FX_NO_VERTEX_COLOR,
+		).toBeUndefined();
 	});
 
 	test("a blend texture lays over by its brightness times its alpha, so a grey opaque one does not replace the colour", () => {

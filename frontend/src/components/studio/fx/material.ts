@@ -4,9 +4,10 @@
  * its program is not readable. Covered: main texture with tint, scroll,
  * turn and custom-data scroll, one disturb texture, two masks, a blend
  * texture, a dissolve texture, the three blend modes. Which custom-data
- * component moves which texture is read off how the game's effects pair
- * them: x the main texture, y the masks, z the dissolve (and how far it has
- * eaten in), w the disturb. Three formulas are not in the data and are
+ * component moves which texture is what the shader's own property labels
+ * say: x the main texture, y every other one (masks, blend, disturb,
+ * dissolve). How far the dissolve has eaten in is z, which no label says:
+ * it is read off how the game's effects animate it. Three formulas are not in the data and are
  * chosen by how reference renders of the same clips look. The blend texture
  * lays over the main colour by its brightness times its alpha: most are
  * grey and opaque, and by alpha alone they would replace the main colour
@@ -205,6 +206,9 @@ void main() {
 #ifdef FX_VERTEX_COLORS
 	vColor *= color;
 #endif
+#ifdef FX_NO_VERTEX_COLOR
+	vColor = vec4(1.0);
+#endif
 #ifdef FX_SECOND_UV
 	vUv2 = gameUv(uv1);
 #else
@@ -318,7 +322,7 @@ void masked(vec4 mask, float asAlpha, inout vec3 rgb, inout float alpha) {
 void main() {
 	vec2 uv = placed(uMainUvSet, uMainST, uMainSpeed, vCustom.x, uMainRotate);
 #ifdef FX_DISTURB
-	float push = sampleAt(uDisturb, placed(uDisturbUvSet, uDisturbST, uDisturbSpeed, vCustom.w, uDisturbRotate)).r - 0.5;
+	float push = sampleAt(uDisturb, placed(uDisturbUvSet, uDisturbST, uDisturbSpeed, vCustom.y, uDisturbRotate)).r - 0.5;
 	uv += push * uDisturbAmount;
 #endif
 #ifdef FX_HAS_MAIN
@@ -343,7 +347,7 @@ void main() {
 #endif
 	rgb *= uTint.rgb;
 #ifdef FX_BLENDTEX
-	vec4 over = sampleAt(uBlend, placed(uBlendUvSet, uBlendST, uBlendSpeed, 0.0, uBlendRotate));
+	vec4 over = sampleAt(uBlend, placed(uBlendUvSet, uBlendST, uBlendSpeed, vCustom.y, uBlendRotate));
 	rgb = mix(rgb, over.rgb * uBlendTint.rgb, over.r * over.a * uBlendTint.a);
 #endif
 #ifdef FX_FRESNEL
@@ -355,7 +359,7 @@ void main() {
 	float rim = clamp(pow(uFresnel.z > 0.5 ? facing : 1.0 - facing, uFresnel.x) + uFresnel.y, 0.0, 1.0);
 #endif
 #ifdef FX_DISSOLVE
-	float kept = sampleAt(uDissolve, placed(uDissolveUvSet, uDissolveST, uDissolveSpeed, vCustom.z, uDissolveRotate)).r;
+	float kept = sampleAt(uDissolve, placed(uDissolveUvSet, uDissolveST, uDissolveSpeed, vCustom.y, uDissolveRotate)).r;
 #if FX_MODE == 6
 	// A mesh has no custom data: its clip moves the material's own progress.
 	alpha *= clamp((kept - uDissolveEdge.y) * uDissolveEdge.x, 0.0, 1.0);
@@ -426,6 +430,7 @@ export function effectMaterial(
 	if (draw.gltfUv) defines.FX_GLTF_UV = "";
 	if (textures.main) defines.FX_HAS_MAIN = "";
 	if (params.mainAsAlpha) defines.FX_MAIN_AS_ALPHA = "";
+	if (params.noVertexColor) defines.FX_NO_VERTEX_COLOR = "";
 	if (textures.disturb && disturb) defines.FX_DISTURB = "";
 	const [r, g, b, a] = params.tint;
 	const uniforms: ShaderMaterial["uniforms"] = {

@@ -362,6 +362,8 @@ export interface MaterialParams {
 	alpha: number;
 	/** Whether the main texture's brightness is its alpha. */
 	mainAsAlpha: boolean;
+	/** The material ignores vertex colour, which is also a particle's colour. */
+	noVertexColor: boolean;
 	mainUvSet: number;
 	mainSpeed: [number, number, number, number];
 	/** Row-major 2x2 the main UV turns by, about its centre. */
@@ -467,6 +469,7 @@ export function materialParams(m: EffectMaterial): MaterialParams {
 		intensity: f("_TintColorIntensity", 1),
 		alpha: f("_TintColorAlpha", 1),
 		mainAsAlpha: f("_UseMainTexAsAlpha", 0) !== 0,
+		noVertexColor: f("_DisableVertColor", 0) !== 0,
 		mainUvSet: uvSet(m.colors._MainTexUVWeights, f("_MainUVSet", 0)),
 		mainSpeed: c("_MainTexUVSpeed"),
 		mainRotate: m.colors._MainTexUVRotateMat ?? [1, 0, 0, 1],
