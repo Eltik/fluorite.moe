@@ -21,19 +21,17 @@
  * as alpha gives the number it stores, though the game marks it as colour.
  *
  * The game adds an effect's light in linear numbers; the canvas holds
- * display numbers, and a blend can only mix what it is given. A layer that
- * adds is weighted as light, keeps its hue past what the screen shows, and
- * is laid over what the canvas holds as a screen of the number that makes
- * the sum exact over the view's backdrop (`effectCapture.uBackdrop`): see
- * the end of the fragment shader. So it is exact over the backdrop and on
- * black. Over the model and over other effects it is not: where the canvas
- * is darker than the backdrop faint light comes out too weak and strong
- * light too strong, the more so the lighter the backdrop, and never past
- * white. Only a canvas that holds linear numbers adds as the game does
- * everywhere, and the Studio's does not. Under bloom it does (the pass
- * draws into a linear target), so there the backdrop is told as black and
- * a flat page colour stays behind a clear canvas (see `PageBackdrop` in
- * `stage.tsx`).
+ * display numbers. A layer that adds is weighted as light, keeps its hue
+ * past what the screen shows, and is laid over what the canvas holds as a
+ * screen: see the end of the fragment shader. That is exact on black and
+ * where the light is strong. Elsewhere it is not: the faintest light comes
+ * out up to six times too strong on a mid grey and up to five times on the
+ * light stage, and light of middling strength down to half as strong at
+ * the light stage's lightest, less the nearer a page is to white. Only a
+ * canvas that holds linear numbers adds as the game does, and the Studio's
+ * does not. Under bloom it does (the pass draws into a linear target), so
+ * there the same factors screen linear numbers, and a flat page colour
+ * stays behind a clear canvas (see `PageBackdrop` in `stage.tsx`).
  *
  * Not covered: soft blending against the scene depth, vertex offset, the
  * "Exp" threshold and intensity most materials set (what they do is not in
@@ -41,7 +39,6 @@
  */
 import {
 	BackSide,
-	Color,
 	CustomBlending,
 	DoubleSide,
 	DstColorFactor,
@@ -261,7 +258,6 @@ uniform vec2 uResolution;
 uniform vec4 uTint;
 uniform float uIntensity;
 uniform float uSavedClear;
-uniform vec3 uBackdrop;
 uniform float uAlpha;
 uniform sampler2D uMain;
 uniform vec4 uMainST;
@@ -422,15 +418,7 @@ void main() {
 	vec3 lit = rgb * alpha;
 	gl_FragColor = vec4(lit / max(1.0, max(lit.r, max(lit.g, lit.b))), 1.0);
 	#include <tonemapping_fragment>
-	// The blend is a screen (see the factors below), and a screen of the
-	// encoded light is not the game's linear addition. What is screened is
-	// instead the number that makes it so over the view's backdrop: there
-	// the light adds exactly, and over anything else it stays a screen,
-	// which never darkens or passes white. On black that number is the
-	// encoded light itself.
-	vec3 held = linearToOutputTexel(vec4(uBackdrop, 1.0)).rgb;
-	vec3 shown = linearToOutputTexel(vec4(min(uBackdrop + gl_FragColor.rgb, 1.0), 1.0)).rgb;
-	gl_FragColor.rgb = (shown - held) / max(1.0 - held, 1e-3);
+	#include <colorspace_fragment>
 	// The canvas holds display numbers, where plain addition piles up on a
 	// light backdrop as the game's linear addition does not. Over what is
 	// in the canvas the blend is a screen (see the factors below). Over the
@@ -462,16 +450,10 @@ void main() {
 const linear = (v: number) => Math.max(v, 0) ** 2.2;
 
 /**
- * What every effect material is told of the view it is drawn in.
- * `uSavedClear` is one while a picture with a clear backdrop is being saved,
- * zero otherwise (see the alpha of a layer that adds). `uBackdrop` is the
- * backdrop the canvas holds behind the model, in linear numbers: black when
- * it holds none.
+ * One for every effect material while a picture with a clear backdrop is
+ * being saved, zero otherwise (see the alpha of a layer that adds).
  */
-export const effectCapture = {
-	uSavedClear: { value: 0 },
-	uBackdrop: { value: new Color(0, 0, 0) },
-};
+export const effectCapture = { uSavedClear: { value: 0 } };
 
 // By blend mode: cover, add, multiply. Adding is a screen over what the
 // canvas holds, `src * (1 - dst) + dst`, and the light itself where it is
@@ -512,7 +494,6 @@ export function effectMaterial(
 		uTint: { value: new Vector4(linear(r), linear(g), linear(b), a) },
 		uIntensity: { value: params.intensity },
 		uSavedClear: effectCapture.uSavedClear,
-		uBackdrop: effectCapture.uBackdrop,
 		uAlpha: { value: params.alpha },
 		uMain: { value: textures.main },
 		uMainST: { value: new Vector4(...textures.mainST) },

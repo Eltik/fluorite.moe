@@ -213,30 +213,20 @@ function RendererSettings({
 }
 
 /**
- * Clears the canvas to the page's flat colour, and tells effects what the
- * canvas holds behind the model (`behind`: that colour or a stage's). An
- * effect that adds its light is laid over what the canvas holds as a
- * screen, which the page behind a clear canvas cannot give it, and is
- * weighted for the backdrop it is told (see `fx/material.ts`).
+ * Clears the canvas to the page's flat colour. An effect that adds its
+ * light is laid over what the canvas holds as a screen, which the page
+ * behind a clear canvas cannot give it (see `fx/material.ts`).
  */
-function PageBackdrop({
-	color,
-	behind,
-}: {
-	color: string | null;
-	behind: string | null;
-}) {
+function PageBackdrop({ color }: { color: string | null }) {
 	const scene = useThree((s) => s.scene);
 	const invalidate = useThree((s) => s.invalidate);
 	React.useEffect(() => {
 		scene.background = color ? new Color(color) : null;
-		effectCapture.uBackdrop.value.set(behind ?? "#000000");
 		invalidate();
 		return () => {
 			scene.background = null;
-			effectCapture.uBackdrop.value.set("#000000");
 		};
-	}, [scene, color, behind, invalidate]);
+	}, [scene, color, invalidate]);
 	return null;
 }
 
@@ -1471,18 +1461,15 @@ function HandleBridge({
 					}
 				}
 				const page = scene.background;
-				const behind = effectCapture.uBackdrop.value.clone();
 				if (transparent) {
 					scene.background = null;
 					effectCapture.uSavedClear.value = 1;
-					effectCapture.uBackdrop.value.set("#000000");
 				}
 				try {
 					gl.render(scene, camera);
 				} finally {
 					scene.background = page;
 					effectCapture.uSavedClear.value = 0;
-					effectCapture.uBackdrop.value.copy(behind);
 					for (const mesh of hidden) mesh.visible = true;
 					if (transparent) invalidate();
 				}
@@ -1834,7 +1821,6 @@ export function Stage({
 			)}
 			{/* Not under bloom: its pass would take a light page for a highlight. */}
 			<PageBackdrop
-				behind={toon && prefs.bloom ? null : background.behind}
 				color={toon && prefs.bloom ? null : (background.flat ?? null)}
 			/>
 			<ModelMount

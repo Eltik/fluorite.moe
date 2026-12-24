@@ -20,7 +20,6 @@ describe("resolveBackground", () => {
 		expect(picked.flat).toBe("#c8c8c8");
 		expect(picked.css).toBe("#c8c8c8");
 		expect(picked.stage).toBe(false);
-		expect(picked.behind).toBe("#c8c8c8");
 	});
 
 	test("a stage is drawn in the canvas and names no colour", () => {
@@ -29,8 +28,6 @@ describe("resolveBackground", () => {
 			expect(stage.stage).toBe(true);
 			expect(stage.flat).toBeUndefined();
 			expect(stage.id).toBe(dark ? "stage-dark" : "stage-light");
-			// Its middle stands for it where light is weighted against it.
-			expect(stage.behind).toBe(dark ? "#3d3d3d" : "#d4d4d4");
 		}
 		expect(
 			resolveBackground("stage-light", "black", "#2b2540", true).flat,

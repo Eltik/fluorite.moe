@@ -18,11 +18,6 @@ export interface ResolvedBackground {
 	 * to it as well, so what blends against the backdrop meets it there.
 	 */
 	flat?: string;
-	/**
-	 * The colour the canvas holds behind the model, for light that adds to
-	 * be weighted against: the one colour, or a stage's middle.
-	 */
-	behind: string;
 	/** CSS `background` of a vignette layer over the canvas, if any. */
 	vignette?: string;
 	/** Ground disc tint and centre opacity. */
@@ -83,11 +78,10 @@ function vertical(stops: Stop[]): Pick<ResolvedBackground, "css" | "paint"> {
 
 function solid(
 	color: string,
-): Pick<ResolvedBackground, "css" | "paint" | "flat" | "behind"> {
+): Pick<ResolvedBackground, "css" | "paint" | "flat"> {
 	return {
 		css: color,
 		flat: color,
-		behind: color,
 		paint: (ctx, w, h) => {
 			ctx.fillStyle = color;
 			ctx.fillRect(0, 0, w, h);
@@ -149,7 +143,6 @@ export function resolveBackground(
 				stage: true,
 				vignette: LIGHT_VIGNETTE,
 				floor: LIGHT_FLOOR,
-				behind: STAGE_LIGHT[1].color,
 				...vertical(STAGE_LIGHT),
 			};
 		case "stage-dark":
@@ -159,7 +152,6 @@ export function resolveBackground(
 				stage: true,
 				vignette: DARK_VIGNETTE,
 				floor: DARK_FLOOR,
-				behind: STAGE_DARK[1].color,
 				...vertical(STAGE_DARK),
 			};
 		case "black":
