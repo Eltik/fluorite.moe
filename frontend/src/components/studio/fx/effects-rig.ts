@@ -439,10 +439,12 @@ function nodeMeshes(
 		drawn: Mesh<BufferGeometry, ShaderMaterial>;
 		material: number;
 	}[] = [];
-	// Sizes that do not add up to the mesh are not this mesh's.
+	// Several sizes that do not add up to the mesh are not this mesh's. One
+	// size places nothing, so it is not held to that.
 	const indices = whole.index?.count ?? whole.getAttribute("position").count;
 	const parts = node.mesh.parts;
-	const fits = parts?.reduce((sum, n) => sum + n, 0) === indices;
+	const fits =
+		parts?.length === 1 || parts?.reduce((sum, n) => sum + n, 0) === indices;
 	for (const run of materialRuns(
 		node.mesh.materials,
 		fits ? parts : undefined,

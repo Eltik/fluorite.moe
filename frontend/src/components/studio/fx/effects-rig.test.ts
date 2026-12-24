@@ -593,6 +593,17 @@ describe("effects rig, an effect's own meshes and clips", () => {
 			expect(shown.length).toBe(1);
 			expect(shown[0].geometry).toBe(off.meshes.get(0) as BufferGeometry);
 		}
+		// One size places nothing: both materials, all of the mesh.
+		const one = panel([]);
+		one.doc.materials.push({ ...panelMaterial, name: "over" });
+		const single = one.doc.nodes[1].mesh;
+		if (single) {
+			single.materials = [0, 1];
+			single.parts = [300];
+		}
+		const lone = stage([{ template: one }], still);
+		lone.update(0.5);
+		expect(drawn(lone.mount).length).toBe(2);
 	});
 
 	test("a skinned mesh follows the nodes that are its bones", () => {
