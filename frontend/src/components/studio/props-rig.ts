@@ -9,10 +9,10 @@ import {
 	type AnimationClip,
 	AnimationMixer,
 	type Group,
-	type Material,
 	Matrix3,
 	type Mesh,
 	type Object3D,
+	type ShaderMaterial,
 	Vector3,
 } from "three";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
@@ -24,11 +24,14 @@ import {
 	type PoseSampler,
 } from "@/components/studio/fx/effects-rig";
 import {
+	dressEffectMeshes,
+	setPropEffectTime,
+} from "@/components/studio/fx/prop-material";
+import {
 	disposeObject,
 	type LoadedModel,
 	resolveDataTextures,
 } from "@/components/studio/load-model";
-import { extrasOf, isVfxShader } from "@/components/studio/npr/extras";
 import {
 	applyShading,
 	disposeShading,
@@ -67,24 +70,26 @@ function getLoader(): GLTFLoader {
 
 const LOD_NAME = /_lod([1-9]\d*)(?:$|[^0-9])/i;
 
-/** Hides game-side helpers that never draw: LOD levels and VFX meshes. */
-function hideHelpers(root: Object3D): void {
+/** Hides the LOD levels, which never draw. */
+function hideLods(root: Object3D): void {
 	root.traverse((node) => {
 		const mesh = node as Mesh;
 		if (!mesh.isMesh) return;
 		mesh.frustumCulled = false;
-		if (LOD_NAME.test(mesh.name)) {
-			mesh.visible = false;
-			return;
-		}
-		const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-		if (mats.some((m: Material) => isVfxShader(extrasOf(m)?.shader))) {
-			mesh.visible = false;
-		}
+		if (LOD_NAME.test(mesh.name)) mesh.visible = false;
 	});
 }
 
-async function loadPropGlb(url: string, signal: AbortSignal): Promise<Group> {
+interface PropScene {
+	scene: Group;
+	/** The effect-shader materials of its meshes, which draw with time. */
+	effects: ShaderMaterial[];
+}
+
+async function loadPropGlb(
+	url: string,
+	signal: AbortSignal,
+): Promise<PropScene> {
 	const buf = await fetchBytes(url, { signal, onProgress: () => {} });
 	const gltf = await getLoader().parseAsync(buf, "");
 	await resolveDataTextures(gltf);
@@ -92,8 +97,8 @@ async function loadPropGlb(url: string, signal: AbortSignal): Promise<Group> {
 		disposeObject(gltf.scene);
 		throw new DOMException("Aborted", "AbortError");
 	}
-	hideHelpers(gltf.scene);
-	return gltf.scene;
+	hideLods(gltf.scene);
+	return { scene: gltf.scene, effects: dressEffectMeshes(gltf.scene) };
 }
 
 // ------------------------------------------------------------- rig
@@ -107,8 +112,9 @@ interface MountedDeco {
 	root: Object3D;
 	/** Objects to toggle per visibility node path. */
 	targets: Map<string, Object3D[]>;
-	/** The helper visibility (LODs, VFX) each object had after loading. */
+	/** The visibility each object had after loading (LODs and what cannot draw are hidden). */
 	baseline: Map<Object3D, boolean>;
+	effects: ShaderMaterial[];
 	/** The prop's own clips by index path, and what plays them. */
 	clips: Map<string, AnimationClip>;
 	mixer: AnimationMixer | null;
@@ -140,6 +146,7 @@ export class PropsRig {
 	private walkClip: string | null = null;
 	private walkState: string | null = null;
 	private weapons: MountedWeapon[] = [];
+	private weaponEffects: ShaderMaterial[] = [];
 	private decos: MountedDeco[] = [];
 	private weaponOn = true;
 	private propsOn = true;
@@ -185,11 +192,12 @@ export class PropsRig {
 			const info = cs.weapon;
 			jobs.push(
 				loadPropGlb(modelFileUrl(info.glb as string), signal).then(
-					(scene) => {
+					({ scene, effects }) => {
 						if (signal.aborted || this.disposed) {
 							disposeObject(scene);
 							return;
 						}
+						this.weaponEffects = effects;
 						this.mountWeapon(scene, info, look);
 					},
 					(error: unknown) => {
@@ -226,7 +234,7 @@ export class PropsRig {
 				);
 				jobs.push(
 					Promise.all([loadPropGlb(modelFileUrl(path), signal), clips]).then(
-						([scene, loaded]) => {
+						([{ scene, effects }, loaded]) => {
 							if (signal.aborted || this.disposed) {
 								disposeObject(scene);
 								return;
@@ -236,6 +244,7 @@ export class PropsRig {
 								item,
 								look,
 								new Map(loaded.filter((entry) => entry !== null)),
+								effects,
 							);
 						},
 						(error: unknown) => {
@@ -334,6 +343,7 @@ export class PropsRig {
 		item: DecoItem,
 		look: Look,
 		clips: Map<string, AnimationClip>,
+		effects: ShaderMaterial[] = [],
 	): void {
 		const node = this.mountNode(item.mount);
 		if (!node) {
@@ -351,6 +361,7 @@ export class PropsRig {
 			root: scene,
 			targets: new Map(),
 			baseline,
+			effects,
 			clips,
 			mixer: clips.size ? new AnimationMixer(scene) : null,
 			playing: null,
@@ -492,6 +503,7 @@ export class PropsRig {
 		this.lastTime = time;
 		let changed = false;
 		const cs = this.model.charscreen;
+		if (setPropEffectTime(this.weaponEffects, time)) changed = true;
 		if (cs?.weapon && this.weapons.length) {
 			const on = this.weaponOn && weaponVisible(cs.weapon, clip, source, time);
 			if (on !== this.lastWeaponVisible) {
@@ -522,6 +534,7 @@ export class PropsRig {
 					changed = true;
 				}
 				if (!any) continue;
+				if (setPropEffectTime(deco.effects, time)) changed = true;
 				// Restore helper visibility, then apply the tracked nodes.
 				for (const [o, v] of deco.baseline) {
 					if (o !== deco.root && o.visible !== v) {

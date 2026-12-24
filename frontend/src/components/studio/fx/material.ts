@@ -47,6 +47,11 @@ export interface DrawOptions {
 	secondUv: boolean;
 	/** Whether the geometry carries normals a rim light can read. */
 	normals?: boolean;
+	/**
+	 * The geometry's V runs down, as a model's does (an effect's own shapes
+	 * keep the game's, running up).
+	 */
+	gltfUv?: boolean;
 }
 
 type ST = [number, number, number, number];
@@ -95,6 +100,15 @@ varying vec4 vCustom;
 varying vec3 vNormal;
 varying vec3 vToEye;
 #endif
+#include <skinning_pars_vertex>
+
+vec2 gameUv(vec2 p) {
+#ifdef FX_GLTF_UV
+	return vec2(p.x, 1.0 - p.y);
+#else
+	return p;
+#endif
+}
 
 vec2 turned(vec2 p, float angle) {
 	float c = cos(angle);
@@ -115,10 +129,18 @@ void main() {
 	vCustom = vec4(0.0);
 	vUv = uv;
 #elif FX_MODE == 6
-	mv = modelViewMatrix * vec4(position, 1.0);
+	vec3 transformed = position;
+	vec3 objectNormal = vec3(0.0, 0.0, 1.0);
+#ifdef FX_NORMALS
+	objectNormal = normal;
+#endif
+	#include <skinbase_vertex>
+	#include <skinnormal_vertex>
+	#include <skinning_vertex>
+	mv = modelViewMatrix * vec4(transformed, 1.0);
 	vColor = vec4(1.0);
 	vCustom = vec4(0.0);
-	vUv = uv;
+	vUv = gameUv(uv);
 #else
 	vec2 corner = position.xy + uPivot.xy;
 	vColor = iColor;
@@ -173,13 +195,13 @@ void main() {
 	vColor *= color;
 #endif
 #ifdef FX_SECOND_UV
-	vUv2 = uv1;
+	vUv2 = gameUv(uv1);
 #else
 	vUv2 = vUv;
 #endif
 #ifdef FX_NORMALS
 #if FX_MODE == 6
-	vNormal = normalMatrix * normal;
+	vNormal = normalMatrix * objectNormal;
 #endif
 	vToEye = -mv.xyz;
 #endif
@@ -374,6 +396,7 @@ export function effectMaterial(
 	if (draw.vertexColors) defines.FX_VERTEX_COLORS = "";
 	if (draw.secondUv) defines.FX_SECOND_UV = "";
 	if (draw.normals && params.fresnel) defines.FX_NORMALS = "";
+	if (draw.gltfUv) defines.FX_GLTF_UV = "";
 	if (textures.main) defines.FX_HAS_MAIN = "";
 	if (params.mainAsAlpha) defines.FX_MAIN_AS_ALPHA = "";
 	if (textures.disturb && disturb) defines.FX_DISTURB = "";
