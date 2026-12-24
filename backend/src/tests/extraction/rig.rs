@@ -1440,7 +1440,8 @@ fn candidates_skip_prefabs_without_renderers() {
 /// Stores of chunks scanned before mesh streams of gameplay props were kept.
 mod store_rules {
     use crate::extraction::rig::store::{
-        CabRecord, STORE_RULES, gained_resources, is_current, keeps_resources, needs_rescan,
+        CabRecord, STORE_RULES, gained_file, gained_resources, is_current, is_rig_relevant,
+        keeps_resources, needs_rescan,
     };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -1513,6 +1514,28 @@ mod store_rules {
         assert!(needs_rescan(&effect.0, "C"));
         std::fs::write(effect.0.join("index/C.rules"), format!("{STORE_RULES}\n")).unwrap();
         assert!(is_current(&effect.0, "C"));
+    }
+
+    #[test]
+    fn effect_prefabs_of_particle_systems_alone_are_kept_from_rules_3() {
+        const PREFAB: &str =
+            "assets/beyond/dynamicassets/gameplay/effects/prefabs/p_fxui_liino_relax_sp_01.prefab";
+        const VFX_ASSET: &str =
+            "assets/beyond/dynamicassets/gameplay/effects/vfx/p_fxui_liino_relax_sp_01.asset";
+        let particles = rec(PREFAB, &[1, 4, 114, 142, 198, 199], &[]);
+        assert!(is_rig_relevant(&particles.classes, &particles.containers));
+        let data = rec(VFX_ASSET, &[1, 4, 114, 142], &[]);
+        assert!(!is_rig_relevant(&data.classes, &data.containers));
+        assert!(gained_file(&particles, 2));
+        assert!(!gained_file(&particles, STORE_RULES));
+        // One that holds a material was kept from the first rules on.
+        assert!(!gained_file(&rec(PREFAB, &[1, 4, 21, 142, 198, 199], &[]), 2));
+
+        let store = Store::new("prefab-at-2", &[particles]);
+        std::fs::write(store.0.join("index/C.rules"), "2\n").unwrap();
+        assert!(needs_rescan(&store.0, "C"));
+        std::fs::write(store.0.join("index/C.rules"), format!("{STORE_RULES}\n")).unwrap();
+        assert!(is_current(&store.0, "C"));
     }
 
     /// A store directory of its own, removed when the test ends.
