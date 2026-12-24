@@ -280,6 +280,29 @@ fn animator_slots(clip: ObjRef, loops: bool) -> [Option<ObjRef>; 3] {
     }
 }
 
+/// Whether an Animator is switched on. One that does not say is.
+fn animator_plays(animator: &Value) -> bool {
+    let on = animator.get("m_Enabled");
+    on.and_then(Value::as_i64) != Some(0) && on.and_then(Value::as_bool) != Some(false)
+}
+
+/// The clip pointers of an animator controller, each once: a controller lists a clip
+/// once per state that plays it.
+fn controller_clips(controller: &Value) -> Vec<&Value> {
+    let mut out: Vec<&Value> = Vec::new();
+    for p in controller
+        .get("m_AnimationClips")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
 impl Walk<'_, '_> {
     fn visit(&mut self, t: ObjRef, parent: Option<usize>, depth: usize) {
         if depth > 64 || self.nodes.len() >= MAX_NODES {
@@ -508,7 +531,7 @@ impl Walk<'_, '_> {
     /// first.
     fn animator_clip(&mut self, animator: ObjRef, node: &str) -> Option<[Option<ObjRef>; 3]> {
         let (_, a) = self.exp.read(animator)?;
-        if a.get("m_Enabled").and_then(Value::as_i64) == Some(0) {
+        if !animator_plays(&a) {
             return None;
         }
         let silent = a.pointer("/m_Controller/m_PathID").and_then(Value::as_i64) == Some(0);
@@ -530,15 +553,8 @@ impl Walk<'_, '_> {
             return None;
         }
         let mut clips: Vec<ObjRef> = Vec::new();
-        for p in controller
-            .get("m_AnimationClips")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(c) = self.exp.resolve(ctrl.file, Some(p))
-                && !clips.contains(&c)
-            {
+        for p in controller_clips(&controller) {
+            if let Some(c) = self.exp.resolve(ctrl.file, Some(p)) {
                 clips.push(c);
             }
         }
@@ -1099,6 +1115,20 @@ mod tests {
         assert!(!clip_loops(&json!({})));
         assert_eq!(animator_slots(clip, false), [Some(clip), None, None]);
         assert_eq!(animator_slots(clip, true), [None, Some(clip), None]);
+    }
+
+    #[test]
+    fn an_animator_switched_off_plays_nothing_and_a_clip_listed_twice_is_one() {
+        assert!(animator_plays(&json!({})));
+        assert!(animator_plays(&json!({ "m_Enabled": 1 })));
+        assert!(!animator_plays(&json!({ "m_Enabled": 0 })));
+        assert!(!animator_plays(&json!({ "m_Enabled": false })));
+
+        let a = json!({ "m_FileID": 0, "m_PathID": 7 });
+        let b = json!({ "m_FileID": 2, "m_PathID": 7 });
+        let controller = json!({ "m_AnimationClips": [a, b, a] });
+        assert_eq!(controller_clips(&controller), vec![&a, &b]);
+        assert!(controller_clips(&json!({})).is_empty());
     }
 
     fn curve(type_id: i64, attribute: u32, width: usize, values: &[f32]) -> BoundCurve {
