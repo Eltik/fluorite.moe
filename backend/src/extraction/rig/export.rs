@@ -222,6 +222,17 @@ impl<'a> Exporter<'a> {
         }
     }
 
+    /// The file a pointer leads to, as the pointing file names it, and the object's
+    /// id there: `None` for a null pointer or one into the pointing file itself.
+    pub fn external_target(&self, from: usize, value: Option<&Value>) -> Option<(String, i64)> {
+        let (file_id, path_id) = pptr(value)?;
+        let sf = &self.src.files.files.get(from)?.sf;
+        let ext = usize::try_from(file_id - 1)
+            .ok()
+            .and_then(|i| sf.externals.get(i))?;
+        Some((ext.path.clone(), path_id))
+    }
+
     fn object_index(&mut self, r: ObjRef) -> Option<usize> {
         let sf = &self.src.files.files.get(r.file)?.sf;
         let map = self.index.entry(r.file).or_insert_with(|| {

@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use serde_json::{Map, Value, json};
 
 use super::anim::{self, BoundCurve};
+use super::builtin;
 use super::export::{ExportOptions, Exporter, ObjRef};
 use super::gltf::ARRAY_BUFFER;
 use super::material::{self, TextureRole};
@@ -90,6 +91,8 @@ struct Walk<'a, 'b> {
     materials: Vec<Value>,
     material_of: HashMap<ObjRef, usize>,
     mesh_of: HashMap<ObjRef, Option<usize>>,
+    /// The engine's own primitive, by its id there → its glTF mesh.
+    builtin_of: HashMap<i64, Option<usize>>,
     /// The effect's own timing, from the component on its root.
     logic: Option<Value>,
     /// Per animated node: the script's clip references, in `CLIP_SLOTS` order.
@@ -397,10 +400,7 @@ impl Walk<'_, '_> {
         if let (Some(f), Some(d)) = (filter, drawn)
             && let Some((_, fv)) = self.exp.read(f)
             && let Some((_, dv)) = self.exp.read(d)
-            && let Some(mesh) = self
-                .exp
-                .resolve(f.file, fv.get("m_Mesh"))
-                .and_then(|m| self.mesh(m))
+            && let Some(mesh) = self.mesh_at(f.file, fv.get("m_Mesh"))
         {
             let materials = self.material_list(d.file, &dv);
             self.nodes[index]["mesh"] = json!({
@@ -502,8 +502,8 @@ impl Walk<'_, '_> {
         out.insert("materials".into(), Value::Array(materials));
         let mut meshes = Vec::new();
         for key in ["m_Mesh", "m_Mesh1", "m_Mesh2", "m_Mesh3"] {
-            if let Some(m) = self.exp.resolve(file, rv.get(key)) {
-                meshes.push(json!(self.mesh(m)));
+            if let Some(m) = self.mesh_at(file, rv.get(key)) {
+                meshes.push(json!(m));
             }
         }
         out.insert("meshes".into(), Value::Array(meshes));
@@ -753,20 +753,51 @@ impl Walk<'_, '_> {
         Some(index)
     }
 
+    /// The glTF mesh a mesh pointer in `file` leads to: a stored mesh, or one of the
+    /// engine's own primitives, which no bundle carries.
+    fn mesh_at(&mut self, file: usize, pointer: Option<&Value>) -> Option<usize> {
+        if let Some(m) = self.exp.resolve(file, pointer) {
+            return self.mesh(m);
+        }
+        let (path, id) = self.exp.external_target(file, pointer)?;
+        if !path.eq_ignore_ascii_case(builtin::DEFAULT_RESOURCES) {
+            return None;
+        }
+        if let Some(&cached) = self.builtin_of.get(&id) {
+            return cached;
+        }
+        let made = match builtin::mesh(&path, id) {
+            Some(mesh) => self.push_mesh(&mesh),
+            None => {
+                self.warnings.push(format!(
+                    "built-in mesh {id} is not made; what draws it is left out"
+                ));
+                None
+            }
+        };
+        self.builtin_of.insert(id, made);
+        made
+    }
+
+    fn push_mesh(&mut self, mesh: &crate::extraction::mesh::DecodedMesh) -> Option<usize> {
+        let (attributes, indices) = primitive(&mut self.exp.builder, mesh)?;
+        let b = &mut self.exp.builder;
+        b.meshes.push(json!({
+            "name": mesh.name,
+            "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
+        }));
+        Some(b.meshes.len() - 1)
+    }
+
     /// A particle mesh as a glTF mesh, in Unity space, every submesh in one primitive.
     fn mesh(&mut self, mref: ObjRef) -> Option<usize> {
         if let Some(&cached) = self.mesh_of.get(&mref) {
             return cached;
         }
-        let made = self.exp.decode(mref).and_then(|(_, mesh)| {
-            let (attributes, indices) = primitive(&mut self.exp.builder, &mesh)?;
-            let b = &mut self.exp.builder;
-            b.meshes.push(json!({
-                "name": mesh.name,
-                "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
-            }));
-            Some(b.meshes.len() - 1)
-        });
+        let made = self
+            .exp
+            .decode(mref)
+            .and_then(|(_, mesh)| self.push_mesh(&mesh));
         self.mesh_of.insert(mref, made);
         made
     }
@@ -1005,6 +1036,7 @@ pub fn export(
         materials: Vec::new(),
         material_of: HashMap::new(),
         mesh_of: HashMap::new(),
+        builtin_of: HashMap::new(),
         logic: None,
         clips: Vec::new(),
         mesh_nodes: 0,
