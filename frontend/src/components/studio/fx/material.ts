@@ -10,8 +10,10 @@
  * by how reference renders of the same clips look: the blend texture lays
  * over the main colour by its own alpha, and the dissolve keeps what its
  * texture has above the progress, with the edge the material gives (its
- * schedule offset is not used). Not covered: soft blending against the
- * scene depth, fresnel, vertex offset.
+ * schedule offset is not used). The fresnel rim thins the alpha after it is
+ * clamped: a material whose alpha multiplier is far above one (a water
+ * ball at ten) is a rim in the reference renders, not a filled disc. Not
+ * covered: soft blending against the scene depth, vertex offset.
  */
 import {
 	BackSide,
@@ -340,7 +342,6 @@ void main() {
 	facing = abs(dot(normalize(vNormal), normalize(vToEye)));
 #endif
 	float rim = clamp(pow(uFresnel.z > 0.5 ? facing : 1.0 - facing, uFresnel.x) + uFresnel.y, 0.0, 1.0);
-	alpha *= mix(1.0, rim, uFresnel.w);
 #endif
 #ifdef FX_DISSOLVE
 	float kept = sampleAt(uDissolve, placed(uDissolveUvSet, uDissolveST, uDissolveSpeed, vCustom.z, uDissolveRotate)).r;
@@ -357,6 +358,9 @@ void main() {
 	rgb += uFresnelColor * rim;
 #endif
 	alpha = clamp(alpha * uTint.a * uAlpha * vColor.a, 0.0, 1.0);
+#ifdef FX_FRESNEL
+	alpha *= mix(1.0, rim, uFresnel.w);
+#endif
 #if FX_BLEND == 2
 	// A factor the picture is multiplied by, not light: no tone curve, and
 	// where there is nothing it stays exactly one.

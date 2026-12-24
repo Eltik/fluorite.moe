@@ -804,6 +804,22 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(drawn(on.mount)[0].material.defines.FX_FRESNEL).toBe("");
 	});
 
+	test("the rim thins the alpha after the clamp, so an alpha multiplier of ten still leaves a rim", () => {
+		const rim: EffectMaterial = {
+			...panelMaterial,
+			floats: { _UseFresnel: 1, _TintColorAlpha: 10 },
+			keywords: ["_USE_FRESNEL"],
+		};
+		const on = stage([{ template: panel([], rim) }], still);
+		on.update(0);
+		const source: string = drawn(on.mount)[0].material.fragmentShader;
+		const clamp = source.indexOf("alpha = clamp(alpha * uTint.a");
+		const thin = source.indexOf("alpha *= mix(1.0, rim, uFresnel.w)");
+		expect(clamp).toBeGreaterThan(-1);
+		expect(thin).toBeGreaterThan(clamp);
+		expect(source.indexOf("alpha *= mix(1.0, rim", thin + 1)).toBe(-1);
+	});
+
 	test("a mesh keeps the clock of its effect, its renderer's switch, and gives its material back", () => {
 		const off = panel([]);
 		off.doc.nodes[1] = {
