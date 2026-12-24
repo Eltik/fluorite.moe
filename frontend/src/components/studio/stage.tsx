@@ -498,10 +498,11 @@ function measure(object: Group): Framing {
 	const box = new Box3();
 	const part = new Box3();
 	const visit = (node: Group | Mesh) => {
-		// Nothing frames the view on a helper: an effect's mesh flies where it likes.
-		if (!node.visible || isHelper(node)) return;
+		if (!node.visible) return;
 		const mesh = node as Mesh;
-		if (mesh.isMesh && mesh.geometry) {
+		// Nothing frames the view on a helper: an effect's mesh flies where it
+		// likes. What hangs under one still counts.
+		if (mesh.isMesh && mesh.geometry && !isHelper(node)) {
 			const skinned = mesh as SkinnedMesh;
 			if (skinned.isSkinnedMesh) {
 				skinned.skeleton.update();

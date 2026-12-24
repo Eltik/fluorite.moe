@@ -133,7 +133,9 @@ export function parseEffect(json: unknown): EffectDoc | null {
 			// A skin that cannot be used leaves no mesh: unskinned it would
 			// draw in its bind pose, somewhere it never is.
 			const skin = whole ? parseSkin(mesh.skin, effect.nodes.length) : null;
-			const drawable = whole && (skinned ? skin !== null : true);
+			// `mesh.skin` is where an export from before the key put it.
+			const bound = skinned !== undefined || mesh?.skin != null;
+			const drawable = whole && (bound ? skin !== null : true);
 			return {
 				...rest,
 				mesh: drawable

@@ -1002,6 +1002,12 @@ impl Tables {
     }
 
     pub fn mount(&self, id: &str, mount: i64) -> Option<&str> {
+        self.mount_where(id, mount, |_| true)
+    }
+
+    /// As [`Self::mount`], passing over the names `usable` refuses: a form's table may
+    /// name an anchor where the character's names a node.
+    fn mount_where(&self, id: &str, mount: i64, usable: impl Fn(&str) -> bool) -> Option<&str> {
         let mut owners: Vec<(&String, &HashMap<i64, String>)> = self
             .mounts
             .iter()
@@ -1011,7 +1017,7 @@ impl Tables {
         owners.sort_by_key(|(owner, _)| std::cmp::Reverse(owner.len()));
         owners
             .into_iter()
-            .find_map(|(_, table)| table.get(&mount))
+            .find_map(|(_, table)| table.get(&mount).filter(|name| usable(name)))
             .map(String::as_str)
     }
 }
@@ -1260,8 +1266,7 @@ fn character_mount<'a>(
         return Some("");
     }
     tables
-        .mount(id, mount)
-        .filter(|name| nodes.is_empty() || nodes.contains(*name))
+        .mount_where(id, mount, |name| nodes.is_empty() || nodes.contains(name))
         .or_else(|| {
             if tables.has_mounts(id) {
                 performs::mount_node(mount)
@@ -2947,6 +2952,14 @@ mod tests {
             character_mount(&tables, "chr_0037_minghe", 152, &nodes),
             None
         );
+        // A form whose table names an anchor takes the character's node.
+        let nodes: HashSet<String> = ["base".to_string()].into();
+        assert_eq!(
+            character_mount(&tables, "chr_0030_zhuangfy_ult", 152, &nodes),
+            Some("base")
+        );
+        // A form with no table of its own still has one: the character's.
+        assert_eq!(at("chr_0037_minghe02", 153), None);
     }
 
     fn pptr_list(n: usize) -> Vec<Option<String>> {

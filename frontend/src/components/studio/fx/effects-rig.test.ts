@@ -468,7 +468,24 @@ describe("effects rig, an effect's own meshes and clips", () => {
 
 	test("a skinned mesh follows the nodes that are its bones", () => {
 		const template = panel([moved]);
-		const pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -3, 0, 0, 1];
+		const pose = (x: number) => [
+			1,
+			0,
+			0,
+			0,
+			0,
+			1,
+			0,
+			0,
+			0,
+			0,
+			1,
+			0,
+			x,
+			0,
+			0,
+			1,
+		];
 		template.doc.nodes.push({
 			...node,
 			name: "body",
@@ -477,7 +494,7 @@ describe("effects rig, an effect's own meshes and clips", () => {
 				mesh: 1,
 				materials: [0],
 				enabled: true,
-				skin: { joints: [1], inverse: pose },
+				skin: { joints: [1, 0], inverse: [...pose(-3), ...pose(-7)] },
 			},
 		});
 		template.doc.nodes[1] = { ...template.doc.nodes[1], mesh: null };
@@ -495,17 +512,29 @@ describe("effects rig, an effect's own meshes and clips", () => {
 			new BufferAttribute(new Float32Array(12).fill(0.25), 4),
 		);
 		template.meshes.set(1, geometry);
-		const { mount, update } = stage([{ template }], still);
+		const { mount, update, rig } = stage([{ template }], still);
 		update(0.5);
 		const [mesh] = drawn(mount) as unknown as SkinnedMesh[];
 		expect(mesh.isSkinnedMesh).toBe(true);
 		expect(mesh.parent?.name).toBe("body");
-		expect(mesh.skeleton.bones.map((b) => b.name)).toEqual(["panel"]);
-		expect(mesh.skeleton.boneInverses[0].elements[12]).toBe(-3);
+		expect(mesh.skeleton.bones.map((b) => b.name)).toEqual([
+			"panel",
+			template.doc.nodes[0].name,
+		]);
+		expect(mesh.skeleton.boneInverses.map((m) => m.elements[12])).toEqual([
+			-3, -7,
+		]);
 		expect(mesh.bindMatrix.elements).toEqual(new Matrix4().elements);
 		// The clip moves the bone, not the mesh's own node.
 		expect(mesh.skeleton.bones[0].position.x).toBeCloseTo(2, 9);
 		expect(mesh.parent?.position.x).toBeCloseTo(0, 9);
+		// The skeleton is the play's own, and goes with it.
+		let gone = 0;
+		mesh.skeleton.dispose = () => {
+			gone++;
+		};
+		rig.dispose();
+		expect(gone).toBe(1);
 	});
 
 	test("a skinned mesh whose geometry has no bone weights is not drawn", () => {

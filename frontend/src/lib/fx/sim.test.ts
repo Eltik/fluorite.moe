@@ -708,6 +708,29 @@ describe("effect data", () => {
 							mesh(undefined),
 							// A skinned mesh with no skin at all.
 							{ ...bone, skinned: { mesh: 0, materials: [0] } },
+							// An export from before the key: the skin sits on `mesh`.
+							{
+								...bone,
+								mesh: { mesh: 0, materials: [0], skin: { joints: [9] } },
+							},
+							{
+								...bone,
+								mesh: {
+									mesh: 0,
+									materials: [0],
+									skin: { joints: [0], inverse: pose },
+								},
+							},
+							// Both keys: the skinned one is the mesh.
+							{
+								...bone,
+								mesh: { mesh: 0, materials: [0] },
+								skinned: {
+									mesh: 1,
+									materials: [0],
+									skin: { joints: [0], inverse: pose },
+								},
+							},
 						],
 						systems: [],
 						materials: [],
@@ -721,6 +744,9 @@ describe("effect data", () => {
 		expect(doc?.nodes[4].mesh?.skin).toBeNull();
 		expect(doc?.nodes[4].mesh?.enabled).toBe(true);
 		expect(doc?.nodes[5].mesh).toBeNull();
+		expect(doc?.nodes[6].mesh).toBeNull();
+		expect(doc?.nodes[7].mesh?.skin?.joints).toEqual([0]);
+		expect(doc?.nodes[8].mesh?.mesh).toBe(1);
 		expect(doc?.nodes[1]).not.toHaveProperty("skinned");
 	});
 
