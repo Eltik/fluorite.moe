@@ -350,7 +350,10 @@ export interface MaterialParams {
 	/** Row-major 2x2 the main UV turns by, about its centre. */
 	mainRotate: [number, number, number, number];
 	disturb: [number, number];
-	/** The colour a blend texture lays over the main one, or null without one. */
+	/**
+	 * The colour a blend texture lays over the main one, or null without one
+	 * (see `blendTint`).
+	 */
 	blendTint: [number, number, number, number] | null;
 	/**
 	 * Light at glancing angles (or, flipped, facing ones): the colour it adds
@@ -397,6 +400,22 @@ function uvSet(weights: number[] | undefined, shown: number): number {
 }
 
 /** The settings of the game's effect shader this player draws with. */
+/**
+ * The tint of a material's blend texture, or null when it lays nothing
+ * over the main colour: the blend is off, or its tint is black. Laid over
+ * as it reads, a black tint would put out the whole layer, and reference
+ * renders show those layers lit (a spreading ring of mist at a hundred
+ * times its texture's brightness), so a black tint is read as a blend
+ * left unused.
+ */
+export function blendTint(
+	m: EffectMaterial,
+): [number, number, number, number] | null {
+	if ((m.floats._UseBlend ?? 0) === 0) return null;
+	const tint = m.colors._BlendTint ?? [1, 1, 1, 1];
+	return tint[0] === 0 && tint[1] === 0 && tint[2] === 0 ? null : tint;
+}
+
 export function materialParams(m: EffectMaterial): MaterialParams {
 	const f = (name: string, fallback: number) => m.floats[name] ?? fallback;
 	const c = (name: string): [number, number, number, number] =>
@@ -437,8 +456,7 @@ export function materialParams(m: EffectMaterial): MaterialParams {
 		disturb: disturbs
 			? [f("_DisturbUIntensity1", 0), f("_DisturbVIntensity1", 0)]
 			: [0, 0],
-		blendTint:
-			f("_UseBlend", 0) !== 0 ? (m.colors._BlendTint ?? [1, 1, 1, 1]) : null,
+		blendTint: blendTint(m),
 		fresnel:
 			f("_UseFresnel", 0) !== 0 && m.keywords.includes("_USE_FRESNEL")
 				? {

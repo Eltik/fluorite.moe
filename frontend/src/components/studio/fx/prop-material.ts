@@ -35,6 +35,7 @@ import {
 	NPR_TEXTURES_KEY,
 } from "@/components/studio/npr/extras";
 import {
+	blendTint,
 	type EffectMaterial,
 	type MaterialParams,
 	materialParams,
@@ -156,7 +157,7 @@ export function legacyParams(m: EffectMaterial): MaterialParams {
 			f("_DisturbUIntensity1", 0) * follows,
 			f("_DisturbVIntensity1", 0) * follows,
 		],
-		blendTint: blends ? (m.colors._BlendTint ?? [1, 1, 1, 1]) : null,
+		blendTint: blends ? blendTint({ ...m, floats: { _UseBlend: 1 } }) : null,
 		fresnel:
 			f("_UseFresnel", 0) !== 0 && m.keywords.includes("_USE_FRESNEL")
 				? {

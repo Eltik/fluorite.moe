@@ -963,4 +963,24 @@ describe("effect data", () => {
 			["_SampleTex5", "dissolve"],
 		]);
 	});
+
+	test("a black blend tint is a blend left unused, not a layer put out", () => {
+		const material = (tint: [number, number, number, number]) => ({
+			name: "m",
+			shader: "HGRP/Effect/VFXBaseV2",
+			keywords: [],
+			queue: 3000,
+			floats: { _UseBlend: 1, _SampleTex2Use: 4 },
+			colors: { _BlendTint: tint },
+			textures: { _SampleTex2: { texture: 0, name: "b" } },
+		});
+		expect(materialParams(material([0, 0, 0, 1])).blendTint).toBeNull();
+		expect(materialParams(material([0, 0, 0, 0.1])).blendTint).toBeNull();
+		expect(materialParams(material([0, 0.5, 0, 1])).blendTint).toEqual([
+			0, 0.5, 0, 1,
+		]);
+		expect(
+			materialParams({ ...material([2, 2, 2, 1]), floats: {} }).blendTint,
+		).toBeNull();
+	});
 });
