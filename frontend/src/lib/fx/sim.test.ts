@@ -682,6 +682,37 @@ describe("effect data", () => {
 		expect(parseEffect({ asset: {} })).toBeNull();
 	});
 
+	test("a mesh keeps its submesh sizes when each is a whole count, and none otherwise", () => {
+		const node = (parts: unknown) => ({
+			name: "n",
+			parent: null,
+			active: true,
+			mesh: { mesh: 0, materials: [0, 1], enabled: true, parts },
+		});
+		const read = (parts: unknown) =>
+			parseEffect({
+				asset: {
+					extras: {
+						effect: {
+							format: 1,
+							name: "fx",
+							nodes: [node(parts)],
+							systems: [],
+							materials: [],
+						},
+					},
+				},
+			})?.nodes[0].mesh?.parts;
+		expect(read([3, 6])).toEqual([3, 6]);
+		expect(read([6])).toEqual([6]);
+		// Without sizes, or with ones that cannot be, only the first
+		// material is drawn (see `materialRuns`).
+		expect(read(undefined)).toBeUndefined();
+		expect(read([3, -1])).toBeUndefined();
+		expect(read([1.5])).toBeUndefined();
+		expect(read("3")).toBeUndefined();
+	});
+
 	test("a mesh keeps a skin it can be bound by, and is dropped with one it cannot", () => {
 		const bone = { name: "b", parent: null, active: true };
 		const pose = new Array(16).fill(0);

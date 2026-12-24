@@ -36,6 +36,7 @@ import {
 	existsSync,
 	mkdirSync,
 	readFileSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
@@ -161,6 +162,8 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			},
 		);
 	}
+	// One left by an earlier run would pass for this run's.
+	if (!o.backdrop) rmSync(shotPath(o, "ours", "backdrop"), { force: true });
 	// The last pass is the Parts surface view: one flat colour per material.
 	const passes = [
 		...BACKDROPS,

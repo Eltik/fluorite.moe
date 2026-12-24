@@ -26,6 +26,7 @@ import {
 	standAlone,
 	type Template,
 } from "@/components/studio/fx/effects-rig";
+import { effectCapture } from "@/components/studio/fx/material";
 import type { EffectAnim } from "@/lib/fx/anim";
 import type { Curve, MinMaxCurve, MinMaxGradient } from "@/lib/fx/curves";
 import type {
@@ -478,11 +479,19 @@ describe("effects rig, an effect's own meshes and clips", () => {
 
 	test("a renderer's materials go to the submeshes one by one, the extra to the last", () => {
 		const whole = Number.POSITIVE_INFINITY;
-		expect(materialRuns([4, 7], undefined)).toEqual([
+		expect(materialRuns([4, 7], [6])).toEqual([
 			{ material: 4, start: 0, count: whole },
 			{ material: 7, start: 0, count: whole },
 		]);
-		expect(materialRuns([4, 7], [6])).toEqual(materialRuns([4, 7], undefined));
+		// A file from before the sizes were written may hold several
+		// submeshes run together: the first material alone, as it was drawn.
+		expect(materialRuns([4, 7], undefined)).toEqual([
+			{ material: 4, start: 0, count: whole },
+		]);
+		expect(materialRuns([null, 7], undefined)).toEqual([
+			{ material: 7, start: 0, count: whole },
+		]);
+		expect(materialRuns([null], undefined)).toEqual([]);
 		expect(materialRuns([4, 7], [3, 6])).toEqual([
 			{ material: 4, start: 0, count: 3 },
 			{ material: 7, start: 3, count: 6 },
@@ -509,7 +518,10 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		const second = { ...panelMaterial, name: "over", queue: 3100 };
 		template.doc.materials.push(second);
 		const mesh = template.doc.nodes[1].mesh;
-		if (mesh) mesh.materials = [0, 1];
+		if (mesh) {
+			mesh.materials = [0, 1];
+			mesh.parts = [3];
+		}
 		const { mount, update } = stage([{ template }], still);
 		update(0.5);
 		const both = drawn(mount);
@@ -916,7 +928,8 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		update(0);
 		const material = drawn(mount)[0].material;
 		const source: string = material.fragmentShader;
-		const cover = source.slice(source.lastIndexOf("#else"));
+		const from = source.indexOf("#else", source.indexOf("#elif FX_BLEND == 1"));
+		const cover = source.slice(from, source.indexOf("#endif", from));
 		const peak = cover.indexOf(
 			"float peak = max(1.0, max(rgb.r, max(rgb.g, rgb.b)));",
 		);
@@ -954,8 +967,18 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		);
 		const curve = light.indexOf("#include <colorspace_fragment>");
 		const cover = light.indexOf(
-			"gl_FragColor.a = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));",
+			"gl_FragColor.a = mix(least, most, uSavedClear);",
 		);
+		expect(light).toContain(
+			"float least = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));",
+		);
+		expect(light).toContain(
+			"float most = max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b));",
+		);
+		// One switch for every effect material, off unless a clear picture
+		// is being saved.
+		expect(material.uniforms.uSavedClear).toBe(effectCapture.uSavedClear);
+		expect(effectCapture.uSavedClear.value).toBe(0);
 		expect(lit).toBeGreaterThan(-1);
 		expect(shown).toBeGreaterThan(lit);
 		expect(curve).toBeGreaterThan(shown);

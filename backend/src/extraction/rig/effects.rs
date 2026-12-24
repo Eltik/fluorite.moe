@@ -178,9 +178,10 @@ fn part_sizes(mesh: &crate::extraction::mesh::DecodedMesh) -> Vec<usize> {
     mesh.submeshes.iter().map(Vec::len).collect()
 }
 
-/// What a node's renderer draws. A mesh of several submeshes says where each ends, as
-/// `parts`: the renderer's materials go to them one by one, and a material past the last
-/// submesh draws that one again.
+/// What a node's renderer draws. `parts` is how many indices each submesh of the mesh has:
+/// the renderer's materials go to them one by one, and a material past the last submesh
+/// draws that one again. It is written for one submesh too, so a reader can tell such a
+/// mesh from a file written before the sizes were.
 fn mesh_entry(
     mesh: usize,
     materials: Vec<Value>,
@@ -188,7 +189,7 @@ fn mesh_entry(
     parts: Option<&Vec<usize>>,
 ) -> Value {
     let mut entry = json!({"mesh": mesh, "materials": materials, "enabled": enabled});
-    if let Some(parts) = parts.filter(|p| p.len() > 1) {
+    if let Some(parts) = parts {
         entry["parts"] = json!(parts);
     }
     entry
@@ -1148,9 +1149,9 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_of_one_submesh_carries_no_parts() {
+    fn a_mesh_of_one_submesh_says_so_and_one_of_unknown_size_says_nothing() {
         let entry = mesh_entry(0, vec![json!(1), json!(2)], false, Some(&vec![6]));
-        assert!(entry.get("parts").is_none());
+        assert_eq!(entry["parts"], json!([6]));
         assert_eq!(entry["enabled"], json!(false));
         assert!(mesh_entry(0, Vec::new(), true, None).get("parts").is_none());
     }

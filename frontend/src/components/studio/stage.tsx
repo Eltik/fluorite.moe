@@ -40,6 +40,7 @@ import type { AnimationController } from "@/components/studio/animation";
 import { hasProps } from "@/components/studio/charscreen";
 import { ContactShadows } from "@/components/studio/contact-shadows";
 import type { PoseSampler } from "@/components/studio/fx/effects-rig";
+import { effectCapture } from "@/components/studio/fx/material";
 import {
 	EFFECT_LAYER,
 	isHelper,
@@ -1460,11 +1461,15 @@ function HandleBridge({
 					}
 				}
 				const page = scene.background;
-				if (transparent) scene.background = null;
+				if (transparent) {
+					scene.background = null;
+					effectCapture.uSavedClear.value = 1;
+				}
 				gl.render(scene, camera);
 				scene.background = page;
+				effectCapture.uSavedClear.value = 0;
 				for (const mesh of hidden) mesh.visible = true;
-				if (hidden.length || (transparent && page)) invalidate();
+				if (transparent) invalidate();
 				const src = gl.domElement;
 				const out = document.createElement("canvas");
 				out.width = src.width;

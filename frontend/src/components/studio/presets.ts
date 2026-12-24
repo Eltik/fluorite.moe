@@ -7,7 +7,7 @@ import {
 
 export interface ResolvedBackground {
 	id: Exclude<BackgroundId, "auto">;
-	/** CSS `background` drawn behind the transparent canvas. */
+	/** CSS `background` of the page behind the canvas. */
 	css: string;
 	/** Whether the backdrop is dark (drives grid / shadow contrast). */
 	dark: boolean;

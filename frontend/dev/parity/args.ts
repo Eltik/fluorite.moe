@@ -26,7 +26,7 @@ export interface Options {
 	/**
 	 * A colour, or one of the Studio's two stages, our page is shot on once
 	 * more, as `ours-backdrop.png`: light that adds to what is behind it
-	 * clips on a mid grey as on neither white nor black, so the pair cannot
+	 * shows on a mid grey as on neither white nor black, so the pair cannot
 	 * stand in for it; and a stage is drawn in the canvas, where the page's
 	 * own colour is behind it.
 	 */

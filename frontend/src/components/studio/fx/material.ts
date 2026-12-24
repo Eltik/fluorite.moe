@@ -3,27 +3,38 @@
  * effect shader (`HGRP/Effect/VFXBaseV2`) rebuilt from its settings, since
  * its program is not readable. Covered: main texture with tint, scroll,
  * turn and custom-data scroll, one disturb texture, two masks, a blend
- * texture, a dissolve texture, the three blend modes. Which custom-data
- * component moves which texture is what the shader's own property labels
- * say: x the main texture, y every other one (masks, blend, disturb,
- * dissolve). How far the dissolve has eaten in is z, which no label says:
- * it is read off how the game's effects animate it. Three formulas are not in the data and are
- * chosen by how reference renders of the same clips look. The blend texture
- * lays over the main colour by its brightness times its alpha: most are
- * grey and opaque, and by alpha alone they would replace the main colour
- * whole. The dissolve keeps what its texture has above the progress, with
- * the edge the material gives (its schedule offset is not used). The
- * fresnel rim thins the alpha after it is clamped: a material whose alpha
- * multiplier is far above one (a water ball at ten) is a rim in the
- * reference renders, not a filled disc. Colours the shader marks as gamma
- * (tint, blend tint, fresnel) are raised to linear, above one included.
- * A main texture read as alpha gives the number it stores, though the game
- * marks it as colour. Light brighter than the screen can show is not lost
- * where the alpha is low and keeps its hue, and a layer that adds its light
- * is laid over what is behind as a screen: see the end of the fragment
- * shader. Not covered: soft blending against the scene depth, vertex
- * offset, the "Exp" threshold and intensity most materials set (what they
- * do is not in the data).
+ * texture, a dissolve texture, the three blend modes, the switch that turns
+ * vertex colour off. Which custom-data component moves which texture is
+ * what the shader's own property labels say: x the main texture, y every
+ * other one (masks, blend, disturb, dissolve). How far the dissolve has
+ * eaten in is z, which no label says: it is read off how the game's effects
+ * animate it. Three formulas are not in the data and are chosen by how
+ * reference renders of the same clips look. The blend texture lays over
+ * the main colour by its brightness times its alpha: most are grey and
+ * opaque, and by alpha alone they would replace the main colour whole. The
+ * dissolve keeps what its texture has above the progress, with the edge the
+ * material gives (its schedule offset is not used). The fresnel rim thins
+ * the alpha after it is clamped: a material whose alpha multiplier is far
+ * above one (a water ball at ten) is a rim in the reference renders, not a
+ * filled disc. Colours the shader marks as gamma (tint, blend tint,
+ * fresnel) are raised to linear, above one included. A main texture read
+ * as alpha gives the number it stores, though the game marks it as colour.
+ *
+ * The game adds an effect's light in linear numbers; the canvas holds
+ * display numbers. A layer that adds is weighted as light, keeps its hue
+ * past what the screen shows, and is laid over what the canvas holds as a
+ * screen: see the end of the fragment shader. That is exact on black and
+ * where the light is strong. Elsewhere it is not: the faintest light comes
+ * out up to six times too strong on a mid grey, and light of middling
+ * strength as little as half as strong on a light one. Only a canvas that
+ * holds linear numbers adds as the game does, and the Studio's does not. Under
+ * bloom it does (the pass draws into a linear target), so there the same
+ * factors screen linear numbers, and a flat page colour stays behind a
+ * clear canvas (see `PageBackdrop` in `stage.tsx`).
+ *
+ * Not covered: soft blending against the scene depth, vertex offset, the
+ * "Exp" threshold and intensity most materials set (what they do is not in
+ * the data).
  */
 import {
 	BackSide,
@@ -208,6 +219,8 @@ void main() {
 	vColor *= color;
 #endif
 #ifdef FX_NO_VERTEX_COLOR
+	// A particle's colour and its fade reach the game's shader as vertex
+	// colour, so the switch drops both.
 	vColor = vec4(1.0);
 #endif
 #ifdef FX_SECOND_UV
@@ -230,6 +243,7 @@ uniform float uTime;
 uniform vec2 uResolution;
 uniform vec4 uTint;
 uniform float uIntensity;
+uniform float uSavedClear;
 uniform float uAlpha;
 uniform sampler2D uMain;
 uniform vec4 uMainST;
@@ -385,9 +399,8 @@ void main() {
 #elif FX_BLEND == 1
 	// Light that adds is weighted by its alpha as light, before the display
 	// curve: a strong layer at a low alpha is then as bright as the game's.
-	// Past what the screen shows the hue is kept: clamped channel by
-	// channel, a blue at sixty times came out white where the reference
-	// renders keep it blue.
+	// Past what the screen shows the hue is kept, as the reference renders
+	// keep it: a clamp channel by channel turns a strong blue white.
 	vec3 lit = rgb * alpha;
 	gl_FragColor = vec4(lit / max(1.0, max(lit.r, max(lit.g, lit.b))), 1.0);
 	#include <tonemapping_fragment>
@@ -396,8 +409,13 @@ void main() {
 	// light backdrop as the game's linear addition does not. Over what is
 	// in the canvas the blend is a screen (see the factors below). Over the
 	// page behind a clear canvas only one alpha is to be had: the light's
-	// least channel, a screen for white light, which never darkens.
-	gl_FragColor.a = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));
+	// least channel, a screen for white light, which never darkens. A
+	// picture saved with a clear backdrop takes the greatest instead: no
+	// file holds a colour above its alpha, and light of one hue would be
+	// saved white or not at all.
+	float least = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));
+	float most = max(gl_FragColor.r, max(gl_FragColor.g, gl_FragColor.b));
+	gl_FragColor.a = mix(least, most, uSavedClear);
 #else
 	// A layer that covers goes through the tone curve and the encoding
 	// before it is weighted by its alpha: weighted first, soft edges come
@@ -416,6 +434,12 @@ void main() {
 `;
 
 const linear = (v: number) => Math.max(v, 0) ** 2.2;
+
+/**
+ * One for every effect material while a picture with a clear backdrop is
+ * being saved, zero otherwise (see the alpha of a layer that adds).
+ */
+export const effectCapture = { uSavedClear: { value: 0 } };
 
 // By blend mode: cover, add, multiply. Adding is a screen over what the
 // canvas holds, `src * (1 - dst) + dst`, and plain addition where it is
@@ -454,6 +478,7 @@ export function effectMaterial(
 		uPivot: { value: new Vector3(...draw.pivot) },
 		uTint: { value: new Vector4(linear(r), linear(g), linear(b), a) },
 		uIntensity: { value: params.intensity },
+		uSavedClear: effectCapture.uSavedClear,
 		uAlpha: { value: params.alpha },
 		uMain: { value: textures.main },
 		uMainST: { value: new Vector4(...textures.mainST) },

@@ -359,13 +359,21 @@ export interface MaterialRun {
  * What each of a renderer's materials draws, as the engine has it: they go
  * to the mesh's submeshes one by one, a material past the last submesh draws
  * that one again, and a submesh with no material is not drawn. `parts` is
- * how many indices each submesh has; without it the mesh is one submesh.
+ * how many indices each submesh has. A file from before it was written has
+ * none, and its mesh may be several submeshes run together: only the first
+ * material is drawn, over all of it, as it always was.
  */
 export function materialRuns(
 	materials: (number | null)[],
 	parts: number[] | undefined,
 ): MaterialRun[] {
-	const sizes = parts && parts.length > 1 ? parts : null;
+	if (!parts) {
+		const first = materials.find((m) => typeof m === "number");
+		return typeof first === "number"
+			? [{ material: first, start: 0, count: Number.POSITIVE_INFINITY }]
+			: [];
+	}
+	const sizes = parts.length > 1 ? parts : null;
 	const starts: number[] = [];
 	let at = 0;
 	for (const size of sizes ?? []) {
