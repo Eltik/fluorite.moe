@@ -13,8 +13,9 @@ export interface EffectNodeMesh {
 	mesh: number;
 	materials: (number | null)[];
 	/**
-	 * How many indices each submesh has, for a mesh of several: the
-	 * materials go to them one by one.
+	 * How many indices each submesh has, one submesh included: the
+	 * materials go to them one by one. Absent from a file exported before
+	 * the sizes were written.
 	 */
 	parts?: number[];
 	enabled: boolean;
@@ -30,9 +31,9 @@ export interface EffectSkin {
 	inverse: number[];
 }
 
-/** A mesh's submesh sizes when every one is a whole count; else none. */
+/** A mesh's submesh sizes when there are some and every one is a whole count; else none. */
 function partSizes(parts: unknown): number[] | undefined {
-	if (!Array.isArray(parts)) return undefined;
+	if (!Array.isArray(parts) || parts.length === 0) return undefined;
 	const whole = parts.every((n) => Number.isInteger(n) && n >= 0);
 	return whole ? (parts as number[]) : undefined;
 }

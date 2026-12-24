@@ -708,6 +708,7 @@ describe("effect data", () => {
 		// Without sizes, or with ones that cannot be, only the first
 		// material is drawn (see `materialRuns`).
 		expect(read(undefined)).toBeUndefined();
+		expect(read([])).toBeUndefined();
 		expect(read([3, -1])).toBeUndefined();
 		expect(read([1.5])).toBeUndefined();
 		expect(read("3")).toBeUndefined();

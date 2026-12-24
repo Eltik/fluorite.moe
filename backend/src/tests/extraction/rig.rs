@@ -440,6 +440,40 @@ fn exported_performs_follow_their_clips_events() {
         }
     }
     assert!(riders > 0);
+
+    // Every mesh of every effect says how its indices split between materials: the
+    // player draws one material only where it does not.
+    let mut meshes = 0;
+    for dir in std::fs::read_dir(models.join("charinfo/deco")).unwrap() {
+        for file in std::fs::read_dir(dir.unwrap().path()).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.starts_with("fx-") || !name.ends_with(".glb") {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let doc: Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+            for node in doc["asset"]["extras"]["effect"]["nodes"]
+                .as_array()
+                .unwrap()
+            {
+                for kind in ["mesh", "skinned"] {
+                    if !node[kind].is_object() {
+                        continue;
+                    }
+                    meshes += 1;
+                    let parts = node[kind]["parts"].as_array();
+                    assert!(
+                        parts.is_some_and(|p| !p.is_empty()),
+                        "{path:?}: {} has a {kind} without parts",
+                        node["name"]
+                    );
+                }
+            }
+        }
+    }
+    assert!(meshes > 0);
 }
 
 /// Exports every prefab of a store directory and checks structure and skin weights.

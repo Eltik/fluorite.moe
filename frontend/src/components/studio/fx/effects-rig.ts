@@ -286,6 +286,12 @@ function particleMesh(
 			{
 				mode,
 				localAligned: mode === 0 && renderer.m_RenderAlignment === 2,
+				// "View" and "Facing": a mesh set so turns with the camera,
+				// which is why most of the game's are set to "Local".
+				viewAligned:
+					mode === 4 &&
+					(renderer.m_RenderAlignment === 0 ||
+						renderer.m_RenderAlignment === 3),
 				tiles: uv
 					? [Math.max(1, uv.tilesX | 0), Math.max(1, uv.tilesY | 0)]
 					: [1, 1],
@@ -361,7 +367,7 @@ export interface MaterialRun {
  * that one again, and a submesh with no material is not drawn. `parts` is
  * how many indices each submesh has. A file from before it was written has
  * none, and its mesh may be several submeshes run together: only the first
- * material is drawn, over all of it, as it always was.
+ * material is drawn, over all of it.
  */
 export function materialRuns(
 	materials: (number | null)[],

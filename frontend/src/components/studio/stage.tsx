@@ -1465,10 +1465,13 @@ function HandleBridge({
 					scene.background = null;
 					effectCapture.uSavedClear.value = 1;
 				}
-				gl.render(scene, camera);
-				scene.background = page;
-				effectCapture.uSavedClear.value = 0;
-				for (const mesh of hidden) mesh.visible = true;
+				try {
+					gl.render(scene, camera);
+				} finally {
+					scene.background = page;
+					effectCapture.uSavedClear.value = 0;
+					for (const mesh of hidden) mesh.visible = true;
+				}
 				if (transparent) invalidate();
 				const src = gl.domElement;
 				const out = document.createElement("canvas");

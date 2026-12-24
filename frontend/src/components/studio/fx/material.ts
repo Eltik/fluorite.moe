@@ -26,7 +26,8 @@
  * screen: see the end of the fragment shader. That is exact on black and
  * where the light is strong. Elsewhere it is not: the faintest light comes
  * out up to six times too strong on a mid grey, and light of middling
- * strength as little as half as strong on a light one. Only a canvas that
+ * strength half as strong on the light stage, less the nearer a page is
+ * to white. Only a canvas that
  * holds linear numbers adds as the game does, and the Studio's does not. Under
  * bloom it does (the pass draws into a linear target), so there the same
  * factors screen linear numbers, and a flat page colour stays behind a
@@ -61,6 +62,8 @@ export interface DrawOptions {
 	mode: DrawMode;
 	/** Billboards lie in the emitter's plane instead of facing the view. */
 	localAligned: boolean;
+	/** Mesh particles take the camera's axes instead of the emitter's. */
+	viewAligned?: boolean;
 	tiles: [number, number];
 	lengthScale: number;
 	velocityScale: number;
@@ -177,13 +180,24 @@ void main() {
 	p.xy = vec2(p.x * cos(iRot.z) - p.y * sin(iRot.z), p.x * sin(iRot.z) + p.y * cos(iRot.z));
 	p.yz = vec2(p.y * cos(iRot.x) - p.z * sin(iRot.x), p.y * sin(iRot.x) + p.z * cos(iRot.x));
 	p.zx = vec2(p.z * cos(iRot.y) - p.x * sin(iRot.y), p.z * sin(iRot.y) + p.x * cos(iRot.y));
+#ifdef FX_VIEW_ALIGNED
+	// The mesh's axes are the camera's, not its node's: right, up and away.
+	// A file's X is the game's turned about, and the view looks down -Z.
+	mv = modelViewMatrix * vec4(iPos, 1.0);
+	mv.xyz += vec3(-p.x, p.y, -p.z) * scale;
+#else
 	mv = modelViewMatrix * vec4(iPos + p, 1.0);
+#endif
 #ifdef FX_NORMALS
 	vec3 n = normal;
 	n.xy = vec2(n.x * cos(iRot.z) - n.y * sin(iRot.z), n.x * sin(iRot.z) + n.y * cos(iRot.z));
 	n.yz = vec2(n.y * cos(iRot.x) - n.z * sin(iRot.x), n.y * sin(iRot.x) + n.z * cos(iRot.x));
 	n.zx = vec2(n.z * cos(iRot.y) - n.x * sin(iRot.y), n.z * sin(iRot.y) + n.x * cos(iRot.y));
+#ifdef FX_VIEW_ALIGNED
+	vNormal = vec3(-n.x, n.y, -n.z);
+#else
 	vNormal = normalMatrix * n;
+#endif
 #endif
 #elif FX_MODE == 1
 	mv = modelViewMatrix * vec4(iPos, 1.0);
@@ -460,6 +474,7 @@ export function effectMaterial(
 		FX_BLEND: params.blend,
 	};
 	if (draw.localAligned) defines.FX_LOCAL_ALIGNED = "";
+	if (draw.viewAligned) defines.FX_VIEW_ALIGNED = "";
 	if (draw.vertexColors) defines.FX_VERTEX_COLORS = "";
 	if (draw.secondUv) defines.FX_SECOND_UV = "";
 	if (draw.normals && params.fresnel) defines.FX_NORMALS = "";

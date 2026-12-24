@@ -484,7 +484,7 @@ describe("effects rig, an effect's own meshes and clips", () => {
 			{ material: 7, start: 0, count: whole },
 		]);
 		// A file from before the sizes were written may hold several
-		// submeshes run together: the first material alone, as it was drawn.
+		// submeshes run together: the first material alone.
 		expect(materialRuns([4, 7], undefined)).toEqual([
 			{ material: 4, start: 0, count: whole },
 		]);
@@ -982,8 +982,8 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(lit).toBeGreaterThan(-1);
 		expect(shown).toBeGreaterThan(lit);
 		expect(curve).toBeGreaterThan(shown);
-		// Read off the colour as it is shown, so over a clear canvas on a
-		// black page nothing changes.
+		// Read off the colour as it is shown: over a clear canvas on a
+		// black page that is the light itself.
 		expect(cover).toBeGreaterThan(curve);
 		expect(light).not.toContain("min(weight, 1.0)");
 		// src * (1 - dst) + dst: the whole light where the canvas is clear,
@@ -1053,7 +1053,7 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		const material = drawn(mount)[0].material;
 		expect(material.defines.FX_NO_VERTEX_COLOR).toBe("");
 		const set = material.vertexShader.indexOf(
-			"vColor = vec4(1.0);\n#endif\n#ifdef FX_SECOND_UV",
+			"#ifdef FX_NO_VERTEX_COLOR\n\t// A particle's colour and its fade reach the game's shader as vertex\n\t// colour, so the switch drops both.\n\tvColor = vec4(1.0);\n#endif\n#ifdef FX_SECOND_UV",
 		);
 		expect(set).toBeGreaterThan(
 			material.vertexShader.indexOf("vColor *= color;"),
@@ -1410,6 +1410,46 @@ describe("effects rig, an effect's own meshes and clips", () => {
 			expect(state(sought.rig.simsOf("clip"))).toEqual(a);
 			expect(state(scrubbed.rig.simsOf("clip"))).toEqual(a);
 		}
+	});
+
+	test("a mesh particle set to face the view takes the camera's axes, one set to its node keeps the node's", () => {
+		const made = (alignment: number | undefined) => {
+			const geometry = new BufferGeometry();
+			geometry.setAttribute(
+				"position",
+				new BufferAttribute(new Float32Array(9), 3),
+			);
+			const t = emitter(
+				[],
+				{},
+				{ m_RenderMode: 4, meshes: [0], m_RenderAlignment: alignment },
+			);
+			t.meshes.set(0, geometry);
+			const { mount, update } = stage([{ template: t }], still);
+			update(0.5);
+			return sprites(mount.parent as Object3D, 4)[0].material;
+		};
+		for (const alignment of [0, 3]) {
+			expect(made(alignment).defines.FX_VIEW_ALIGNED).toBe("");
+		}
+		for (const alignment of [1, 2, 4, undefined]) {
+			expect(made(alignment).defines.FX_VIEW_ALIGNED).toBeUndefined();
+		}
+		const source: string = made(0).vertexShader;
+		const from = source.indexOf("#ifdef FX_VIEW_ALIGNED");
+		const view = source.slice(from, source.indexOf("#else", from));
+		// Placed from the particle's centre in view space, so the node's
+		// turn does not reach it; its size does, by the emitter's scale.
+		expect(view).toContain("mv = modelViewMatrix * vec4(iPos, 1.0);");
+		expect(view).toContain("mv.xyz += vec3(-p.x, p.y, -p.z) * scale;");
+		// A billboard is not a mesh: the switch is for meshes alone.
+		const flat = emitter([], {}, { m_RenderMode: 0, m_RenderAlignment: 0 });
+		const drawnFlat = stage([{ template: flat }], still);
+		drawnFlat.update(0.5);
+		expect(
+			sprites(drawnFlat.mount.parent as Object3D, 0)[0].material.defines
+				.FX_VIEW_ALIGNED,
+		).toBeUndefined();
 	});
 
 	test("mesh particles hand the rim light their normals, and a mesh is culled as its material says", () => {
