@@ -13,6 +13,11 @@ export interface ResolvedBackground {
 	dark: boolean;
 	/** The in-game menu stage (dome and floor) is drawn in the canvas. */
 	stage: boolean;
+	/**
+	 * The one colour the backdrop is, when it is one: the canvas is cleared
+	 * to it as well, so what blends against the backdrop meets it there.
+	 */
+	flat?: string;
 	/** CSS `background` of a vignette layer over the canvas, if any. */
 	vignette?: string;
 	/** Ground disc tint and centre opacity. */
@@ -71,9 +76,12 @@ function vertical(stops: Stop[]): Pick<ResolvedBackground, "css" | "paint"> {
 	};
 }
 
-function solid(color: string): Pick<ResolvedBackground, "css" | "paint"> {
+function solid(
+	color: string,
+): Pick<ResolvedBackground, "css" | "paint" | "flat"> {
 	return {
 		css: color,
+		flat: color,
 		paint: (ctx, w, h) => {
 			ctx.fillStyle = color;
 			ctx.fillRect(0, 0, w, h);

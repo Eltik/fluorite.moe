@@ -212,6 +212,24 @@ function RendererSettings({
 }
 
 /**
+ * Clears the canvas to the page's flat colour. An effect that adds its
+ * light is laid over what the canvas holds as a screen, which the page
+ * behind a clear canvas cannot give it (see `fx/material.ts`).
+ */
+function PageBackdrop({ color }: { color: string | null }) {
+	const scene = useThree((s) => s.scene);
+	const invalidate = useThree((s) => s.invalidate);
+	React.useEffect(() => {
+		scene.background = color ? new Color(color) : null;
+		invalidate();
+		return () => {
+			scene.background = null;
+		};
+	}, [scene, color, invalidate]);
+	return null;
+}
+
+/**
  * Adaptive pixel ratio: capped by the user setting, lowered while the camera
  * moves (drei `regress`), and stepped down when sustained frame rate drops.
  */
@@ -1441,9 +1459,12 @@ function HandleBridge({
 						}
 					}
 				}
+				const page = scene.background;
+				if (transparent) scene.background = null;
 				gl.render(scene, camera);
+				scene.background = page;
 				for (const mesh of hidden) mesh.visible = true;
-				if (hidden.length) invalidate();
+				if (hidden.length || (transparent && page)) invalidate();
 				const src = gl.domElement;
 				const out = document.createElement("canvas");
 				out.width = src.width;
@@ -1790,6 +1811,10 @@ export function Stage({
 			{background.stage && (
 				<StageBackdrop dark={background.dark} floor={prefs.floor} />
 			)}
+			{/* Not under bloom: its pass would take a light page for a highlight. */}
+			<PageBackdrop
+				color={toon && prefs.bloom ? null : (background.flat ?? null)}
+			/>
 			<ModelMount
 				controls={controls}
 				hiddenParts={hiddenParts}

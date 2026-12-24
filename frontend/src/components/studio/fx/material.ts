@@ -19,8 +19,8 @@
  * (tint, blend tint, fresnel) are raised to linear, above one included.
  * A main texture read as alpha gives the number it stores, though the game
  * marks it as colour. Light brighter than the screen can show is not lost
- * where the alpha is low, keeps its hue, and a layer that adds its light
- * covers a bright backdrop by its neutral part: see the end of the fragment
+ * where the alpha is low and keeps its hue, and a layer that adds its light
+ * is laid over what is behind as a screen: see the end of the fragment
  * shader. Not covered: soft blending against the scene depth, vertex
  * offset, the "Exp" threshold and intensity most materials set (what they
  * do is not in the data).
@@ -32,6 +32,7 @@ import {
 	DstColorFactor,
 	FrontSide,
 	OneFactor,
+	OneMinusDstColorFactor,
 	OneMinusSrcAlphaFactor,
 	ShaderMaterial,
 	type Texture,
@@ -381,35 +382,46 @@ void main() {
 	// where there is nothing it stays exactly one.
 	gl_FragColor = vec4(mix(vec3(1.0), clamp(rgb, 0.0, 1.0), alpha), 1.0);
 	#include <colorspace_fragment>
+#elif FX_BLEND == 1
+	// Light that adds is weighted by its alpha as light, before the display
+	// curve: a strong layer at a low alpha is then as bright as the game's.
+	// Past what the screen shows the hue is kept: clamped channel by
+	// channel, a blue at sixty times came out white where the reference
+	// renders keep it blue.
+	vec3 lit = rgb * alpha;
+	gl_FragColor = vec4(lit / max(1.0, max(lit.r, max(lit.g, lit.b))), 1.0);
+	#include <tonemapping_fragment>
+	#include <colorspace_fragment>
+	// The canvas holds display numbers, where plain addition piles up on a
+	// light backdrop as the game's linear addition does not. Over what is
+	// in the canvas the blend is a screen (see the factors below). Over the
+	// page behind a clear canvas only one alpha is to be had: the light's
+	// least channel, a screen for white light, which never darkens.
+	gl_FragColor.a = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));
 #else
-	// The colour goes through the tone curve and the encoding before it is
-	// weighted by its alpha: weighted first, soft edges come out too bright.
-	// A colour brighter than the screen shows would lose that excess to the
-	// clamp before the weight, and a strong light at a low alpha came out
-	// faint. Its excess is spent as weight instead, up to a whole. The hue
-	// is kept past that too: clamped channel by channel, a blue at sixty
-	// times came out white where the reference renders keep it blue.
+	// A layer that covers goes through the tone curve and the encoding
+	// before it is weighted by its alpha: weighted first, soft edges come
+	// out too bright. A colour brighter than the screen shows would lose
+	// that excess to the clamp, so the excess is spent as weight instead,
+	// up to a whole, and the hue is kept.
 	float peak = max(1.0, max(rgb.r, max(rgb.g, rgb.b)));
 	float weight = peak * alpha;
 	gl_FragColor = vec4(rgb / peak, 1.0);
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
 	gl_FragColor.rgb *= min(weight, 1.0);
-#if FX_BLEND == 1
-	// Light added in display numbers piles up on a bright backdrop as light
-	// added in the game's linear ones does not: a faint veil whitens a grey
-	// stage. So what is behind is covered by the light's neutral part, its
-	// least channel, which is a screen for a white light, never darkens a
-	// channel, and changes nothing on black.
-	gl_FragColor.a = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));
-#else
 	gl_FragColor.a = alpha;
-#endif
 #endif
 }
 `;
 
 const linear = (v: number) => Math.max(v, 0) ** 2.2;
+
+// By blend mode: cover, add, multiply. Adding is a screen over what the
+// canvas holds, `src * (1 - dst) + dst`, and plain addition where it is
+// clear.
+const BLEND_SRC = [OneFactor, OneMinusDstColorFactor, DstColorFactor];
+const BLEND_DST = [OneMinusSrcAlphaFactor, OneFactor, ZeroFactor];
 
 /** The material for one way of drawing one effect material. */
 export function effectMaterial(
@@ -529,8 +541,12 @@ export function effectMaterial(
 						? FrontSide
 						: DoubleSide,
 		blending: CustomBlending,
-		blendSrc: params.blend === 2 ? DstColorFactor : OneFactor,
-		blendDst: params.blend === 2 ? ZeroFactor : OneMinusSrcAlphaFactor,
+		blendSrc: BLEND_SRC[params.blend],
+		blendDst: BLEND_DST[params.blend],
+		// How much is covered follows the colour's factors, but for light
+		// that adds: its alpha lays over as a cover's does.
+		blendSrcAlpha: params.blend === 1 ? OneFactor : null,
+		blendDstAlpha: params.blend === 1 ? OneMinusSrcAlphaFactor : null,
 	});
 	material.userData.maskSlots = maskSlots;
 	material.onBeforeRender = (renderer) => {

@@ -4,15 +4,20 @@ import {
 	BufferAttribute,
 	BufferGeometry,
 	DoubleSide,
+	DstColorFactor,
 	FrontSide,
 	Group,
 	Matrix4,
 	type Mesh,
 	Object3D,
+	OneFactor,
+	OneMinusDstColorFactor,
+	OneMinusSrcAlphaFactor,
 	type ShaderMaterial,
 	type SkinnedMesh,
 	Texture,
 	Vector3,
+	ZeroFactor,
 } from "three";
 import {
 	EffectsRig,
@@ -906,26 +911,82 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(source.indexOf("alpha *= mix(1.0, rim", thin + 1)).toBe(-1);
 	});
 
-	test("a light brighter than the screen spends the excess as weight, where a low alpha used to lose it", () => {
+	test("a layer that covers spends light past the screen as weight and keeps its hue", () => {
 		const { mount, update } = stage([{ template: panel([]) }], still);
 		update(0);
-		const source: string = drawn(mount)[0].material.fragmentShader;
-		const peak = source.indexOf(
+		const material = drawn(mount)[0].material;
+		const source: string = material.fragmentShader;
+		const cover = source.slice(source.lastIndexOf("#else"));
+		const peak = cover.indexOf(
 			"float peak = max(1.0, max(rgb.r, max(rgb.g, rgb.b)));",
 		);
-		// The hue is kept at any weight: no channel is clamped on its own.
-		const shown = source.indexOf("gl_FragColor = vec4(rgb / peak, 1.0);");
-		expect(source).not.toContain("rgb * alpha, 1.0)");
-		const curve = source.indexOf("#include <tonemapping_fragment>", shown);
-		const weighted = source.indexOf("gl_FragColor.rgb *= min(weight, 1.0);");
+		const shown = cover.indexOf("gl_FragColor = vec4(rgb / peak, 1.0);");
+		const curve = cover.indexOf("#include <tonemapping_fragment>", shown);
+		const weighted = cover.indexOf("gl_FragColor.rgb *= min(weight, 1.0);");
 		expect(peak).toBeGreaterThan(-1);
-		expect(source).toContain("float weight = peak * alpha;");
+		expect(cover).toContain("float weight = peak * alpha;");
 		expect(shown).toBeGreaterThan(peak);
 		expect(curve).toBeGreaterThan(shown);
 		expect(weighted).toBeGreaterThan(curve);
-		expect(source).not.toContain("gl_FragColor.rgb *= alpha;");
-		// What covers the picture behind is still the alpha alone.
-		expect(source).toContain("gl_FragColor.a = alpha;");
+		// What covers the picture behind is the alpha alone.
+		expect(cover).toContain("gl_FragColor.a = alpha;");
+		expect(material.defines.FX_BLEND).toBe(0);
+		expect(material.blendSrc).toBe(OneFactor);
+		expect(material.blendDst).toBe(OneMinusSrcAlphaFactor);
+		expect(material.blendSrcAlpha).toBeNull();
+	});
+
+	test("a layer that adds its light weights it before the display curve and lays it over as a screen", () => {
+		const adds: EffectMaterial = {
+			...panelMaterial,
+			floats: { _BlendMode: 1 },
+		};
+		const { mount, update } = stage([{ template: panel([], adds) }], still);
+		update(0);
+		const material = drawn(mount)[0].material;
+		expect(material.defines.FX_BLEND).toBe(1);
+		const source: string = material.fragmentShader;
+		const from = source.indexOf("#elif FX_BLEND == 1");
+		const light = source.slice(from, source.indexOf("#else", from));
+		const lit = light.indexOf("vec3 lit = rgb * alpha;");
+		const shown = light.indexOf(
+			"gl_FragColor = vec4(lit / max(1.0, max(lit.r, max(lit.g, lit.b))), 1.0);",
+		);
+		const curve = light.indexOf("#include <colorspace_fragment>");
+		const cover = light.indexOf(
+			"gl_FragColor.a = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));",
+		);
+		expect(lit).toBeGreaterThan(-1);
+		expect(shown).toBeGreaterThan(lit);
+		expect(curve).toBeGreaterThan(shown);
+		// Read off the colour as it is shown, so over a clear canvas on a
+		// black page nothing changes.
+		expect(cover).toBeGreaterThan(curve);
+		expect(light).not.toContain("min(weight, 1.0)");
+		// src * (1 - dst) + dst: the whole light where the canvas is clear,
+		// less of it the brighter what is behind.
+		expect(material.blendSrc).toBe(OneMinusDstColorFactor);
+		expect(material.blendDst).toBe(OneFactor);
+		expect(material.blendSrcAlpha).toBe(OneFactor);
+		expect(material.blendDstAlpha).toBe(OneMinusSrcAlphaFactor);
+	});
+
+	test("a layer that multiplies keeps its factors for colour and cover alike", () => {
+		const multiplies: EffectMaterial = {
+			...panelMaterial,
+			floats: { _BlendMode: 2 },
+		};
+		const { mount, update } = stage(
+			[{ template: panel([], multiplies) }],
+			still,
+		);
+		update(0);
+		const material = drawn(mount)[0].material;
+		expect(material.defines.FX_BLEND).toBe(2);
+		expect(material.blendSrc).toBe(DstColorFactor);
+		expect(material.blendDst).toBe(ZeroFactor);
+		expect(material.blendSrcAlpha).toBeNull();
+		expect(material.blendDstAlpha).toBeNull();
 	});
 
 	test("custom data moves each texture by the component the shader's labels name", () => {
@@ -942,24 +1003,6 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		}
 		// How far the dissolve has eaten in stays on z.
 		expect(source).toContain("(kept - vCustom.z) * uDissolveEdge.x");
-	});
-
-	test("a layer that adds its light covers what is behind by its least channel", () => {
-		const { mount, update } = stage([{ template: panel([]) }], still);
-		update(0);
-		const source: string = drawn(mount)[0].material.fragmentShader;
-		const weighted = source.indexOf("gl_FragColor.rgb *= min(weight, 1.0);");
-		const adds = source.indexOf("#if FX_BLEND == 1", weighted);
-		const cover = source.indexOf(
-			"gl_FragColor.a = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));",
-		);
-		const plain = source.indexOf("gl_FragColor.a = alpha;");
-		// Read off the colour as it is shown, so on black nothing changes.
-		expect(weighted).toBeGreaterThan(-1);
-		expect(adds).toBeGreaterThan(weighted);
-		expect(cover).toBeGreaterThan(adds);
-		expect(plain).toBeGreaterThan(cover);
-		expect(source).not.toContain("gl_FragColor.a = 0.0;");
 	});
 
 	test("a main texture read as alpha gives the number it stores, not the light it decodes to", () => {
