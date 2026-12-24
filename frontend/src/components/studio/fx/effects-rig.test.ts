@@ -844,6 +844,21 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(source).toContain("gl_FragColor.a = alpha;");
 	});
 
+	test("a main texture read as alpha gives the number it stores, not the light it decodes to", () => {
+		const asAlpha: EffectMaterial = {
+			...panelMaterial,
+			floats: { _UseMainTexAsAlpha: 1 },
+		};
+		const { mount, update } = stage([{ template: panel([], asAlpha) }], still);
+		update(0);
+		const material = drawn(mount)[0].material;
+		expect(material.defines.FX_MAIN_AS_ALPHA).toBe("");
+		expect(material.fragmentShader).toContain(
+			"float alpha = pow(max(base.r, 0.0), 1.0 / 2.2);",
+		);
+		expect(material.fragmentShader).not.toContain("float alpha = base.r;");
+	});
+
 	test("a blend texture lays over by its brightness times its alpha, so a grey opaque one does not replace the colour", () => {
 		const blended: EffectMaterial = {
 			...panelMaterial,

@@ -16,9 +16,10 @@
  * multiplier is far above one (a water ball at ten) is a rim in the
  * reference renders, not a filled disc. Colours the shader marks as gamma
  * (tint, blend tint, fresnel) are raised to linear, above one included.
- * Light brighter than the screen can show is not lost where the alpha is
- * low: see the end of the fragment shader. Not covered: soft blending
- * against the scene depth, vertex offset.
+ * A main texture read as alpha gives the number it stores, though the game
+ * marks it as colour. Light brighter than the screen can show is not lost
+ * where the alpha is low: see the end of the fragment shader. Not covered:
+ * soft blending against the scene depth, vertex offset.
  */
 import {
 	BackSide,
@@ -323,7 +324,10 @@ void main() {
 	vec4 base = vec4(1.0);
 #endif
 #ifdef FX_MAIN_AS_ALPHA
-	float alpha = base.r;
+	// The number the texture stores, not the light it decodes to: decoded,
+	// a mid grey is a fifth and what it draws is far fainter than the
+	// reference renders.
+	float alpha = pow(max(base.r, 0.0), 1.0 / 2.2);
 #else
 	float alpha = base.a;
 #endif
