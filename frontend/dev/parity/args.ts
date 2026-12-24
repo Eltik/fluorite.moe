@@ -23,6 +23,12 @@ export interface Options {
 	files: string | null;
 	/** Device pixels per CSS pixel of both shots: 2 scores small parts on four times the pixels. */
 	scale: number;
+	/**
+	 * A colour our page is shot on once more, as `ours-backdrop.png`: light
+	 * that adds to what is behind it clips on a mid grey as on neither white
+	 * nor black, so the pair cannot stand in for it.
+	 */
+	backdrop: string | null;
 }
 
 const FLAGS = [
@@ -38,6 +44,7 @@ const FLAGS = [
 	"model",
 	"files",
 	"scale",
+	"backdrop",
 ] as const;
 type Flag = (typeof FLAGS)[number];
 
@@ -86,6 +93,10 @@ export function parseArgs(argv: string[]): Options {
 			`--scale takes ${SCALES.join(", ")}, got "${flags.get("scale")}"`,
 		);
 	}
+	const backdrop = flags.get("backdrop") ?? null;
+	if (backdrop !== null && !/^#[0-9a-f]{6}$/i.test(backdrop)) {
+		throw new Error(`--backdrop takes a colour as #rrggbb, got "${backdrop}"`);
+	}
 	const resolved = command ?? "run";
 	if (resolved === "capture" && flags.has("max-delta-e")) {
 		throw new Error("--max-delta-e has no meaning for capture");
@@ -97,6 +108,7 @@ export function parseArgs(argv: string[]): Options {
 			"model",
 			"files",
 			"scale",
+			"backdrop",
 			"clip",
 			"t",
 			"ours",
@@ -123,6 +135,7 @@ export function parseArgs(argv: string[]): Options {
 		model: flags.get("model") ?? null,
 		files: flags.get("files")?.replace(/\/$/, "") ?? null,
 		scale,
+		backdrop,
 	};
 }
 

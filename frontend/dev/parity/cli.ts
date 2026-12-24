@@ -17,6 +17,10 @@
  *                              published one, to test an export before it ships
  *          --scale <1|2>       device pixels per CSS pixel on both sides; 2 scores
  *                              small parts (eyes) on four times the pixels
+ *          --backdrop <#rrggbb> shoot our page once more on this colour, as
+ *                              ours-backdrop.png: light that adds to what is
+ *                              behind it reads on a mid grey as on neither
+ *                              white nor black
  *          --tweak <file.js>   run this script in our page before each shot, to
  *                              try a change without rebuilding (dev builds expose
  *                              the character as window.__studioModel)
@@ -57,7 +61,7 @@ type Backdrop = (typeof BACKDROPS)[number];
 const shotPath = (
 	o: Options,
 	side: Side,
-	backdrop: Backdrop | "parts",
+	backdrop: Backdrop | "parts" | "backdrop",
 ): string => join(o.out, o.id, `${side}-${backdrop}.png`);
 
 const legendPath = (o: Options): string => join(o.out, o.id, "legend.json");
@@ -157,10 +161,20 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 		);
 	}
 	// The last pass is the Parts surface view: one flat colour per material.
-	for (const pass of [...BACKDROPS, "parts"] as const) {
+	const passes = [
+		...BACKDROPS,
+		...(o.backdrop ? (["backdrop"] as const) : []),
+		"parts",
+	] as const;
+	for (const pass of passes) {
 		const query = new URLSearchParams({
 			shot: String(o.time),
-			bg: pass === "parts" ? "white" : pass,
+			bg:
+				pass === "parts"
+					? "white"
+					: pass === "backdrop"
+						? (o.backdrop ?? "white")
+						: pass,
 		});
 		if (o.clip) query.set("clip", o.clip);
 		if (pass === "parts") {

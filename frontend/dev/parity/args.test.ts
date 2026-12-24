@@ -24,7 +24,17 @@ describe("parseArgs", () => {
 			model: null,
 			files: null,
 			scale: 1,
+			backdrop: null,
 		});
+	});
+
+	test("takes a backdrop colour for one more shot of ours, and only a colour", () => {
+		expect(parseArgs(["capture", "--backdrop", "#B2b2b2"]).backdrop).toBe(
+			"#B2b2b2",
+		);
+		expect(() => parseArgs(["--backdrop", "grey"])).toThrow(/#rrggbb/);
+		expect(() => parseArgs(["--backdrop", "#fff"])).toThrow(/#rrggbb/);
+		expect(() => parseArgs(["diff", "--backdrop", "#b2b2b2"])).toThrow(/diff/);
 	});
 
 	test("reads commands and options", () => {
