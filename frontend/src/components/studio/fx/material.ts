@@ -181,10 +181,10 @@ void main() {
 	p.yz = vec2(p.y * cos(iRot.x) - p.z * sin(iRot.x), p.y * sin(iRot.x) + p.z * cos(iRot.x));
 	p.zx = vec2(p.z * cos(iRot.y) - p.x * sin(iRot.y), p.z * sin(iRot.y) + p.x * cos(iRot.y));
 #ifdef FX_VIEW_ALIGNED
-	// The mesh's axes are the camera's, not its node's: right, up and away.
-	// A file's X is the game's turned about, and the view looks down -Z.
+	// The mesh's axes are the camera's, not its node's: right, up and away,
+	// and the view looks down -Z.
 	mv = modelViewMatrix * vec4(iPos, 1.0);
-	mv.xyz += vec3(-p.x, p.y, -p.z) * scale;
+	mv.xyz += vec3(p.x, p.y, -p.z) * scale;
 #else
 	mv = modelViewMatrix * vec4(iPos + p, 1.0);
 #endif
@@ -194,7 +194,7 @@ void main() {
 	n.yz = vec2(n.y * cos(iRot.x) - n.z * sin(iRot.x), n.y * sin(iRot.x) + n.z * cos(iRot.x));
 	n.zx = vec2(n.z * cos(iRot.y) - n.x * sin(iRot.y), n.z * sin(iRot.y) + n.x * cos(iRot.y));
 #ifdef FX_VIEW_ALIGNED
-	vNormal = vec3(-n.x, n.y, -n.z);
+	vNormal = vec3(n.x, n.y, -n.z);
 #else
 	vNormal = normalMatrix * n;
 #endif
@@ -456,7 +456,7 @@ const linear = (v: number) => Math.max(v, 0) ** 2.2;
 export const effectCapture = { uSavedClear: { value: 0 } };
 
 // By blend mode: cover, add, multiply. Adding is a screen over what the
-// canvas holds, `src * (1 - dst) + dst`, and plain addition where it is
+// canvas holds, `src * (1 - dst) + dst`, and the light itself where it is
 // clear.
 const BLEND_SRC = [OneFactor, OneMinusDstColorFactor, DstColorFactor];
 const BLEND_DST = [OneMinusSrcAlphaFactor, OneFactor, ZeroFactor];

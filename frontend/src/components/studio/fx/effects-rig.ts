@@ -286,8 +286,7 @@ function particleMesh(
 			{
 				mode,
 				localAligned: mode === 0 && renderer.m_RenderAlignment === 2,
-				// "View" and "Facing": a mesh set so turns with the camera,
-				// which is why most of the game's are set to "Local".
+				// "View" and "Facing": a mesh set so turns with the camera.
 				viewAligned:
 					mode === 4 &&
 					(renderer.m_RenderAlignment === 0 ||
@@ -373,7 +372,7 @@ export function materialRuns(
 	materials: (number | null)[],
 	parts: number[] | undefined,
 ): MaterialRun[] {
-	if (!parts) {
+	if (!parts || parts.length === 0) {
 		const first = materials.find((m) => typeof m === "number");
 		return typeof first === "number"
 			? [{ material: first, start: 0, count: Number.POSITIVE_INFINITY }]

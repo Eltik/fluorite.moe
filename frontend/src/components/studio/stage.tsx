@@ -1471,8 +1471,8 @@ function HandleBridge({
 					scene.background = page;
 					effectCapture.uSavedClear.value = 0;
 					for (const mesh of hidden) mesh.visible = true;
+					if (transparent) invalidate();
 				}
-				if (transparent) invalidate();
 				const src = gl.domElement;
 				const out = document.createElement("canvas");
 				out.width = src.width;

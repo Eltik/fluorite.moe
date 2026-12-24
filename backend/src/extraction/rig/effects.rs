@@ -186,13 +186,31 @@ fn mesh_entry(
     mesh: usize,
     materials: Vec<Value>,
     enabled: bool,
-    parts: Option<&Vec<usize>>,
+    parts_of: &HashMap<usize, Vec<usize>>,
 ) -> Value {
     let mut entry = json!({"mesh": mesh, "materials": materials, "enabled": enabled});
-    if let Some(parts) = parts {
+    if let Some(parts) = parts_of.get(&mesh) {
         entry["parts"] = json!(parts);
     }
     entry
+}
+
+/// Adds a mesh of one primitive to the document and notes its submesh sizes under the
+/// index it got, where `mesh_entry` looks for them.
+fn add_mesh(
+    meshes: &mut Vec<Value>,
+    parts_of: &mut HashMap<usize, Vec<usize>>,
+    mesh: &crate::extraction::mesh::DecodedMesh,
+    attributes: Map<String, Value>,
+    indices: usize,
+) -> usize {
+    meshes.push(json!({
+        "name": mesh.name,
+        "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
+    }));
+    let made = meshes.len() - 1;
+    parts_of.insert(made, part_sizes(mesh));
+    made
 }
 
 /// A mesh's vertex attributes and the indices of all its submeshes as one primitive. None
@@ -431,7 +449,7 @@ impl Walk<'_, '_> {
                 mesh,
                 materials,
                 dv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
-                self.parts_of.get(&mesh),
+                &self.parts_of,
             );
             self.mesh_nodes += 1;
         }
@@ -457,7 +475,7 @@ impl Walk<'_, '_> {
                 mesh,
                 materials,
                 sv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
-                self.parts_of.get(&mesh),
+                &self.parts_of,
             );
             self.skins.push((index, bones, poses));
             self.mesh_nodes += 1;
@@ -807,14 +825,13 @@ impl Walk<'_, '_> {
 
     fn push_mesh(&mut self, mesh: &crate::extraction::mesh::DecodedMesh) -> Option<usize> {
         let (attributes, indices) = primitive(&mut self.exp.builder, mesh)?;
-        let b = &mut self.exp.builder;
-        b.meshes.push(json!({
-            "name": mesh.name,
-            "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
-        }));
-        let made = b.meshes.len() - 1;
-        self.parts_of.insert(made, part_sizes(mesh));
-        Some(made)
+        Some(add_mesh(
+            &mut self.exp.builder.meshes,
+            &mut self.parts_of,
+            mesh,
+            attributes,
+            indices,
+        ))
     }
 
     /// A particle mesh as a glTF mesh, in Unity space, every submesh in one primitive.
@@ -858,12 +875,13 @@ impl Walk<'_, '_> {
             "WEIGHTS_0".into(),
             json!(b.floats(&weights, "VEC4", Some(ARRAY_BUFFER), false)),
         );
-        b.meshes.push(json!({
-            "name": mesh.name,
-            "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
-        }));
-        let made = b.meshes.len() - 1;
-        self.parts_of.insert(made, part_sizes(&mesh));
+        let made = add_mesh(
+            &mut self.exp.builder.meshes,
+            &mut self.parts_of,
+            &mesh,
+            attributes,
+            indices,
+        );
         Some((made, flat_poses(&poses)))
     }
 
@@ -1139,21 +1157,31 @@ mod tests {
     }
 
     #[test]
-    fn a_mesh_of_several_submeshes_says_where_each_ends() {
-        let parts = part_sizes(&two_part_mesh());
-        assert_eq!(parts, vec![3, 6]);
-        let entry = mesh_entry(4, vec![json!(1), json!(2)], true, Some(&parts));
+    fn a_mesh_added_to_the_document_reaches_its_node_with_its_submesh_sizes() {
+        assert_eq!(part_sizes(&two_part_mesh()), vec![3, 6]);
+        let mut meshes = vec![json!({"name": "before"})];
+        let mut parts_of = HashMap::new();
+        let made = add_mesh(&mut meshes, &mut parts_of, &two_part_mesh(), Map::new(), 7);
+        assert_eq!(made, 1);
+        assert_eq!(meshes[1]["name"], json!("two"));
+        assert_eq!(meshes[1]["primitives"][0]["indices"], json!(7));
+        let entry = mesh_entry(made, vec![json!(1), json!(2)], true, &parts_of);
         assert_eq!(entry["parts"], json!([3, 6]));
         assert_eq!(entry["materials"], json!([1, 2]));
-        assert_eq!(entry["mesh"], json!(4));
+        assert_eq!(entry["mesh"], json!(1));
     }
 
     #[test]
     fn a_mesh_of_one_submesh_says_so_and_one_of_unknown_size_says_nothing() {
-        let entry = mesh_entry(0, vec![json!(1), json!(2)], false, Some(&vec![6]));
+        let parts_of: HashMap<usize, Vec<usize>> = [(0, vec![6])].into();
+        let entry = mesh_entry(0, vec![json!(1), json!(2)], false, &parts_of);
         assert_eq!(entry["parts"], json!([6]));
         assert_eq!(entry["enabled"], json!(false));
-        assert!(mesh_entry(0, Vec::new(), true, None).get("parts").is_none());
+        assert!(
+            mesh_entry(3, Vec::new(), true, &parts_of)
+                .get("parts")
+                .is_none()
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ import {
 	OneFactor,
 	OneMinusDstColorFactor,
 	OneMinusSrcAlphaFactor,
+	PerspectiveCamera,
 	type ShaderMaterial,
 	type SkinnedMesh,
 	Texture,
@@ -485,6 +486,9 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		]);
 		// A file from before the sizes were written may hold several
 		// submeshes run together: the first material alone.
+		expect(materialRuns([4, 7], [])).toEqual([
+			{ material: 4, start: 0, count: whole },
+		]);
 		expect(materialRuns([4, 7], undefined)).toEqual([
 			{ material: 4, start: 0, count: whole },
 		]);
@@ -1053,10 +1057,15 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		const material = drawn(mount)[0].material;
 		expect(material.defines.FX_NO_VERTEX_COLOR).toBe("");
 		const set = material.vertexShader.indexOf(
-			"#ifdef FX_NO_VERTEX_COLOR\n\t// A particle's colour and its fade reach the game's shader as vertex\n\t// colour, so the switch drops both.\n\tvColor = vec4(1.0);\n#endif\n#ifdef FX_SECOND_UV",
+			"vColor = vec4(1.0);\n#endif\n#ifdef FX_SECOND_UV",
 		);
 		expect(set).toBeGreaterThan(
 			material.vertexShader.indexOf("vColor *= color;"),
+		);
+		// Behind its switch: without it every material would lose its colour.
+		const guard = material.vertexShader.lastIndexOf("#ifdef", set);
+		expect(material.vertexShader.slice(guard, set)).toStartWith(
+			"#ifdef FX_NO_VERTEX_COLOR\n",
 		);
 
 		const on = stage([{ template: panel([]) }], still);
@@ -1441,7 +1450,39 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		// Placed from the particle's centre in view space, so the node's
 		// turn does not reach it; its size does, by the emitter's scale.
 		expect(view).toContain("mv = modelViewMatrix * vec4(iPos, 1.0);");
-		expect(view).toContain("mv.xyz += vec3(-p.x, p.y, -p.z) * scale;");
+		expect(view).toContain("mv.xyz += vec3(p.x, p.y, -p.z) * scale;");
+		const lit = source.indexOf("#ifdef FX_VIEW_ALIGNED", from + 1);
+		expect(source.slice(lit, source.indexOf("#else", lit))).toContain(
+			"vNormal = vec3(n.x, n.y, -n.z);",
+		);
+
+		// The signs, by the one case where both ways must agree: a camera
+		// that looks down the game's +Z with its right along the game's +X
+		// sees a mesh on its own axes as one on its unturned node's. The
+		// effect's holder turns the game's X about.
+		const holder = new Object3D();
+		holder.scale.set(-1, 1, 1);
+		holder.updateMatrixWorld(true);
+		const camera = new PerspectiveCamera();
+		camera.position.set(0, 0, -5);
+		camera.lookAt(0, 0, 0);
+		camera.updateMatrixWorld(true);
+		const modelView = camera.matrixWorldInverse
+			.clone()
+			.multiply(holder.matrixWorld);
+		const at = new Vector3(0.3, 0.2, 1);
+		for (const p of [
+			new Vector3(1, 0, 0),
+			new Vector3(0, 1, 0),
+			new Vector3(0, 0, 1),
+		]) {
+			const onNode = at.clone().add(p).applyMatrix4(modelView);
+			const onCamera = at
+				.clone()
+				.applyMatrix4(modelView)
+				.add(new Vector3(p.x, p.y, -p.z));
+			expect(onCamera.distanceTo(onNode)).toBeLessThan(1e-6);
+		}
 		// A billboard is not a mesh: the switch is for meshes alone.
 		const flat = emitter([], {}, { m_RenderMode: 0, m_RenderAlignment: 0 });
 		const drawnFlat = stage([{ template: flat }], still);

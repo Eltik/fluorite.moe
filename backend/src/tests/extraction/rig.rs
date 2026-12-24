@@ -440,12 +440,29 @@ fn exported_performs_follow_their_clips_events() {
         }
     }
     assert!(riders > 0);
+}
 
-    // Every mesh of every effect says how its indices split between materials: the
-    // player draws one material only where it does not.
+/// Checks that every mesh of every exported effect says how its indices split between
+/// materials, and that the sizes add up to the indices it has: the player draws one
+/// material only where a mesh does not say.
+///
+/// `RIG_FIXTURE_MODELS=<models dir> cargo test --features acl -- --ignored exported_effect_meshes`
+#[test]
+#[ignore = "needs an export (endfield-models charinfo) in RIG_FIXTURE_MODELS"]
+fn exported_effect_meshes_say_their_submesh_sizes() {
+    use serde_json::Value;
+    let Ok(models) = std::env::var("RIG_FIXTURE_MODELS") else {
+        eprintln!("RIG_FIXTURE_MODELS not set");
+        return;
+    };
+    let deco = std::path::PathBuf::from(models).join("charinfo/deco");
     let mut meshes = 0;
-    for dir in std::fs::read_dir(models.join("charinfo/deco")).unwrap() {
-        for file in std::fs::read_dir(dir.unwrap().path()).unwrap() {
+    for dir in std::fs::read_dir(deco).unwrap() {
+        let dir = dir.unwrap().path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(dir).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             if !name.starts_with("fx-") || !name.ends_with(".glb") {
@@ -463,10 +480,18 @@ fn exported_performs_follow_their_clips_events() {
                         continue;
                     }
                     meshes += 1;
-                    let parts = node[kind]["parts"].as_array();
-                    assert!(
-                        parts.is_some_and(|p| !p.is_empty()),
-                        "{path:?}: {} has a {kind} without parts",
+                    let total: u64 = node[kind]["parts"]
+                        .as_array()
+                        .unwrap_or_else(|| panic!("{path:?}: {} has no parts", node["name"]))
+                        .iter()
+                        .map(|n| n.as_u64().unwrap())
+                        .sum();
+                    let mesh = &doc["meshes"][node[kind]["mesh"].as_u64().unwrap() as usize];
+                    let indices = mesh["primitives"][0]["indices"].as_u64().unwrap() as usize;
+                    assert_eq!(
+                        Some(total),
+                        doc["accessors"][indices]["count"].as_u64(),
+                        "{path:?}: {}",
                         node["name"]
                     );
                 }
