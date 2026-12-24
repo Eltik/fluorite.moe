@@ -151,6 +151,26 @@ describe("the older effect shader's settings", () => {
 	});
 });
 
+describe("a prop on the newer effect shader", () => {
+	test("keeps what its dissolve texture would eat: nothing moves its progress", () => {
+		const m = asEffectMaterial("m", {
+			shader: EFFECT_SHADER,
+			keywords: ["_SAMPLE_TEX0"],
+			floats: {
+				_UseDissolve: 1,
+				_DissolveEdgeSharp: 0.55,
+				_DissolveScheduleOffset: 0.5,
+				_UseSampleTex0: 1,
+				_SampleTex0Use: 5,
+			},
+			textures: { _SampleTex0: { name: "T_dissolve", texture: 0 } },
+		});
+		const params = propParams(m);
+		expect(params?.dissolve).toBeNull();
+		expect(params?.samples.some((s) => s.use === "dissolve")).toBe(true);
+	});
+});
+
 describe("which shaders are rebuilt", () => {
 	test("the two effect shaders are, the others are not", () => {
 		const of = (shader: string) =>

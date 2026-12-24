@@ -5,7 +5,8 @@
  * built from its settings. Two shaders are read: `HGRP/Effect/VFXBaseV2`,
  * as an effect's own materials are, and the older `HGRP/CharacterNPR_VFX`,
  * which names its textures (`_MaskTex`, `_DisturbTex1`, `_BlendTex`)
- * instead of numbering them. How far the older one's main texture follows
+ * instead of numbering them. Neither dissolves: nothing here moves a prop's
+ * dissolve progress, and reference renders show the whole mesh. How far the older one's main texture follows
  * the disturb texture (`_MainTexUseDisturb`, a weight there) is taken as a
  * factor on the push. `HGRP/Effect/VFXTransparentDepthOnly` writes depth
  * for the mesh it shares a shape with and no colour. The water, refraction
@@ -173,7 +174,10 @@ export function legacyParams(m: EffectMaterial): MaterialParams {
 
 /** The settings of a prop's effect material, or null for a shader not rebuilt. */
 export function propParams(m: EffectMaterial): MaterialParams | null {
-	if (m.shader === EFFECT_SHADER) return materialParams(m);
+	// No clip moves a prop's dissolve, and cut at the progress its material
+	// rests at, a mesh loses most of what reference renders show of it.
+	if (m.shader === EFFECT_SHADER)
+		return { ...materialParams(m), dissolve: null };
 	if (m.shader === LEGACY_EFFECT_SHADER) return legacyParams(m);
 	return null;
 }
