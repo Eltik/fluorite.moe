@@ -1670,19 +1670,30 @@ struct AttachedProp {
     own: PropClips,
 }
 
+/// A prop's GLB, its mesh count and what its export said.
+struct MadeProp {
+    glb: Vec<u8>,
+    meshes: usize,
+    warnings: Vec<String>,
+}
+
 /// Exports a prop prefab as a GLB: `Ok(None)` when it draws nothing.
 fn prop_glb(
     src: &mut CabSource,
     ctx: &Context<'_>,
     root: ObjRef,
     extras: Value,
-) -> Result<Option<(Vec<u8>, usize)>, String> {
+) -> Result<Option<MadeProp>, String> {
     let exported = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         Exporter::new(src, ctx.opts.clone()).export(root, extras)
     }))
     .unwrap_or_else(|_| Err("exporter panicked".into()));
     match exported {
-        Ok(r) if r.stats.meshes > 0 => Ok(Some((r.glb, r.stats.meshes))),
+        Ok(r) if r.stats.meshes > 0 => Ok(Some(MadeProp {
+            glb: r.glb,
+            meshes: r.stats.meshes,
+            warnings: r.warnings,
+        })),
         Ok(_) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
@@ -1842,6 +1853,34 @@ fn effect_plays(plays: &[(f64, f64)], already: f64) -> Option<Value> {
             .map(|(from, to)| json!([from, to.is_finite().then_some(*to)]))
             .collect()
     })
+}
+
+/// Passes on what a prop's export said, under the prop's name. Its textures without
+/// pixels are one line: such a prop is drawn untextured, and a tree that lacks one of
+/// its textures as a rule lacks them all.
+fn relay_export(warnings: &mut Vec<String>, who: &str, said: &[String]) {
+    let mut bare: Vec<&str> = Vec::new();
+    for w in said {
+        let name = w
+            .strip_prefix("texture ")
+            .and_then(|rest| rest.split_once(": no pixels"))
+            .map(|(name, _)| name);
+        match name {
+            Some(name) => bare.push(name),
+            None => warn_once(warnings, format!("{who}: {w}")),
+        }
+    }
+    if !bare.is_empty() {
+        warn_once(
+            warnings,
+            format!(
+                "{who}: {} texture(s) have no pixels (not in texture tree, no bundle data) \
+                 and are left out: {}",
+                bare.len(),
+                bare.join(", ")
+            ),
+        );
+    }
 }
 
 fn warn_once(warnings: &mut Vec<String>, warning: String) {
@@ -2098,12 +2137,17 @@ fn attachments(
                                 path_id: root_go,
                             };
                             match prop_glb(src, ctx, root, extras) {
-                                Ok(Some((glb, meshes))) => {
+                                Ok(Some(made)) => {
                                     let glb_name = format!("{n}.glb");
                                     item.insert("file".into(), json!(glb_name));
-                                    item.insert("meshes".into(), json!(meshes));
+                                    item.insert("meshes".into(), json!(made.meshes));
                                     prop.own.glb.clone_from(&glb_name);
-                                    props.glbs.push((glb_name, glb));
+                                    props.glbs.push((glb_name, made.glb));
+                                    relay_export(
+                                        warnings,
+                                        &format!("attachment {}", att.prefab),
+                                        &made.warnings,
+                                    );
                                 }
                                 Ok(None) => {}
                                 Err(e) => warnings.push(format!("attachment {}: {e}", att.prefab)),
@@ -2456,6 +2500,7 @@ fn deco(
                 item.insert("meshes".into(), json!(r.stats.meshes));
                 glb_name = Some(name.clone());
                 glbs.push((name, r.glb));
+                relay_export(warnings, &format!("deco {prefab}"), &r.warnings);
             }
             Ok(_) => {
                 item.insert("file".into(), Value::Null);
@@ -2567,6 +2612,29 @@ fn deco(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_props_textures_without_pixels_are_one_line_under_its_name() {
+        let said = [
+            "texture T_a_D: no pixels (not in texture tree, no bundle data)".to_string(),
+            "1 unresolved references (e.g. CAB-1)".to_string(),
+            "texture T_a_N: no pixels (not in texture tree, no bundle data)".to_string(),
+        ];
+        let mut warnings = Vec::new();
+        relay_export(&mut warnings, "deco box", &said);
+        // The same prop of a second state says nothing new.
+        relay_export(&mut warnings, "deco box", &said);
+        assert_eq!(
+            warnings,
+            [
+                "deco box: 1 unresolved references (e.g. CAB-1)",
+                "deco box: 2 texture(s) have no pixels (not in texture tree, no bundle data) \
+                 and are left out: T_a_D, T_a_N",
+            ]
+        );
+        relay_export(&mut warnings, "deco bare", &[]);
+        assert_eq!(warnings.len(), 2);
+    }
 
     #[test]
     fn an_attachments_entry_counts_from_the_start_of_the_clip_it_is_for() {
