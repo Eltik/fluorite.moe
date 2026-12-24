@@ -13,6 +13,10 @@
 //! - Clips of the UI controller animate the Animator parameter `WeaponHide` (weapon hidden
 //!   while ≥ 0.5). Deco props run their own controller (`<deco>_controller.controller`) with
 //!   the same state names, whose clips toggle `m_IsActive` of the prop's nodes.
+//! - `gamedata/.../characterdata/data_<id>.json`: the character's `mountPointData`, the node
+//!   each of the game's mount numbers stands for on that character. The numbers past the few
+//!   every character shares mean a different node on each, so a perform's attachment or
+//!   effect is hung by this table ([`Tables::mount`]).
 //! - Tables: `GachaPoolCharPresetTable.perfectWeaponId` (the signature weapon, rule
 //!   `signature`), else `CharacterTable.defaultWeaponId` (rule `basic`);
 //!   `WeaponBasicTable` for type and rarity.
