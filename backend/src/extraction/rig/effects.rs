@@ -9,7 +9,8 @@
 //! left-handed space: the player mirrors the whole effect once, where it mounts it.
 //!
 //! A node may also carry a plain mesh (`mesh`: a MeshFilter with its MeshRenderer's
-//! materials), and the effect the clips its script plays over it (`anims`): one start, loop
+//! materials) or a skinned one (the same, with `skin`: the nodes that are its bones and
+//! each bone's bind pose, sixteen numbers a bone, column by column), and the effect the clips its script plays over it (`anims`): one start, loop
 //! and end clip per animated root, each a list of sampled tracks that move a node, show or
 //! hide it, or change a property of its material. A node with an Animator and no script of
 //! its own plays its controller's clip the same way: as the loop clip when the clip loops,
@@ -23,6 +24,7 @@ use super::anim::{self, BoundCurve};
 use super::export::{ExportOptions, Exporter, ObjRef};
 use super::gltf::ARRAY_BUFFER;
 use super::material::{self, TextureRole};
+use super::skin;
 use super::store::CabSource;
 
 const CLASS_PARTICLE_SYSTEM: i32 = 198;
@@ -93,6 +95,11 @@ struct Walk<'a, 'b> {
     /// Per animated node: the script's clip references, in `CLIP_SLOTS` order.
     clips: Vec<(usize, [Option<ObjRef>; 3])>,
     mesh_nodes: usize,
+    /// Transform object → index in `nodes`, for a skin's bones.
+    node_of: HashMap<ObjRef, usize>,
+    /// Per skinned node: its bones as Transform references and their bind poses, until
+    /// every node is known (see `link`).
+    skins: Vec<(usize, Vec<Option<ObjRef>>, Vec<f32>)>,
     warnings: &'b mut Vec<String>,
 }
 
@@ -161,6 +168,109 @@ pub fn pruned_system(ps: &Value) -> Map<String, Value> {
     out
 }
 
+/// A mesh's vertex attributes and the indices of all its submeshes as one primitive. None
+/// for a mesh with nothing to draw.
+fn primitive(
+    b: &mut super::gltf::Builder,
+    mesh: &crate::extraction::mesh::DecodedMesh,
+) -> Option<(Map<String, Value>, usize)> {
+    let indices: Vec<u32> = mesh.submeshes.iter().flatten().copied().collect();
+    if mesh.positions.is_empty() || indices.is_empty() {
+        return None;
+    }
+    let count = mesh.positions.len();
+    let mut attributes = Map::new();
+    attributes.insert(
+        "POSITION".into(),
+        json!(b.floats(&mesh.positions, "VEC3", Some(ARRAY_BUFFER), true)),
+    );
+    if let Some(n) = mesh.normals.as_ref().filter(|n| n.len() == count) {
+        attributes.insert(
+            "NORMAL".into(),
+            json!(b.floats(n, "VEC3", Some(ARRAY_BUFFER), false)),
+        );
+    }
+    for (set, uv) in mesh.uvs.iter().take(2).enumerate() {
+        if uv.len() == count {
+            attributes.insert(
+                format!("TEXCOORD_{set}"),
+                json!(b.floats(uv, "VEC2", Some(ARRAY_BUFFER), false)),
+            );
+        }
+    }
+    if let Some(c) = mesh.colors.as_ref().filter(|c| c.len() == count) {
+        attributes.insert(
+            "COLOR_0".into(),
+            json!(b.floats(c, "VEC4", Some(ARRAY_BUFFER), false)),
+        );
+    }
+    Some((attributes, b.indices(&indices)))
+}
+
+/// Bone influences with every one on a bone past `bones` dropped, the rest of its vertex
+/// scaled back to a whole.
+fn bound_influences(
+    joints: &[[u16; 4]],
+    weights: &[[f32; 4]],
+    bones: usize,
+) -> (Vec<[u16; 4]>, Vec<[f32; 4]>) {
+    let mut joints = joints.to_vec();
+    let mut weights = weights.to_vec();
+    for (j, w) in joints.iter_mut().zip(weights.iter_mut()) {
+        let mut dropped = false;
+        for k in 0..4 {
+            if usize::from(j[k]) >= bones {
+                j[k] = 0;
+                w[k] = 0.0;
+                dropped = true;
+            }
+        }
+        let sum: f32 = w.iter().sum();
+        if dropped && sum > 0.0 {
+            w.iter_mut().for_each(|x| *x /= sum);
+        }
+    }
+    (joints, weights)
+}
+
+/// Unity bind poses as one list, sixteen numbers a bone, column by column.
+fn flat_poses(poses: &[super::convert::RowMajor]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(poses.len() * 16);
+    for m in poses {
+        for c in 0..4 {
+            for row in m {
+                out.push(row[c]);
+            }
+        }
+    }
+    out
+}
+
+/// The node of each of a skin's `count` bones, and how many were not among the effect's
+/// nodes: such a bone follows `own`, the skinned node itself.
+fn skin_joints(
+    bones: &[Option<ObjRef>],
+    node_of: &HashMap<ObjRef, usize>,
+    own: usize,
+    count: usize,
+) -> (Vec<usize>, usize) {
+    let mut missing = 0;
+    let joints = (0..count)
+        .map(|i| {
+            bones
+                .get(i)
+                .copied()
+                .flatten()
+                .and_then(|b| node_of.get(&b).copied())
+                .unwrap_or_else(|| {
+                    missing += 1;
+                    own
+                })
+        })
+        .collect();
+    (joints, missing)
+}
+
 /// Whether an AnimationClip is set to loop.
 fn clip_loops(clip: &Value) -> bool {
     clip.pointer("/m_MuscleClipInfo/m_LoopTime")
@@ -208,6 +318,7 @@ impl Walk<'_, '_> {
                 .unwrap_or(d)
         };
         let index = self.nodes.len();
+        self.node_of.insert(t, index);
         self.nodes.push(json!({
             "name": name,
             "parent": parent,
@@ -231,6 +342,7 @@ impl Walk<'_, '_> {
         let mut filter = None;
         let mut drawn = None;
         let mut animator = None;
+        let mut skinned = None;
         let mut scripted = false;
         for c in components {
             match self.exp.class_of(c) {
@@ -239,12 +351,7 @@ impl Walk<'_, '_> {
                 Some(CLASS_MESH_FILTER) => filter = Some(c),
                 Some(CLASS_MESH_RENDERER) => drawn = Some(c),
                 Some(CLASS_ANIMATOR) => animator = Some(c),
-                Some(CLASS_SKINNED_MESH_RENDERER) => {
-                    let said = "skinned mesh in an effect is not exported";
-                    if !self.warnings.iter().any(|w| w == said) {
-                        self.warnings.push(said.into());
-                    }
-                }
+                Some(CLASS_SKINNED_MESH_RENDERER) => skinned = Some(c),
                 Some(CLASS_MONO_BEHAVIOUR) => {
                     let Some((_, b)) = self.exp.read(c) else {
                         continue;
@@ -285,6 +392,31 @@ impl Walk<'_, '_> {
                 "materials": materials,
                 "enabled": dv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
             });
+            self.mesh_nodes += 1;
+        }
+        if let Some(s) = skinned
+            && let Some((_, sv)) = self.exp.read(s)
+            && let Some((mesh, poses)) = self
+                .exp
+                .resolve(s.file, sv.get("m_Mesh"))
+                .and_then(|m| self.skinned_mesh(m))
+        {
+            let bones = sv
+                .get("m_Bones")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .map(|b| self.exp.resolve(s.file, Some(b)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let materials = self.material_list(s.file, &sv);
+            self.nodes[index]["mesh"] = json!({
+                "mesh": mesh,
+                "materials": materials,
+                "enabled": sv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
+            });
+            self.skins.push((index, bones, poses));
             self.mesh_nodes += 1;
         }
         if let Some(sref) = system
@@ -599,38 +731,8 @@ impl Walk<'_, '_> {
             return cached;
         }
         let made = self.exp.decode(mref).and_then(|(_, mesh)| {
-            let indices: Vec<u32> = mesh.submeshes.iter().flatten().copied().collect();
-            if mesh.positions.is_empty() || indices.is_empty() {
-                return None;
-            }
-            let count = mesh.positions.len();
+            let (attributes, indices) = primitive(&mut self.exp.builder, &mesh)?;
             let b = &mut self.exp.builder;
-            let mut attributes = Map::new();
-            attributes.insert(
-                "POSITION".into(),
-                json!(b.floats(&mesh.positions, "VEC3", Some(ARRAY_BUFFER), true)),
-            );
-            if let Some(n) = mesh.normals.as_ref().filter(|n| n.len() == count) {
-                attributes.insert(
-                    "NORMAL".into(),
-                    json!(b.floats(n, "VEC3", Some(ARRAY_BUFFER), false)),
-                );
-            }
-            for (set, uv) in mesh.uvs.iter().take(2).enumerate() {
-                if uv.len() == count {
-                    attributes.insert(
-                        format!("TEXCOORD_{set}"),
-                        json!(b.floats(uv, "VEC2", Some(ARRAY_BUFFER), false)),
-                    );
-                }
-            }
-            if let Some(c) = mesh.colors.as_ref().filter(|c| c.len() == count) {
-                attributes.insert(
-                    "COLOR_0".into(),
-                    json!(b.floats(c, "VEC4", Some(ARRAY_BUFFER), false)),
-                );
-            }
-            let indices = b.indices(&indices);
             b.meshes.push(json!({
                 "name": mesh.name,
                 "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
@@ -641,8 +743,51 @@ impl Walk<'_, '_> {
         made
     }
 
+    /// A skinned renderer's mesh with its bone weights, and its bind poses flattened column
+    /// by column. None when the mesh has no weights or no bind pose.
+    fn skinned_mesh(&mut self, mref: ObjRef) -> Option<(usize, Vec<f32>)> {
+        let (value, mesh) = self.exp.decode(mref)?;
+        let poses = skin::bind_poses(&value);
+        let weights = match skin::decode_skin_weights(&value, &self.exp.src.files.resources) {
+            Ok(Some(w)) if !poses.is_empty() && w.joints.len() == mesh.positions.len() => w,
+            Ok(_) => {
+                self.warnings
+                    .push(format!("skinned mesh {}: no bone weights", mesh.name));
+                return None;
+            }
+            Err(e) => {
+                self.warnings
+                    .push(format!("skinned mesh {}: {e}", mesh.name));
+                return None;
+            }
+        };
+        let (joints, weights) = bound_influences(&weights.joints, &weights.weights, poses.len());
+        let (mut attributes, indices) = primitive(&mut self.exp.builder, &mesh)?;
+        let b = &mut self.exp.builder;
+        attributes.insert("JOINTS_0".into(), json!(b.joints(&joints, poses.len())));
+        attributes.insert(
+            "WEIGHTS_0".into(),
+            json!(b.floats(&weights, "VEC4", Some(ARRAY_BUFFER), false)),
+        );
+        b.meshes.push(json!({
+            "name": mesh.name,
+            "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
+        }));
+        Some((b.meshes.len() - 1, flat_poses(&poses)))
+    }
+
     /// Turn the sub-emitter object references into system indices.
     fn link(&mut self) {
+        for (node, bones, poses) in std::mem::take(&mut self.skins) {
+            let (joints, missing) = skin_joints(&bones, &self.node_of, node, poses.len() / 16);
+            if missing > 0 {
+                self.warnings.push(format!(
+                    "skinned mesh on {}: {missing} bone(s) outside the effect follow its own node",
+                    self.nodes[node]["name"].as_str().unwrap_or("")
+                ));
+            }
+            self.nodes[node]["mesh"]["skin"] = json!({"joints": joints, "inverse": poses});
+        }
         let lookup: HashMap<(usize, String), usize> = self
             .system_of
             .iter()
@@ -760,6 +905,7 @@ fn track(curve: &BoundCurve, node: usize, names: &[(String, PropertyKind)]) -> O
     out.insert("node".into(), json!(node));
     let renderer = [
         i64::from(CLASS_MESH_RENDERER),
+        i64::from(CLASS_SKINNED_MESH_RENDERER),
         i64::from(CLASS_PARTICLE_RENDERER),
     ]
     .contains(&curve.type_id);
@@ -832,6 +978,8 @@ pub fn export(
         logic: None,
         clips: Vec::new(),
         mesh_nodes: 0,
+        node_of: HashMap::new(),
+        skins: Vec::new(),
         warnings,
     };
     let top = walk
@@ -884,6 +1032,44 @@ fn wrap_modes(settings: Option<&Value>) -> Option<[i64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skins_bones_are_the_effects_nodes() {
+        let t = |path_id: i64| ObjRef { file: 0, path_id };
+        let node_of: HashMap<ObjRef, usize> = [(t(10), 3), (t(11), 5)].into();
+        // A bone outside the effect, a null one and one past the list follow the mesh's node.
+        let bones = [Some(t(11)), Some(t(99)), None, Some(t(10))];
+        assert_eq!(
+            skin_joints(&bones, &node_of, 7, 5),
+            (vec![5, 7, 7, 3, 7], 3)
+        );
+        assert_eq!(skin_joints(&bones, &node_of, 7, 1), (vec![5], 0));
+    }
+
+    #[test]
+    fn bind_poses_go_out_column_by_column() {
+        let m = [
+            [1.0, 2.0, 3.0, 4.0],
+            [5.0, 6.0, 7.0, 8.0],
+            [9.0, 10.0, 11.0, 12.0],
+            [13.0, 14.0, 15.0, 16.0],
+        ];
+        let flat = flat_poses(&[m, m]);
+        assert_eq!(flat.len(), 32);
+        assert_eq!(&flat[..8], &[1.0, 5.0, 9.0, 13.0, 2.0, 6.0, 10.0, 14.0]);
+        assert_eq!(flat[12..16], [4.0, 8.0, 12.0, 16.0]);
+    }
+
+    #[test]
+    fn an_influence_on_a_bone_that_is_not_there_is_dropped() {
+        let (joints, weights) = bound_influences(
+            &[[0, 1, 9, 0], [2, 0, 0, 0]],
+            &[[0.25, 0.25, 0.5, 0.0], [1.0, 0.0, 0.0, 0.0]],
+            3,
+        );
+        assert_eq!(joints, vec![[0, 1, 0, 0], [2, 0, 0, 0]]);
+        assert_eq!(weights, vec![[0.5, 0.5, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]);
+    }
 
     #[test]
     fn an_animators_clip_takes_the_slot_it_plays_in() {
@@ -1054,6 +1240,14 @@ mod tests {
         );
         assert!(track(&curve(CLASS_TRANSFORM, 9, 3, &[0.0; 3]), 1, &names).is_none());
         assert!(track(&curve(108, alpha, 1, &[1.0]), 1, &names).is_none());
+        // A skinned renderer's material is animated as a plain one's is.
+        let skinned = track(
+            &curve(i64::from(CLASS_SKINNED_MESH_RENDERER), alpha, 1, &[1.0]),
+            1,
+            &names,
+        )
+        .unwrap();
+        assert_eq!(skinned["prop"], "float");
     }
 
     #[test]

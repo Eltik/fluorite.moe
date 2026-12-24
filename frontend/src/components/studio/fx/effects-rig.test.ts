@@ -6,9 +6,11 @@ import {
 	DoubleSide,
 	FrontSide,
 	Group,
+	Matrix4,
 	type Mesh,
 	Object3D,
 	type ShaderMaterial,
+	type SkinnedMesh,
 	Texture,
 } from "three";
 import {
@@ -462,6 +464,64 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(mesh.parent?.position.x).toBeCloseTo(2, 9);
 		expect(mesh.parent?.visible).toBe(true);
 		expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(0.75, 9);
+	});
+
+	test("a skinned mesh follows the nodes that are its bones", () => {
+		const template = panel([moved]);
+		const pose = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -3, 0, 0, 1];
+		template.doc.nodes.push({
+			...node,
+			name: "body",
+			parent: 0,
+			mesh: {
+				mesh: 1,
+				materials: [0],
+				enabled: true,
+				skin: { joints: [1], inverse: pose },
+			},
+		});
+		template.doc.nodes[1] = { ...template.doc.nodes[1], mesh: null };
+		const geometry = new BufferGeometry();
+		geometry.setAttribute(
+			"position",
+			new BufferAttribute(new Float32Array(9), 3),
+		);
+		geometry.setAttribute(
+			"skinIndex",
+			new BufferAttribute(new Uint16Array(12), 4),
+		);
+		geometry.setAttribute(
+			"skinWeight",
+			new BufferAttribute(new Float32Array(12).fill(0.25), 4),
+		);
+		template.meshes.set(1, geometry);
+		const { mount, update } = stage([{ template }], still);
+		update(0.5);
+		const [mesh] = drawn(mount) as unknown as SkinnedMesh[];
+		expect(mesh.isSkinnedMesh).toBe(true);
+		expect(mesh.parent?.name).toBe("body");
+		expect(mesh.skeleton.bones.map((b) => b.name)).toEqual(["panel"]);
+		expect(mesh.skeleton.boneInverses[0].elements[12]).toBe(-3);
+		expect(mesh.bindMatrix.elements).toEqual(new Matrix4().elements);
+		// The clip moves the bone, not the mesh's own node.
+		expect(mesh.skeleton.bones[0].position.x).toBeCloseTo(2, 9);
+		expect(mesh.parent?.position.x).toBeCloseTo(0, 9);
+	});
+
+	test("a skinned mesh whose geometry has no bone weights is not drawn", () => {
+		const template = panel([]);
+		template.doc.nodes[1] = {
+			...template.doc.nodes[1],
+			mesh: {
+				mesh: 0,
+				materials: [0],
+				enabled: true,
+				skin: { joints: [0], inverse: new Array(16).fill(0) },
+			},
+		};
+		const { mount, update } = stage([{ template }], still);
+		update(0.5);
+		expect(drawn(mount)).toEqual([]);
 	});
 
 	test("two plays of one effect do not share the material a clip changes", () => {

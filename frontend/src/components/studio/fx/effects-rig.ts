@@ -9,6 +9,7 @@
  * drawn under one such group at the model's root.
  */
 import {
+	type Bone,
 	Box3,
 	BufferAttribute,
 	BufferGeometry,
@@ -25,6 +26,8 @@ import {
 	Quaternion,
 	RepeatWrapping,
 	type ShaderMaterial,
+	Skeleton,
+	SkinnedMesh,
 	SRGBColorSpace,
 	type Texture,
 } from "three";
@@ -333,17 +336,23 @@ function trailMesh(
 	return drawn;
 }
 
-/** The plain mesh an effect node draws, or null when it cannot be drawn. */
+/**
+ * The mesh an effect node draws, or null when it cannot be drawn. A skinned
+ * one is bound to `bones`, the objects of the effect's nodes.
+ */
 function nodeMesh(
 	template: Template,
 	node: EffectNode,
+	bones: Object3D[],
 ): { drawn: Mesh<BufferGeometry, ShaderMaterial>; material: number } | null {
 	const index = node.mesh?.materials.find((m) => typeof m === "number");
 	const geometry = node.mesh ? template.meshes.get(node.mesh.mesh) : undefined;
 	if (!geometry || typeof index !== "number") return null;
 	const material = template.doc.materials[index];
 	if (!drawable(material)) return null;
-	const drawn = new Mesh(
+	const skin = node.mesh?.skin;
+	if (skin && !geometry.getAttribute("skinIndex")) return null;
+	const drawn = new (skin ? SkinnedMesh : Mesh)(
 		geometry,
 		effectMaterial(
 			materialParams(material),
@@ -361,6 +370,16 @@ function nodeMesh(
 			},
 		),
 	);
+	if (skin && drawn instanceof SkinnedMesh) {
+		const inverses = skin.joints.map((_, k) =>
+			new Matrix4().fromArray(skin.inverse, k * 16),
+		);
+		// The bind poses are in the bones' own space: the mesh's node has no say.
+		drawn.bind(
+			new Skeleton(skin.joints.map((j) => bones[j]) as Bone[], inverses),
+			new Matrix4(),
+		);
+	}
 	const queue = material.queue > 0 ? material.queue : 3000;
 	drawn.renderOrder = 100 + (queue - 3000) / 100;
 	return { drawn, material: index };
@@ -636,7 +655,7 @@ class Instance {
 			this.skins.set(node, list);
 		};
 		template.doc.nodes.forEach((n, i) => {
-			const made = nodeMesh(template, n);
+			const made = nodeMesh(template, n, nodes);
 			if (!made) return;
 			const { drawn } = made;
 			drawn.visible = n.mesh?.enabled !== false;

@@ -13,6 +13,33 @@ export interface EffectNodeMesh {
 	mesh: number;
 	materials: (number | null)[];
 	enabled: boolean;
+	/** For a skinned mesh: the nodes that are its bones, and their bind poses. */
+	skin?: EffectSkin | null;
+}
+
+/** The bones of a skinned mesh. */
+export interface EffectSkin {
+	/** Index of each bone's node. */
+	joints: number[];
+	/** Each bone's bind pose: sixteen numbers a bone, column by column. */
+	inverse: number[];
+}
+
+/**
+ * A mesh's skin as the player can use it: every bone one of the effect's
+ * `nodes`, a whole bind pose for each. Null for anything else.
+ */
+export function parseSkin(raw: unknown, nodes: number): EffectSkin | null {
+	const skin = raw as Partial<EffectSkin> | null | undefined;
+	if (!skin || !Array.isArray(skin.joints) || !Array.isArray(skin.inverse)) {
+		return null;
+	}
+	const { joints, inverse } = skin;
+	const bones = joints.every((j) => Number.isInteger(j) && j >= 0 && j < nodes);
+	const poses =
+		inverse.length === joints.length * 16 &&
+		inverse.every((x) => typeof x === "number" && Number.isFinite(x));
+	return joints.length > 0 && bones && poses ? { joints, inverse } : null;
 }
 
 export interface EffectNode {
@@ -98,9 +125,15 @@ export function parseEffect(json: unknown): EffectDoc | null {
 				typeof mesh === "object" &&
 				typeof mesh.mesh === "number" &&
 				Array.isArray(mesh.materials);
+			// A skin that cannot be used leaves no mesh: unskinned it would
+			// draw in its bind pose, somewhere it never is.
+			const skin = whole ? parseSkin(mesh.skin, effect.nodes.length) : null;
+			const drawable = whole && (mesh.skin == null || skin !== null);
 			return {
 				...node,
-				mesh: whole ? { ...mesh, enabled: mesh.enabled !== false } : null,
+				mesh: drawable
+					? { ...mesh, enabled: mesh.enabled !== false, skin }
+					: null,
 			};
 		}),
 		// A hole keeps its place (systems name each other by index) as a

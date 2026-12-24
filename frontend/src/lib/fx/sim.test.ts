@@ -682,6 +682,40 @@ describe("effect data", () => {
 		expect(parseEffect({ asset: {} })).toBeNull();
 	});
 
+	test("a mesh keeps a skin it can be bound by, and is dropped with one it cannot", () => {
+		const bone = { name: "b", parent: null, active: true };
+		const pose = new Array(16).fill(0);
+		const mesh = (skin: unknown) => ({
+			...bone,
+			mesh: { mesh: 0, materials: [0], skin },
+		});
+		const doc = parseEffect({
+			asset: {
+				extras: {
+					effect: {
+						format: 1,
+						name: "fx",
+						nodes: [
+							bone,
+							mesh({ joints: [0, 1], inverse: [...pose, ...pose] }),
+							// A bone that is no node, a short pose, and no skin at all.
+							mesh({ joints: [9], inverse: pose }),
+							mesh({ joints: [0], inverse: [1, 2, 3] }),
+							mesh(undefined),
+						],
+						systems: [],
+						materials: [],
+					},
+				},
+			},
+		});
+		expect(doc?.nodes[1].mesh?.skin?.joints).toEqual([0, 1]);
+		expect(doc?.nodes[2].mesh).toBeNull();
+		expect(doc?.nodes[3].mesh).toBeNull();
+		expect(doc?.nodes[4].mesh?.skin).toBeNull();
+		expect(doc?.nodes[4].mesh?.enabled).toBe(true);
+	});
+
 	test("each texture's wrap is taken from the slots that use it", () => {
 		const material = (textures: Record<string, unknown>) => ({
 			name: "m",
