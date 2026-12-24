@@ -54,6 +54,60 @@ pub struct Effect {
     pub turns: bool,
     /// Offset from the mount: position and Euler degrees, when either is set.
     pub offset: Option<([f64; 3], [f64; 3])>,
+    /// Whether it is a render effect (`isVFX`): no prefab of particles, but an asset that
+    /// moves material properties of what it plays on (see [`tints`]).
+    pub render: bool,
+}
+
+/// What a render effect does to one colour property of the materials it plays on: the
+/// alpha its gradient gives over the seconds of the effect. Before the first key and after
+/// the last the nearest one holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tint {
+    pub property: String,
+    /// `[seconds, alpha]`, in time order.
+    pub alpha: Vec<[f64; 2]>,
+    /// Whether the gradient steps from key to key instead of blending.
+    pub fixed: bool,
+}
+
+/// The tints of a render-effect asset (`gameplay/effects/vfx/<name>.json`): its custom
+/// curves that carry a gradient whose alpha is not one throughout. The gradient's colour
+/// is left out: how the game mixes it with a material's own (`colorMode`) is not known.
+#[must_use]
+pub fn tints(asset: &Value) -> Vec<Tint> {
+    let Some(data) = asset.get("data") else {
+        return Vec::new();
+    };
+    let lasts = num(data, "duration");
+    if lasts <= 0.0 {
+        return Vec::new();
+    }
+    data.get("customCurves")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|curve| {
+            let property = curve.get("propertyName")?.as_str()?;
+            let gradient = curve.get("gradient")?;
+            let keys = usize::try_from(int(gradient, "m_NumAlphaKeys")).ok()?;
+            let alpha: Vec<[f64; 2]> = (0..keys.min(8))
+                .filter_map(|i| {
+                    let at = gradient.get(format!("atime{i}"))?.as_f64()?;
+                    let a = gradient.get(format!("key{i}"))?.get("a")?.as_f64()?;
+                    Some([at / 65535.0 * lasts, a])
+                })
+                .collect();
+            (!property.is_empty() && alpha.iter().any(|k| (k[1] - 1.0).abs() > 1e-6)).then(|| {
+                Tint {
+                    property: property.to_string(),
+                    alpha,
+                    fixed: int(gradient, "m_Mode") == 1,
+                }
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -382,6 +436,7 @@ fn effects(config: &Value, actions: &[&Value], when: &dyn Fn(&str) -> Option<f64
             mount: int(first, "mountPoint"),
             turns: first.get("notRotFollow").and_then(Value::as_bool) != Some(true),
             offset,
+            render: first.get("isVFX").and_then(Value::as_bool) == Some(true),
         });
     }
     out.retain(|e| !e.plays.is_empty());
@@ -1168,6 +1223,63 @@ mod tests {
                 "attachedActorType": 1, "delay": 0.0, "show": false})],
         });
         assert!(parse("Fix_long", &config).is_none());
+    }
+
+    #[test]
+    fn a_render_effect_is_told_from_a_particle_one() {
+        let show = |i: usize, vfx: bool| {
+            json!({"$type": "EffectPlayActData", "actorIndex": i, "attachedActorType": 1,
+                "delay": 0.0, "duration": -1.0, "show": true, "mountPoint": 0, "isVFX": vfx})
+        };
+        let config = json!({
+            "effects": [{"effectPath": "P_fx_a"}, {"effectPath": "P_fx_b_asset"}],
+            "endActions": [show(0, false), show(1, true)],
+        });
+        let perform = parse("Tang_Spidle2", &config).expect("a perform");
+        let render: Vec<(&str, bool)> = perform
+            .effects
+            .iter()
+            .map(|e| (e.prefab.as_str(), e.render))
+            .collect();
+        assert_eq!(render, [("P_fx_a", false), ("P_fx_b_asset", true)]);
+    }
+
+    #[test]
+    fn a_tint_is_the_alpha_of_a_gradient_over_the_seconds_of_its_effect() {
+        let gradient = |keys: &[(u32, f64)], mode: i64| {
+            let mut g = serde_json::Map::new();
+            g.insert("m_NumAlphaKeys".into(), json!(keys.len()));
+            g.insert("m_NumColorKeys".into(), json!(2));
+            g.insert("m_Mode".into(), json!(mode));
+            for (i, (at, a)) in keys.iter().enumerate() {
+                g.insert(format!("atime{i}"), json!(at));
+                g.insert(
+                    format!("key{i}"),
+                    json!({"r": 0.5, "g": 0.5, "b": 0.5, "a": a}),
+                );
+            }
+            Value::Object(g)
+        };
+        let asset = json!({"data": {"duration": 10.0, "customCurves": [
+            {"propertyName": "_TintColor",
+             "gradient": gradient(&[(0, 0.0), (13107, 0.0), (65535, 1.0)], 0)},
+            {"propertyName": "_Opaque", "gradient": gradient(&[(0, 1.0), (65535, 1.0)], 0)},
+            {"propertyName": "_Stepped", "gradient": gradient(&[(0, 1.0), (32768, 0.0)], 1)},
+            {"propertyName": "", "gradient": gradient(&[(0, 0.0)], 0)},
+            {"propertyName": "_NoGradient"},
+        ]}});
+        let got = tints(&asset);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].property, "_TintColor");
+        assert!(!got[0].fixed);
+        let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).abs() < 1e-3 && a[1] == b[1];
+        assert!(near(got[0].alpha[1], [2.0, 0.0]));
+        assert!(near(got[0].alpha[2], [10.0, 1.0]));
+        assert_eq!(got[1].property, "_Stepped");
+        assert!(got[1].fixed);
+        // Without a length there are no seconds to put the keys at.
+        assert!(tints(&json!({"data": {"duration": 0.0, "customCurves": []}})).is_empty());
+        assert!(tints(&json!({})).is_empty());
     }
 
     #[test]

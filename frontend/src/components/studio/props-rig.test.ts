@@ -286,6 +286,7 @@ describe("props rig, a prop that plays a clip of its own", () => {
 			},
 			states: null,
 			fx: {},
+			tints: {},
 		};
 		const rig = new PropsRig({
 			content,

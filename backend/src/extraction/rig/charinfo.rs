@@ -25,7 +25,7 @@ use super::export::{ExportOptions, Exporter, ObjRef};
 use super::performs::{self, Perform};
 use super::store::{CabRecord, CabSource};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Unity's `AnimatorConditionMode`.
@@ -950,13 +950,16 @@ pub struct Tables {
     /// Each character's mount points: its id to the game's mount number to the node the
     /// number stands for on that character.
     pub mounts: HashMap<String, HashMap<i64, String>>,
+    /// The render-effect assets that tint what they play on, by lower-case name.
+    pub tints: HashMap<String, Vec<performs::Tint>>,
 }
 
 impl Tables {
     /// From an extraction root holding `decrypted/Table/TableCfg/*.json`,
     /// `decrypted/JsonData/Json/CharInteractPerformCfgs/*.json` and, under
     /// `gamedata/beyond/dynamicassets/gamedata/`, `gameplayconfig/CharacterDisplayConfig.json`
-    /// and `characterdata/data_<id>.json`.
+    /// and `characterdata/data_<id>.json`, and the render-effect assets
+    /// `gamedata/beyond/dynamicassets/gameplay/effects/vfx/*.json`.
     #[must_use]
     pub fn load(data_root: &Path) -> Self {
         let read = |p: PathBuf| {
@@ -980,10 +983,28 @@ impl Tables {
                 (!table.is_empty()).then(|| (id.to_string(), table))
             })
             .collect();
+        let tints =
+            std::fs::read_dir(data_root.join("gamedata/beyond/dynamicassets/gameplay/effects/vfx"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    let name = name.strip_suffix(".json")?.to_ascii_lowercase();
+                    // Most assets dissolve or outline and carry no gradient: not worth parsing.
+                    let bytes = std::fs::read(entry.path()).ok()?;
+                    if !bytes.windows(12).any(|w| w == b"customCurves") {
+                        return None;
+                    }
+                    let tints = performs::tints(&serde_json::from_slice(&bytes).ok()?);
+                    (!tints.is_empty()).then_some((name, tints))
+                })
+                .collect();
         Self {
             performs,
             performs_unreadable,
             mounts,
+            tints,
             gacha_presets: read(tables.join("GachaPoolCharPresetTable.json")),
             characters: read(tables.join("CharacterTable.json")),
             weapons: read(tables.join("WeaponBasicTable.json")),
@@ -1941,7 +1962,9 @@ fn perform_clips(
 /// <node>, "turns": bool, "offset": {"pos", "rot"}}` (a `from` below zero: it began in the
 /// clip before; a `to` at or below zero as well: it stopped there, and what it let out may
 /// still be in the air), each effect written once (see
-/// [`super::effects`]).
+/// [`super::effects`]). A render effect that tints a prop goes in `tints.<file>`: `{"on":
+/// <n>, "plays", "property": "_TintColor", "alpha": [[seconds, alpha]], "fixed": bool}`,
+/// the alpha that property takes over the seconds of each play (see [`performs::tints`]).
 fn attachments(
     src: &mut CabSource,
     ctx: &Context<'_>,
@@ -1962,6 +1985,8 @@ fn attachments(
     let mut fx_files: HashMap<String, Option<String>> = HashMap::new();
     let mut fx_clips: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut fx_missing: HashSet<String> = HashSet::new();
+    let mut tint_clips: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut render_unplayed: BTreeSet<String> = BTreeSet::new();
     for perform in &ctx.tables.performs {
         let Some(kind) = performs::kind_for(&perform.name, name) else {
             continue;
@@ -2201,6 +2226,36 @@ fn attachments(
                     },
                 };
                 let lower = effect.prefab.to_ascii_lowercase();
+                if effect.render {
+                    // Only what tints a prop is carried: the rest (dissolves, outlines, and
+                    // anything on the character's own materials) is not played.
+                    let (Some(n), Some(tints)) = (on, ctx.tables.tints.get(&lower)) else {
+                        render_unplayed.insert(lower);
+                        continue;
+                    };
+                    for (_, clip_file, already) in &files {
+                        if !rides_in(&clips_of, clip_file, effect.on) {
+                            continue;
+                        }
+                        let Some(plays) = effect_plays(&effect.plays, *already) else {
+                            continue;
+                        };
+                        let list = tint_clips.entry(clip_file.clone()).or_default();
+                        for tint in tints {
+                            let entry = json!({
+                                "on": n,
+                                "plays": plays,
+                                "property": tint.property,
+                                "alpha": tint.alpha,
+                                "fixed": tint.fixed,
+                            });
+                            if !list.contains(&entry) {
+                                list.push(entry);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // By the file's name: two spellings that come to one name are one file.
                 let file = fx_files.entry(fx_file_name(&lower)).or_insert_with(|| {
                     let (cab, root_go) = ctx
@@ -2293,10 +2348,26 @@ fn attachments(
             names.join(", ")
         ));
     }
+    if !render_unplayed.is_empty() {
+        warnings.push(format!(
+            "{} render effect(s) of its performs are not played: {}",
+            render_unplayed.len(),
+            render_unplayed
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     if !fx_clips.is_empty()
         && let Some(index) = props.index.as_object_mut()
     {
         index.insert("fx".into(), json!(fx_clips));
+    }
+    if !tint_clips.is_empty()
+        && let Some(index) = props.index.as_object_mut()
+    {
+        index.insert("tints".into(), json!(tint_clips));
     }
     if let Some(list) = props.index.get_mut("items").and_then(Value::as_array_mut) {
         list.extend(items);

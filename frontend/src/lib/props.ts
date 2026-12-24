@@ -79,6 +79,24 @@ export interface DecoIndex {
 	states: Record<string, DecoClipTracks> | null;
 	/** Particle effects per clip file. */
 	fx: Record<string, FxPlay[]>;
+	/** What fades a prop's effect materials in and out, per clip file. */
+	tints: Record<string, TintPlay[]>;
+}
+
+/**
+ * A render effect of the game on a prop: the alpha a colour property of
+ * its effect materials takes over the seconds of each play.
+ */
+export interface TintPlay {
+	/** The prop (`n`) it plays on. */
+	on: number;
+	/** Seconds of the clip each play starts at, and stops at if it does. */
+	plays: [number, number | null][];
+	property: string;
+	/** `[seconds into a play, alpha]`, in time order. */
+	alpha: VisibilityTrack;
+	/** Steps to each key's value as it is reached instead of blending. */
+	fixed: boolean;
 }
 
 function num(value: unknown): number | undefined {
@@ -175,7 +193,88 @@ export function parseDecoIndex(json: unknown): DecoIndex | null {
 		clips: decoTable(r.clips) ?? {},
 		states: decoTable(r.states),
 		fx: parseFxTable(r.fx),
+		tints: tintTable(r.tints),
 	};
+}
+
+function tintTable(raw: unknown): Record<string, TintPlay[]> {
+	const table: Record<string, TintPlay[]> = {};
+	if (!raw || typeof raw !== "object") return table;
+	for (const [clip, list] of Object.entries(raw as Record<string, unknown>)) {
+		if (!Array.isArray(list)) continue;
+		const plays: TintPlay[] = [];
+		for (const entry of list) {
+			const e = (entry ?? {}) as Record<string, unknown>;
+			const on = num(e.on);
+			const property = str(e.property);
+			const alpha = track(e.alpha);
+			if (on === undefined || !property || !alpha) continue;
+			const windows: [number, number | null][] = [];
+			for (const w of Array.isArray(e.plays) ? e.plays : []) {
+				const from = Array.isArray(w) ? num(w[0]) : undefined;
+				if (from === undefined) continue;
+				windows.push([from, num((w as unknown[])[1]) ?? null]);
+			}
+			if (!windows.length) continue;
+			windows.sort((a, b) => a[0] - b[0]);
+			plays.push({
+				on,
+				plays: windows,
+				property,
+				alpha,
+				fixed: e.fixed === true,
+			});
+		}
+		if (plays.length) table[clip] = plays;
+	}
+	return table;
+}
+
+/**
+ * The alpha `property` of a prop's effect materials has at `time` of
+ * `clip`: of the play that started most recently, the gradient's value that
+ * many seconds in, held at its first key before it and at its last after.
+ * One until a play has started, and again once that play is stopped: the
+ * game puts back what the material had.
+ */
+export function decoTint(
+	index: DecoIndex,
+	item: DecoItem,
+	clip: string | null,
+	time: number,
+	property = "_TintColor",
+): number {
+	if (!clip) return 1;
+	let alpha = 1;
+	let started = Number.NEGATIVE_INFINITY;
+	for (const tint of index.tints[clip] ?? []) {
+		if (tint.on !== item.n || tint.property !== property) continue;
+		for (const [from, to] of tint.plays) {
+			if (from > time || from < started) continue;
+			started = from;
+			alpha =
+				to !== null && time >= to
+					? 1
+					: gradientAlpha(tint.alpha, time - from, tint.fixed);
+		}
+	}
+	return alpha;
+}
+
+function gradientAlpha(
+	keys: VisibilityTrack,
+	at: number,
+	fixed: boolean,
+): number {
+	if (at <= keys[0][0]) return keys[0][1];
+	for (let i = 1; i < keys.length; i++) {
+		const [t1, v1] = keys[i];
+		if (at > t1) continue;
+		if (fixed) return v1;
+		const [t0, v0] = keys[i - 1];
+		return t1 > t0 ? v0 + ((v1 - v0) * (at - t0)) / (t1 - t0) : v1;
+	}
+	return keys[keys.length - 1][1];
 }
 
 function decoTable(raw: unknown): Record<string, DecoClipTracks> | null {

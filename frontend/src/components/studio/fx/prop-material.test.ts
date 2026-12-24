@@ -19,6 +19,7 @@ import {
 	propEffectMaterial,
 	propParams,
 	setPropEffectTime,
+	setPropEffectTint,
 } from "@/components/studio/fx/prop-material";
 import { EFFECT_LAYER, isHelper } from "@/components/studio/helpers";
 import {
@@ -309,5 +310,15 @@ describe("dressing a prop", () => {
 		expect(drawn[0].uniforms.uTime.value).toBe(1.5);
 		expect(setPropEffectTime(drawn, 1.5)).toBe(false);
 		expect(setPropEffectTime([], 2)).toBe(false);
+		const before = drawn.map((m) => m.uniforms.uTint.value.w);
+		expect(setPropEffectTint(drawn, 0)).toBe(true);
+		expect(drawn.every((m) => m.uniforms.uTint.value.w === 0)).toBe(true);
+		expect(setPropEffectTint(drawn, 0)).toBe(false);
+		expect(setPropEffectTint(drawn, 1)).toBe(true);
+		expect(drawn.map((m) => m.uniforms.uTint.value.w)).toEqual(before);
+		expect(setPropEffectTint(drawn, 0.5)).toBe(true);
+		expect(drawn.map((m) => m.uniforms.uTint.value.w)).toEqual(
+			before.map((w) => w * 0.5),
+		);
 	});
 });

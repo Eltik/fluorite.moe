@@ -6,6 +6,7 @@ import {
 	decoFree,
 	decoGate,
 	decoShown,
+	decoTint,
 	decoVisibility,
 	leftBehind,
 	nodeName,
@@ -187,6 +188,79 @@ describe("parseDecoIndex / decoVisibility", () => {
 			on: 1,
 			mount: "tip",
 		});
+	});
+
+	test("a tint fades a prop by the gradient of the play that started last", () => {
+		expect(deco.tints).toEqual({});
+		const tinted = parseDecoIndex({
+			...DECO_RAW,
+			tints: {
+				"a.glb": [
+					{
+						on: 1,
+						plays: [
+							[1, 9],
+							[20, null],
+						],
+						property: "_TintColor",
+						alpha: [
+							[2, 0],
+							[4, 1],
+							[6, 1],
+							[7, 0],
+						],
+						fixed: false,
+					},
+					{ on: 1, plays: [[0, null]], property: "_Other", alpha: [[0, 0]] },
+					{ on: 1, plays: [], property: "_TintColor", alpha: [[0, 0]] },
+					{ on: 1, plays: [[0, null]], property: "_TintColor" },
+				],
+			},
+		}) as DecoIndex;
+		expect(tinted.tints["a.glb"]).toHaveLength(2);
+		const [one, two] = tinted.items;
+		const at = (time: number) => decoTint(tinted, one, "a.glb", time);
+		// Before its play the material is its own; then the first key holds.
+		expect(at(0.5)).toBe(1);
+		expect(at(1)).toBe(0);
+		expect(at(3)).toBe(0);
+		expect(at(4)).toBeCloseTo(0.5);
+		expect(at(6)).toBe(1);
+		expect(at(7.5)).toBeCloseTo(0.5);
+		expect(at(8.5)).toBe(0);
+		// Stopped: what the material had is put back; the next play starts over.
+		expect(at(9)).toBe(1);
+		expect(at(21)).toBe(0);
+		expect(at(30)).toBe(0);
+		expect(decoTint(tinted, two, "a.glb", 3)).toBe(1);
+		expect(decoTint(tinted, one, "b.glb", 3)).toBe(1);
+		expect(decoTint(tinted, one, null, 3)).toBe(1);
+		expect(decoTint(tinted, one, "a.glb", 3, "_Other")).toBe(0);
+	});
+
+	test("a stepped tint takes each key's value up to that key", () => {
+		const stepped = parseDecoIndex({
+			...DECO_RAW,
+			tints: {
+				"a.glb": [
+					{
+						on: 1,
+						plays: [[0, null]],
+						property: "_TintColor",
+						alpha: [
+							[1, 0.2],
+							[2, 0.8],
+						],
+						fixed: true,
+					},
+				],
+			},
+		}) as DecoIndex;
+		const at = (time: number) =>
+			decoTint(stepped, stepped.items[0], "a.glb", time);
+		expect(at(0.5)).toBe(0.2);
+		expect(at(1.5)).toBe(0.8);
+		expect(at(5)).toBe(0.8);
 	});
 
 	test("resolves per-node visibility at a time", () => {

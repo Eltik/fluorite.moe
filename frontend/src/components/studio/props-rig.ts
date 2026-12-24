@@ -26,6 +26,7 @@ import {
 import {
 	dressEffectMeshes,
 	setPropEffectTime,
+	setPropEffectTint,
 } from "@/components/studio/fx/prop-material";
 import {
 	disposeObject,
@@ -48,6 +49,7 @@ import {
 	decoFree,
 	decoGate,
 	decoShown,
+	decoTint,
 	decoVisibility,
 	leftBehind,
 	nodeName,
@@ -535,6 +537,13 @@ export class PropsRig {
 				}
 				if (!any) continue;
 				if (setPropEffectTime(deco.effects, time)) changed = true;
+				if (
+					setPropEffectTint(
+						deco.effects,
+						decoTint(cs.deco, deco.item, clip, time),
+					)
+				)
+					changed = true;
 				// Restore helper visibility, then apply the tracked nodes.
 				for (const [o, v] of deco.baseline) {
 					if (o !== deco.root && o.visible !== v) {

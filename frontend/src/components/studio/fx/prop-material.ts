@@ -313,6 +313,27 @@ export function dressEffectMeshes(root: Object3D): ShaderMaterial[] {
 	return drawn;
 }
 
+/**
+ * Fades a prop's effect materials: `alpha` (see `decoTint`) times the alpha
+ * of each one's own tint.
+ */
+export function setPropEffectTint(
+	materials: ShaderMaterial[],
+	alpha: number,
+): boolean {
+	let changed = false;
+	for (const material of materials) {
+		const tint = material.uniforms.uTint.value;
+		material.userData.tintAlpha ??= tint.w;
+		const next = material.userData.tintAlpha * alpha;
+		if (tint.w !== next) {
+			tint.w = next;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
 /** Moves the scrolling textures of a prop's effect materials to a time. */
 export function setPropEffectTime(
 	materials: ShaderMaterial[],
