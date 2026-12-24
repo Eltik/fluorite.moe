@@ -1649,6 +1649,27 @@ fn object_clips<'a>(
         .collect()
 }
 
+/// The state a trigger sends an animator to: where a transition that waits on it leads,
+/// from any state first, then from the state the animator starts in, then from another.
+fn triggered(menu: &Value, trigger: &str) -> Option<String> {
+    let waits = |t: &&Value| {
+        t.get("when")
+            .and_then(Value::as_object)
+            .is_some_and(|w| w.iter().any(|(k, v)| k.eq_ignore_ascii_case(trigger) && v == true))
+    };
+    let to = |t: &Value| t.get("to").and_then(Value::as_str).map(str::to_string);
+    if let Some(t) = arr(menu, "any").iter().find(waits) {
+        return to(t);
+    }
+    let states = menu.get("states").and_then(Value::as_object)?;
+    let from = |state: &Value| arr(state, "on").iter().find(waits).and_then(to);
+    menu.get("default")
+        .and_then(Value::as_str)
+        .and_then(|d| states.get(d))
+        .and_then(from)
+        .or_else(|| states.values().find_map(from))
+}
+
 /// The state an object's animator is in as a clip starts `already` seconds into the
 /// perform that sent it to `sent`, and when it came into it: in a clip that follows, the
 /// animator has gone on by itself.
@@ -1977,6 +1998,15 @@ fn attachments(
                 }
                 item_of.insert(att.index, prop.n);
                 let sent = att.state.as_ref().map(|(s, at)| (s.as_str(), *at));
+                // A perform names a state of the object's animator, or a trigger it pulls.
+                let pulled = sent.zip(prop.ctrl.as_ref()).and_then(|((name, _), ctrl)| {
+                    let is_state = ctrl
+                        .state_clips
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case(name));
+                    (!is_state).then(|| triggered(&ctrl.menu, name)).flatten()
+                });
+                let sent = sent.map(|(name, at)| (pulled.as_deref().unwrap_or(name), at));
                 for (file, already) in object_clips(&all, side, sent.map(|s| s.0), &att.shown) {
                     let file = file.to_string();
                     let (state, at) =
@@ -2597,6 +2627,32 @@ mod tests {
             (Some("SpDash_L".to_string()), 0.0)
         );
         assert_eq!(object_state(Some(&menu), None, 3.1), (None, 0.0));
+    }
+
+    #[test]
+    fn a_trigger_leads_to_the_state_its_transition_goes_to() {
+        let menu = json!({
+            "default": "Idle",
+            "any": [{"when": {"tReact": true}, "to": "React"},
+                    {"when": {"page": 2}, "to": "Page"}],
+            "states": {
+                "Idle": {"on": [{"when": {"tSpidle01": true}, "to": "Spidle01"},
+                                {"when": {"tBoth": true}, "to": "FromIdle"}]},
+                "Other": {"on": [{"when": {"tBoth": true}, "to": "FromOther"},
+                                 {"when": {"tOnly": true}, "to": "Only"},
+                                 {"when": {"tOff": false}, "to": "Off"}]},
+            },
+        });
+        assert_eq!(triggered(&menu, "tReact").as_deref(), Some("React"));
+        // Named as the perform spells it, whatever the case.
+        assert_eq!(triggered(&menu, "tspidle01").as_deref(), Some("Spidle01"));
+        // The state the animator starts in comes before the others.
+        assert_eq!(triggered(&menu, "tBoth").as_deref(), Some("FromIdle"));
+        assert_eq!(triggered(&menu, "tOnly").as_deref(), Some("Only"));
+        // A transition that waits for it to be off, or on a number, is not pulled by it.
+        assert_eq!(triggered(&menu, "tOff"), None);
+        assert_eq!(triggered(&menu, "page"), None);
+        assert_eq!(triggered(&menu, "tNone"), None);
     }
 
     #[test]
