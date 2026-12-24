@@ -570,23 +570,32 @@ pub fn load_dir(dir: &Path) -> (Vec<Perform>, usize) {
     (out, unreadable)
 }
 
-/// The character node a numbered mount point stands for when the character's own table
-/// (`charinfo::Tables::mount`) is not at hand or does not name it: the numbers every
-/// character shares, and those of the performs first matched by where Warfarin's Studio
-/// hangs the same objects.
+/// The character node a numbered mount point stands for on every character: the weapon
+/// hands. Any other number means a different node on each character and is read from the
+/// character's own table (`charinfo::Tables::mount`).
 #[must_use]
 pub fn mount_node(mount: i64) -> Option<&'static str> {
     Some(match mount {
         0 => "",
         62 => "wep_L",
         63 => "wep_R",
+        _ => return None,
+    })
+}
+
+/// For a character whose table is not at hand: the numbers matched by where Warfarin's
+/// Studio hangs the same objects. Each was read off one character, so it is no answer for
+/// a character that has a table.
+#[must_use]
+pub fn matched_mount_node(mount: i64) -> Option<&'static str> {
+    Some(match mount {
         152 => "wpn_L_slot_01",
         153 => "wpn_R_slot_03",
         157 => "wpn_L_slot_02",
         170 => "Bip001_Head",
         174 => "wpn_R_slot_01",
         175 => "wpn_R_slot_02",
-        _ => return None,
+        _ => return mount_node(mount),
     })
 }
 
@@ -1230,6 +1239,11 @@ mod tests {
         assert_eq!(mount_node(p.attachments[0].mount), Some("wep_L"));
         assert_eq!(mount_node(0), Some(""));
         assert_eq!(mount_node(85), None);
+        // One character's slot is no other's.
+        assert_eq!(mount_node(152), None);
+        assert_eq!(matched_mount_node(152), Some("wpn_L_slot_01"));
+        assert_eq!(matched_mount_node(62), Some("wep_L"));
+        assert_eq!(matched_mount_node(85), None);
     }
 
     #[test]

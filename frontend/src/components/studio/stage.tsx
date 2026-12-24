@@ -42,6 +42,7 @@ import { ContactShadows } from "@/components/studio/contact-shadows";
 import type { PoseSampler } from "@/components/studio/fx/effects-rig";
 import {
 	EFFECT_LAYER,
+	isHelper,
 	makeOverlay,
 	NormalsHelper,
 	selectionMaterials,
@@ -497,7 +498,8 @@ function measure(object: Group): Framing {
 	const box = new Box3();
 	const part = new Box3();
 	const visit = (node: Group | Mesh) => {
-		if (!node.visible) return;
+		// Nothing frames the view on a helper: an effect's mesh flies where it likes.
+		if (!node.visible || isHelper(node)) return;
 		const mesh = node as Mesh;
 		if (mesh.isMesh && mesh.geometry) {
 			const skinned = mesh as SkinnedMesh;

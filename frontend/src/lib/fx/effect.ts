@@ -119,7 +119,12 @@ export function parseEffect(json: unknown): EffectDoc | null {
 		name: typeof effect.name === "string" ? effect.name : "",
 		anims: parseAnims(effect.anims, effect.nodes.length),
 		nodes: effect.nodes.map((node) => {
-			const mesh = node?.mesh;
+			// A skinned mesh has a key of its own, which a player from before
+			// skins does not read: it would draw the mesh unbound.
+			const { skinned, ...rest } = (node ?? {}) as EffectNode & {
+				skinned?: EffectNodeMesh;
+			};
+			const mesh = skinned ?? rest.mesh;
 			const whole =
 				mesh &&
 				typeof mesh === "object" &&
@@ -128,9 +133,9 @@ export function parseEffect(json: unknown): EffectDoc | null {
 			// A skin that cannot be used leaves no mesh: unskinned it would
 			// draw in its bind pose, somewhere it never is.
 			const skin = whole ? parseSkin(mesh.skin, effect.nodes.length) : null;
-			const drawable = whole && (mesh.skin == null || skin !== null);
+			const drawable = whole && (skinned ? skin !== null : true);
 			return {
-				...node,
+				...rest,
 				mesh: drawable
 					? { ...mesh, enabled: mesh.enabled !== false, skin }
 					: null,

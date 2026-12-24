@@ -995,12 +995,23 @@ impl Tables {
     /// character or, for a form of one (`chr_0037_minghe02`), of the character it is a form
     /// of. The numbers past the shared low ones mean a different node on every character.
     #[must_use]
-    pub fn mount(&self, id: &str, mount: i64) -> Option<&str> {
+    fn has_mounts(&self, id: &str) -> bool {
         self.mounts
+            .keys()
+            .any(|owner| id.starts_with(owner.as_str()))
+    }
+
+    pub fn mount(&self, id: &str, mount: i64) -> Option<&str> {
+        let mut owners: Vec<(&String, &HashMap<i64, String>)> = self
+            .mounts
             .iter()
             .filter(|(owner, _)| id.starts_with(owner.as_str()))
-            .max_by_key(|(owner, _)| owner.len())
-            .and_then(|(_, table)| table.get(&mount))
+            .collect();
+        // A form's own table first; what it does not name, the character's names.
+        owners.sort_by_key(|(owner, _)| std::cmp::Reverse(owner.len()));
+        owners
+            .into_iter()
+            .find_map(|(_, table)| table.get(&mount))
             .map(String::as_str)
     }
 }
@@ -1236,14 +1247,28 @@ fn mount_points(src: &CabSource, file: usize) -> HashMap<i64, String> {
 }
 
 /// The character node a mount number stands for: by the character's own table, else by the
-/// numbers known without one.
-fn character_mount<'a>(tables: &'a Tables, id: &str, mount: i64) -> Option<&'a str> {
+/// numbers every character shares, and for a character with no table those matched against
+/// Warfarin. A table also names anchors that are no node of the
+/// model (`HeadBar`, `Lock`): with `nodes` known, such a name is no answer.
+fn character_mount<'a>(
+    tables: &'a Tables,
+    id: &str,
+    mount: i64,
+    nodes: &HashSet<String>,
+) -> Option<&'a str> {
     if mount == 0 {
         return Some("");
     }
     tables
         .mount(id, mount)
-        .or_else(|| performs::mount_node(mount))
+        .filter(|name| nodes.is_empty() || nodes.contains(*name))
+        .or_else(|| {
+            if tables.has_mounts(id) {
+                performs::mount_node(mount)
+            } else {
+                performs::matched_mount_node(mount)
+            }
+        })
 }
 
 /// Reads `objectMountPoints` tables (`_keyData` numbers beside `_valueData` Transform
@@ -1993,7 +2018,7 @@ fn attachments(
                     let n = next;
                     next += 1;
                     let container = format!("{PREFABS_DIR}{}/{prefab}.prefab", att.folder);
-                    let mount = character_mount(ctx.tables, id, att.mount);
+                    let mount = character_mount(ctx.tables, id, att.mount, nodes);
                     let mut item = Map::new();
                     item.insert("n".into(), json!(n));
                     item.insert("prefab".into(), json!(att.prefab));
@@ -2220,7 +2245,7 @@ fn attachments(
                 } else if effect.mount == 0 {
                     Some(String::new())
                 } else {
-                    character_mount(ctx.tables, id, effect.mount)
+                    character_mount(ctx.tables, id, effect.mount, nodes)
                         .map(str::to_string)
                         .or(named)
                 };
@@ -2886,44 +2911,42 @@ mod tests {
                     "chr_0040_sweetpie".to_string(),
                     table(&[(152, "wpn_L_slot_01")]),
                 ),
-                ("chr_0030_zhuangfy".to_string(), table(&[(152, "base")])),
+                (
+                    "chr_0030_zhuangfy".to_string(),
+                    table(&[(152, "base"), (153, "base_only")]),
+                ),
                 ("chr_0030_zhuangfy_ult".to_string(), table(&[(152, "ult")])),
             ]
             .into(),
             ..Tables::default()
         };
+        let any = HashSet::new();
+        let at = |id: &str, n: i64| character_mount(&tables, id, n, &any);
+        assert_eq!(at("chr_0037_minghe", 152), Some("slot_M_vfx"));
+        assert_eq!(at("chr_0040_sweetpie", 152), Some("wpn_L_slot_01"));
+        // A form reads its own table, and the character's for what its own does not name.
+        assert_eq!(at("chr_0037_minghe02", 200), Some("Bip001_L_Hand"));
+        assert_eq!(at("chr_0030_zhuangfy_ult", 152), Some("ult"));
+        assert_eq!(at("chr_0030_zhuangfy_ult", 153), Some("base_only"));
+        assert_eq!(at("chr_0030_zhuangfy", 152), Some("base"));
+        // The weapon hands resolve with or without a table.
+        assert_eq!(at("chr_0099_nobody", 62), Some("wep_L"));
+        assert_eq!(at("chr_0037_minghe", 62), Some("wep_L"));
+        assert_eq!(at("chr_0099_nobody", 200), None);
+        // A number read off one character serves only a character with no table.
+        assert_eq!(at("chr_0099_nobody", 152), Some("wpn_L_slot_01"));
+        assert_eq!(at("chr_0037_minghe", 153), None);
+        assert_eq!(at("chr_0037_minghe", 0), Some(""));
+        // A name that is no node of the model is no answer: the table also lists anchors.
+        let nodes: HashSet<String> = ["Bip001_L_Hand".to_string()].into();
         assert_eq!(
-            character_mount(&tables, "chr_0037_minghe", 152),
-            Some("slot_M_vfx")
-        );
-        assert_eq!(
-            character_mount(&tables, "chr_0040_sweetpie", 152),
-            Some("wpn_L_slot_01")
-        );
-        // A form reads the table of the character it is a form of, its own when it has one.
-        assert_eq!(
-            character_mount(&tables, "chr_0037_minghe02", 200),
+            character_mount(&tables, "chr_0037_minghe", 200, &nodes),
             Some("Bip001_L_Hand")
         );
         assert_eq!(
-            character_mount(&tables, "chr_0030_zhuangfy_ult", 152),
-            Some("ult")
+            character_mount(&tables, "chr_0037_minghe", 152, &nodes),
+            None
         );
-        assert_eq!(
-            character_mount(&tables, "chr_0030_zhuangfy", 152),
-            Some("base")
-        );
-        // Without a table the shared numbers still resolve; others stay unknown.
-        assert_eq!(
-            character_mount(&tables, "chr_0099_nobody", 62),
-            Some("wep_L")
-        );
-        assert_eq!(
-            character_mount(&tables, "chr_0037_minghe", 62),
-            Some("wep_L")
-        );
-        assert_eq!(character_mount(&tables, "chr_0099_nobody", 200), None);
-        assert_eq!(character_mount(&tables, "chr_0037_minghe", 0), Some(""));
     }
 
     fn pptr_list(n: usize) -> Vec<Option<String>> {

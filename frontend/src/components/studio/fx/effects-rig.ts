@@ -953,7 +953,11 @@ class Instance {
 			}
 		}
 		// A plain mesh's geometry is the file's, shared by every instance.
-		for (const [mesh] of this.meshes) mesh.material.dispose();
+		for (const [mesh] of this.meshes) {
+			mesh.material.dispose();
+			// A skinned one's skeleton is its own, with the texture three keeps for it.
+			(mesh as unknown as SkinnedMesh).skeleton?.dispose();
+		}
 	}
 }
 

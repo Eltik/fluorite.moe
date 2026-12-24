@@ -687,7 +687,11 @@ describe("effect data", () => {
 		const pose = new Array(16).fill(0);
 		const mesh = (skin: unknown) => ({
 			...bone,
-			mesh: { mesh: 0, materials: [0], skin },
+			[skin === undefined ? "mesh" : "skinned"]: {
+				mesh: 0,
+				materials: [0],
+				skin,
+			},
 		});
 		const doc = parseEffect({
 			asset: {
@@ -702,6 +706,8 @@ describe("effect data", () => {
 							mesh({ joints: [9], inverse: pose }),
 							mesh({ joints: [0], inverse: [1, 2, 3] }),
 							mesh(undefined),
+							// A skinned mesh with no skin at all.
+							{ ...bone, skinned: { mesh: 0, materials: [0] } },
 						],
 						systems: [],
 						materials: [],
@@ -714,6 +720,8 @@ describe("effect data", () => {
 		expect(doc?.nodes[3].mesh).toBeNull();
 		expect(doc?.nodes[4].mesh?.skin).toBeNull();
 		expect(doc?.nodes[4].mesh?.enabled).toBe(true);
+		expect(doc?.nodes[5].mesh).toBeNull();
+		expect(doc?.nodes[1]).not.toHaveProperty("skinned");
 	});
 
 	test("each texture's wrap is taken from the slots that use it", () => {

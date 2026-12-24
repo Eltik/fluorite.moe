@@ -9,8 +9,8 @@
 //! left-handed space: the player mirrors the whole effect once, where it mounts it.
 //!
 //! A node may also carry a plain mesh (`mesh`: a MeshFilter with its MeshRenderer's
-//! materials) or a skinned one (the same, with `skin`: the nodes that are its bones and
-//! each bone's bind pose, sixteen numbers a bone, column by column), and the effect the clips its script plays over it (`anims`): one start, loop
+//! materials) or a skinned one (`skinned`: the same, with `skin`: the nodes that are its
+//! bones and each bone's bind pose, sixteen numbers a bone, column by column), and the effect the clips its script plays over it (`anims`): one start, loop
 //! and end clip per animated root, each a list of sampled tracks that move a node, show or
 //! hide it, or change a property of its material. A node with an Animator and no script of
 //! its own plays its controller's clip the same way: as the loop clip when the clip loops,
@@ -271,13 +271,6 @@ fn skin_joints(
     (joints, missing)
 }
 
-/// Whether an AnimationClip is set to loop.
-fn clip_loops(clip: &Value) -> bool {
-    clip.pointer("/m_MuscleClipInfo/m_LoopTime")
-        .or_else(|| clip.pointer("/m_AnimationClipSettings/m_LoopTime"))
-        .is_some_and(|v| v.as_bool().unwrap_or_else(|| v.as_i64() == Some(1)))
-}
-
 /// An Animator's own clip in the slots of `CLIP_SLOTS`.
 fn animator_slots(clip: ObjRef, loops: bool) -> [Option<ObjRef>; 3] {
     if loops {
@@ -411,7 +404,8 @@ impl Walk<'_, '_> {
                 })
                 .unwrap_or_default();
             let materials = self.material_list(s.file, &sv);
-            self.nodes[index]["mesh"] = json!({
+            // Under a key of its own: a player from before skins would draw `mesh` unbound.
+            self.nodes[index]["skinned"] = json!({
                 "mesh": mesh,
                 "materials": materials,
                 "enabled": sv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
@@ -517,9 +511,22 @@ impl Walk<'_, '_> {
         if a.get("m_Enabled").and_then(Value::as_i64) == Some(0) {
             return None;
         }
-        let ctrl = self.exp.resolve(animator.file, a.get("m_Controller"))?;
-        let (class, controller) = self.exp.read(ctrl)?;
+        let silent = a.pointer("/m_Controller/m_PathID").and_then(Value::as_i64) == Some(0);
+        let read = self
+            .exp
+            .resolve(animator.file, a.get("m_Controller"))
+            .and_then(|c| Some((c, self.exp.read(c)?)));
+        let Some((ctrl, (class, controller))) = read else {
+            if !silent {
+                self.warnings
+                    .push(format!("animator on {node}: its controller is not stored"));
+            }
+            return None;
+        };
         if class != CLASS_CONTROLLER {
+            self.warnings.push(format!(
+                "animator on {node}: a controller of class {class} is not played"
+            ));
             return None;
         }
         let mut clips: Vec<ObjRef> = Vec::new();
@@ -542,8 +549,12 @@ impl Walk<'_, '_> {
                 clips.len()
             ));
         }
-        let (_, clip) = self.exp.read(first)?;
-        Some(animator_slots(first, clip_loops(&clip)))
+        let Some((_, clip)) = self.exp.read(first) else {
+            self.warnings
+                .push(format!("animator on {node}: its clip is not stored"));
+            return None;
+        };
+        Some(animator_slots(first, super::clips::clip_loops(&clip)))
     }
 
     /// The clips each animated node's script plays, decoded into tracks on the effect's
@@ -641,6 +652,7 @@ impl Walk<'_, '_> {
             }
         };
         list(self.nodes[node].pointer("/mesh/materials"));
+        list(self.nodes[node].pointer("/skinned/materials"));
         for system in &self.systems {
             if system.get("node").and_then(Value::as_u64) == Some(node as u64) {
                 list(system.pointer("/renderer/materials"));
@@ -751,8 +763,10 @@ impl Walk<'_, '_> {
         let weights = match skin::decode_skin_weights(&value, &self.exp.src.files.resources) {
             Ok(Some(w)) if !poses.is_empty() && w.joints.len() == mesh.positions.len() => w,
             Ok(_) => {
-                self.warnings
-                    .push(format!("skinned mesh {}: no bone weights", mesh.name));
+                self.warnings.push(format!(
+                    "skinned mesh {}: left out, no bind poses or no weight for every vertex",
+                    mesh.name
+                ));
                 return None;
             }
             Err(e) => {
@@ -786,7 +800,7 @@ impl Walk<'_, '_> {
                     self.nodes[node]["name"].as_str().unwrap_or("")
                 ));
             }
-            self.nodes[node]["mesh"]["skin"] = json!({"joints": joints, "inverse": poses});
+            self.nodes[node]["skinned"]["skin"] = json!({"joints": joints, "inverse": poses});
         }
         let lookup: HashMap<(usize, String), usize> = self
             .system_of
@@ -1077,12 +1091,10 @@ mod tests {
             file: 0,
             path_id: 7,
         };
-        let once = json!({"m_MuscleClipInfo": {"m_LoopTime": false}});
-        let looping = json!({"m_MuscleClipInfo": {"m_LoopTime": true}});
-        let flagged = json!({"m_AnimationClipSettings": {"m_LoopTime": 1}});
-        assert!(!clip_loops(&once));
-        assert!(clip_loops(&looping));
-        assert!(clip_loops(&flagged));
+        let clip_loops = super::super::clips::clip_loops;
+        assert!(!clip_loops(&json!({"m_MuscleClip": {"m_LoopTime": false}})));
+        assert!(clip_loops(&json!({"m_MuscleClip": {"m_LoopTime": true}})));
+        assert!(clip_loops(&json!({"m_MuscleClip": {"m_LoopTime": 1}})));
         // A clip that says nothing about looping plays once.
         assert!(!clip_loops(&json!({})));
         assert_eq!(animator_slots(clip, false), [Some(clip), None, None]);
