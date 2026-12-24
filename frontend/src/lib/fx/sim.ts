@@ -10,8 +10,10 @@
  * data, trails, orbital velocity, simulation speed and birth/death
  * sub-emitters. Not covered (none of it changes what is covered): prewarm,
  * collision, triggers, external forces, inherited velocity, lights, mesh
- * and texture shapes, scaling modes other than the hierarchy's, trails that
- * outlive their particle, sub-emitters inheriting a particle's properties.
+ * and texture shapes, the scaling mode that scales the shape alone, trails
+ * that outlive their particle, sub-emitters inheriting a particle's
+ * properties. A system sized by its own node's scale alone is stood by the
+ * rig on a frame without its parents' scale (see `standAlone`).
  */
 import {
 	evalMinMax,
@@ -56,6 +58,11 @@ export interface SystemDoc {
 	simulationSpeed?: number;
 	/** 0 local, 1 world. */
 	moveWithTransform?: number;
+	/**
+	 * Whose scale sizes the particles: 0 every node's from the system's up,
+	 * 1 the system's own node's alone, 2 none (the shape alone is scaled).
+	 */
+	scalingMode?: number;
 	randomSeed?: number;
 	InitialModule: {
 		maxNumParticles?: number;

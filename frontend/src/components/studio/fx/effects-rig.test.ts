@@ -12,10 +12,12 @@ import {
 	type ShaderMaterial,
 	type SkinnedMesh,
 	Texture,
+	Vector3,
 } from "three";
 import {
 	EffectsRig,
 	type PoseSampler,
+	standAlone,
 	type Template,
 } from "@/components/studio/fx/effects-rig";
 import type { EffectAnim } from "@/lib/fx/anim";
@@ -1339,6 +1341,105 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(sprites(root, 0).map((m) => m.visible)).toEqual([false]);
 		update(0.5);
 		expect(sprites(root, 0).map((m) => m.visible)).toEqual([true]);
+	});
+
+	const scaled = (scalingMode: number, parentScale: number, world = false) => {
+		const t = template(
+			[
+				system(
+					{
+						node: 1,
+						scalingMode,
+						moveWithTransform: world ? 1 : 0,
+						EmissionModule: {
+							rateOverTime: constant(0),
+							m_Bursts: [
+								{
+									time: 0,
+									countCurve: constant(1),
+									cycleCount: 1,
+									repeatInterval: 1,
+								},
+							],
+						},
+					},
+					{ startSpeed: constant(0), startSize: constant(1) },
+				),
+			],
+			null,
+			[
+				{ ...node, s: [parentScale, parentScale, parentScale] },
+				{
+					...node,
+					name: "emitter",
+					parent: 0,
+					t: [1, 0, 0],
+					s: [0.5, 0.5, 0.5],
+				},
+			],
+		);
+		t.doc.materials = [panelMaterial];
+		t.doc.systems[0].renderer = { m_RenderMode: 0, materials: [0], meshes: [] };
+		t.textures.set("0", new Texture());
+		t.textures.set("0:srgb", new Texture());
+		const { mount, update } = stage([{ template: t }], still);
+		update(0.1);
+		const mesh = sprites(mount.parent as Object3D, 0)[0];
+		mesh.updateWorldMatrix(true, false);
+		const e = mesh.matrixWorld.elements;
+		return {
+			mesh,
+			scale: Math.hypot(e[0], e[1], e[2]),
+			at: [e[12], e[13], e[14]].map(Math.abs),
+			size: mesh.geometry.getAttribute("iSize").getX(0),
+		};
+	};
+
+	test("a system sized by its own node alone ignores the scale of what it hangs from", () => {
+		// The whole tree's scale: three times a half.
+		const tree = scaled(0, 3);
+		expect(tree.scale).toBeCloseTo(1.5, 6);
+		expect(tree.at[0]).toBeCloseTo(3, 6);
+		// Its own alone: a half, standing where the tree puts it all the same.
+		const own = scaled(1, 3);
+		expect(own.scale).toBeCloseTo(0.5, 6);
+		expect(own.at[0]).toBeCloseTo(3, 6);
+		expect(own.mesh.visible).toBe(true);
+	});
+
+	test("a parent scaled to nothing hides a system sized by the tree, not one sized by its own node", () => {
+		expect(scaled(0, 0).scale).toBe(0);
+		const own = scaled(1, 0);
+		expect(own.scale).toBeCloseTo(0.5, 6);
+		// Drawn onto the parent, which is all a scale of nothing leaves of its place.
+		expect(own.at).toEqual([0, 0, 0]);
+		expect(own.mesh.visible).toBe(true);
+	});
+
+	test("particles left in the scene by a system sized by its own node are that node's size", () => {
+		expect(scaled(0, 3, true).size).toBeCloseTo(1.5, 6);
+		expect(scaled(1, 3, true).size).toBeCloseTo(0.5, 6);
+	});
+
+	test("the frame of a system sized by its own node turns as every node down to it turns", () => {
+		const holder = new Group();
+		const parent = new Object3D();
+		const child = new Object3D();
+		holder.add(parent);
+		parent.add(child);
+		parent.scale.set(2, 2, 2);
+		parent.quaternion.setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2);
+		child.position.set(1, 0, 0);
+		child.quaternion.setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2);
+		child.scale.set(0.25, 0.5, 1);
+		const frame = new Object3D();
+		holder.add(frame);
+		standAlone(frame, child, holder);
+		expect(frame.position.x).toBeCloseTo(0, 6);
+		expect(frame.position.y).toBeCloseTo(2, 6);
+		const x = new Vector3(1, 0, 0).applyQuaternion(frame.quaternion);
+		expect([x.x, x.y]).toEqual([expect.closeTo(-1, 6), expect.closeTo(0, 6)]);
+		expect(frame.scale.toArray()).toEqual([0.25, 0.5, 1]);
 	});
 
 	test("a clip changes which UV a texture reads, what a mask is read as, and the rim's colour", () => {

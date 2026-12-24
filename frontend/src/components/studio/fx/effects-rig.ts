@@ -209,6 +209,13 @@ interface Draw {
 	/** The emitter's node in the instance's tree, and its number in the file. */
 	node: Object3D;
 	index: number;
+	/**
+	 * Where the emitter stands for a system sized by its own node's scale
+	 * alone: the node's place and turn, without the scale of what it hangs
+	 * from. Null when the whole tree's scale counts, and the node itself is
+	 * where it stands.
+	 */
+	frame: Object3D | null;
 	/** Whether its renderer is on, in the file and now; a clip can switch it. */
 	on: boolean;
 	enabled: boolean;
@@ -441,6 +448,28 @@ const scratch = new Matrix4();
 const inverse = new Matrix4();
 const turn = new Quaternion();
 const upright = new Quaternion();
+const within = new Matrix4();
+
+/**
+ * Stands `frame`, a child of `holder`, where `node` stands under it: at the
+ * node's place, turned as the nodes down to it turn, at the node's own
+ * scale. What the node hangs from still moves it (a parent scaled to nothing
+ * draws it onto itself) but no longer sizes what the frame carries.
+ */
+export function standAlone(
+	frame: Object3D,
+	node: Object3D,
+	holder: Object3D,
+): void {
+	node.updateWorldMatrix(true, false);
+	within.copy(holder.matrixWorld).invert();
+	frame.position.setFromMatrixPosition(node.matrixWorld).applyMatrix4(within);
+	frame.quaternion.identity();
+	for (let o: Object3D | null = node; o && o !== holder; o = o.parent) {
+		frame.quaternion.premultiply(o.quaternion);
+	}
+	frame.scale.copy(node.scale);
+}
 
 /** One effect on its mount, for one clip. */
 class Instance {
@@ -597,14 +626,21 @@ class Instance {
 			const sim = sims[i];
 			if (!sim) return;
 			const node = nodes[system.node];
+			let frame: Object3D | null = null;
+			if (system.scalingMode === 1) {
+				frame = new Object3D();
+				frame.name = node.name;
+				this.holder.add(frame);
+			}
+			const carrier = frame ?? node;
 			const on = system.renderer?.m_Enabled !== false;
 			// A renderer the file has off is built when a clip can turn it on.
 			const shown = on || flipped.has(system.node);
 			const particles = shown ? particleMesh(template, sim, system) : null;
 			const trailData = shown && system.TrailModule ? trailBuffers(sim) : null;
 			const trail = trailData ? trailMesh(template, system, trailData) : null;
-			if (particles) (sim.world ? this.loose : node).add(particles);
-			if (trail) (trailInWorld(sim) ? this.loose : node).add(trail);
+			if (particles) (sim.world ? this.loose : carrier).add(particles);
+			if (trail) (trailInWorld(sim) ? this.loose : carrier).add(trail);
 			for (const mesh of [particles, trail]) {
 				if (!mesh) continue;
 				mesh.frustumCulled = false;
@@ -627,6 +663,7 @@ class Instance {
 				sim,
 				node,
 				index: system.node,
+				frame,
 				on,
 				enabled: on,
 				particles,
@@ -696,8 +733,10 @@ class Instance {
 		if (!this.play.turns) this.keepUpright();
 		inverse.copy(root.matrixWorld).invert();
 		this.draws.forEach((draw, i) => {
-			draw.node.updateWorldMatrix(true, false);
-			scratch.multiplyMatrices(inverse, draw.node.matrixWorld);
+			if (draw.frame) standAlone(draw.frame, draw.node, this.holder);
+			const stands = draw.frame ?? draw.node;
+			stands.updateWorldMatrix(true, false);
+			scratch.multiplyMatrices(inverse, stands.matrixWorld);
 			into.set(scratch.elements, i * 16);
 		});
 	}
