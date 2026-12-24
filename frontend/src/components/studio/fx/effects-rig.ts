@@ -439,7 +439,14 @@ function nodeMeshes(
 		drawn: Mesh<BufferGeometry, ShaderMaterial>;
 		material: number;
 	}[] = [];
-	for (const run of materialRuns(node.mesh.materials, node.mesh.parts)) {
+	// Sizes that do not add up to the mesh are not this mesh's.
+	const indices = whole.index?.count ?? whole.getAttribute("position").count;
+	const parts = node.mesh.parts;
+	const fits = parts?.reduce((sum, n) => sum + n, 0) === indices;
+	for (const run of materialRuns(
+		node.mesh.materials,
+		fits ? parts : undefined,
+	)) {
 		const drawn = runMesh(template, node.mesh, whole, run, bones);
 		if (drawn) made.push({ drawn, material: run.material });
 	}

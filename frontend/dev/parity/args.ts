@@ -106,6 +106,9 @@ export function parseArgs(argv: string[]): Options {
 			`--backdrop takes a colour as #rrggbb or ${STAGES.join(", ")}, got "${backdrop}"`,
 		);
 	}
+	if (backdrop !== null && only === "theirs") {
+		throw new Error("--backdrop is a shot of ours: not with --only theirs");
+	}
 	const resolved = command ?? "run";
 	if (resolved === "capture" && flags.has("max-delta-e")) {
 		throw new Error("--max-delta-e has no meaning for capture");
@@ -162,6 +165,8 @@ export interface ShotState {
 	files?: string | null;
 	/** Device pixels per CSS pixel; absent on shots from before the option. */
 	scale?: number;
+	/** What `ours-backdrop.png` was shot on, when there is one. */
+	backdrop?: string | null;
 	capturedAt: string;
 }
 

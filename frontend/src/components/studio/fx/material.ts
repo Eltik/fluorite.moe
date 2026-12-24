@@ -25,13 +25,13 @@
  * past what the screen shows, and is laid over what the canvas holds as a
  * screen: see the end of the fragment shader. That is exact on black and
  * where the light is strong. Elsewhere it is not: the faintest light comes
- * out up to six times too strong on a mid grey, and light of middling
- * strength half as strong on the light stage, less the nearer a page is
- * to white. Only a canvas that
- * holds linear numbers adds as the game does, and the Studio's does not. Under
- * bloom it does (the pass draws into a linear target), so there the same
- * factors screen linear numbers, and a flat page colour stays behind a
- * clear canvas (see `PageBackdrop` in `stage.tsx`).
+ * out up to six times too strong on a mid grey and up to five times on the
+ * light stage, and light of middling strength down to half as strong at
+ * the light stage's lightest, less the nearer a page is to white. Only a
+ * canvas that holds linear numbers adds as the game does, and the Studio's
+ * does not. Under bloom it does (the pass draws into a linear target), so
+ * there the same factors screen linear numbers, and a flat page colour
+ * stays behind a clear canvas (see `PageBackdrop` in `stage.tsx`).
  *
  * Not covered: soft blending against the scene depth, vertex offset, the
  * "Exp" threshold and intensity most materials set (what they do is not in

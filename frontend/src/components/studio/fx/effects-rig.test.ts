@@ -571,6 +571,28 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(all[0].geometry.index).toBe(geometry.index);
 		expect(all[2].geometry).toBe(all[0].geometry);
 		expect(template.views.size).toBe(2);
+
+		// Sizes that are not this mesh's: the first material, all of it.
+		for (const wrong of [
+			[3, 600],
+			[3, 3],
+		]) {
+			const off = panel([]);
+			(off.meshes.get(0) as BufferGeometry).setIndex([
+				0, 1, 2, 0, 2, 1, 1, 2, 0,
+			]);
+			off.doc.materials.push({ ...panelMaterial, name: "over" });
+			const entry = off.doc.nodes[1].mesh;
+			if (entry) {
+				entry.materials = [0, 1];
+				entry.parts = wrong;
+			}
+			const made = stage([{ template: off }], still);
+			made.update(0.5);
+			const shown = drawn(made.mount);
+			expect(shown.length).toBe(1);
+			expect(shown[0].geometry).toBe(off.meshes.get(0) as BufferGeometry);
+		}
 	});
 
 	test("a skinned mesh follows the nodes that are its bones", () => {

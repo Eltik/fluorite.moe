@@ -162,8 +162,9 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			},
 		);
 	}
-	// One left by an earlier run would pass for this run's.
-	if (!o.backdrop) rmSync(shotPath(o, "ours", "backdrop"), { force: true });
+	// One left by an earlier run would pass for this run's, also when this
+	// run fails before it gets to its own.
+	rmSync(shotPath(o, "ours", "backdrop"), { force: true });
 	// The last pass is the Parts surface view: one flat colour per material.
 	const passes = [
 		...BACKDROPS,
@@ -235,6 +236,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			model: o.model,
 			files: o.files,
 			scale: o.scale,
+			backdrop: o.backdrop,
 			capturedAt: new Date().toISOString(),
 		});
 		console.log(
