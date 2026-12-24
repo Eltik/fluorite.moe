@@ -991,7 +991,37 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		const shown = light.indexOf(
 			"gl_FragColor = vec4(lit / max(1.0, max(lit.r, max(lit.g, lit.b))), 1.0);",
 		);
-		const curve = light.indexOf("#include <colorspace_fragment>");
+		const curve = light.indexOf(
+			"vec3 shown = linearToOutputTexel(vec4(min(uBackdrop + gl_FragColor.rgb, 1.0), 1.0)).rgb;",
+		);
+		expect(light).toContain(
+			"vec3 held = linearToOutputTexel(vec4(uBackdrop, 1.0)).rgb;",
+		);
+		expect(light).toContain(
+			"gl_FragColor.rgb = (shown - held) / max(1.0 - held, 1e-3);",
+		);
+		// What the view's backdrop is, one for every effect material: black
+		// unless a view says otherwise, and then the screened number is the
+		// encoded light.
+		expect(material.uniforms.uBackdrop).toBe(effectCapture.uBackdrop);
+		expect(effectCapture.uBackdrop.value.getHex()).toBe(0);
+		// The arithmetic of those lines: screened over the backdrop it was
+		// made for, the number gives the sum of the two lights, encoded.
+		const encode = (l: number) =>
+			l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055;
+		const decode = (d: number) =>
+			d <= 0.04045 ? d / 12.92 : ((d + 0.055) / 1.055) ** 2.4;
+		for (const backdrop of [0, 0.24, 0.5, 0.83, 0.9]) {
+			for (const added of [0.001, 0.02, 0.2, 0.6, 1]) {
+				const base = decode(backdrop);
+				const sum = encode(Math.min(base + added, 1));
+				const screened = (sum - backdrop) / Math.max(1 - backdrop, 1e-3);
+				expect(screened * (1 - backdrop) + backdrop).toBeCloseTo(sum, 6);
+				expect(screened).toBeGreaterThanOrEqual(0);
+				expect(screened).toBeLessThanOrEqual(1 + 1e-9);
+				if (backdrop === 0) expect(screened).toBeCloseTo(encode(added), 6);
+			}
+		}
 		const cover = light.indexOf(
 			"gl_FragColor.a = mix(least, most, uSavedClear);",
 		);
