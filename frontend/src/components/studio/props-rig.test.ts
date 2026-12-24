@@ -351,6 +351,7 @@ describe("props rig, a prop that plays a clip of its own", () => {
 				},
 				textures: new Map(),
 				meshes: new Map(),
+				views: new Map(),
 			},
 			{
 				effect: "t",

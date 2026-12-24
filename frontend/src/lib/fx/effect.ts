@@ -12,6 +12,11 @@ export interface EffectNodeMesh {
 	/** Index among the GLB's `mesh:<i>` nodes. */
 	mesh: number;
 	materials: (number | null)[];
+	/**
+	 * How many indices each submesh has, for a mesh of several: the
+	 * materials go to them one by one.
+	 */
+	parts?: number[];
 	enabled: boolean;
 	/** For a skinned mesh: the nodes that are its bones, and their bind poses. */
 	skin?: EffectSkin | null;
@@ -23,6 +28,13 @@ export interface EffectSkin {
 	joints: number[];
 	/** Each bone's bind pose: sixteen numbers a bone, column by column. */
 	inverse: number[];
+}
+
+/** A mesh's submesh sizes when every one is a whole count; else none. */
+function partSizes(parts: unknown): number[] | undefined {
+	if (!Array.isArray(parts)) return undefined;
+	const whole = parts.every((n) => Number.isInteger(n) && n >= 0);
+	return whole ? (parts as number[]) : undefined;
 }
 
 /**
@@ -139,7 +151,12 @@ export function parseEffect(json: unknown): EffectDoc | null {
 			return {
 				...rest,
 				mesh: drawable
-					? { ...mesh, enabled: mesh.enabled !== false, skin }
+					? {
+							...mesh,
+							enabled: mesh.enabled !== false,
+							skin,
+							parts: partSizes(mesh.parts),
+						}
 					: null,
 			};
 		}),

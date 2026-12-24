@@ -57,6 +57,7 @@ import {
 	type EffectLogic,
 	type EffectMaterial,
 	type EffectNode,
+	type EffectNodeMesh,
 	effectClock,
 	effectTime,
 	type FxPlay,
@@ -95,6 +96,8 @@ export interface Template {
 	/** Per GLB texture index, and `<index>:srgb` for its colour copy. */
 	textures: Map<string, Texture>;
 	meshes: Map<number, BufferGeometry>;
+	/** Stretches of those meshes, one for each submesh a renderer draws apart. */
+	views: Map<string, BufferGeometry>;
 }
 
 async function loadTemplate(
@@ -141,11 +144,12 @@ async function loadTemplate(
 			}
 		});
 	});
-	return { doc, textures, meshes };
+	return { doc, textures, meshes, views: new Map() };
 }
 
 function disposeTemplate(template: Template): void {
 	for (const texture of template.textures.values()) texture.dispose();
+	for (const geometry of template.views.values()) geometry.dispose();
 	for (const geometry of template.meshes.values()) geometry.dispose();
 }
 
@@ -343,22 +347,103 @@ function trailMesh(
 	return drawn;
 }
 
+/** One material of a renderer and the stretch of its mesh's indices it draws. */
+export interface MaterialRun {
+	material: number;
+	start: number;
+	/** Infinity for the whole mesh. */
+	count: number;
+}
+
 /**
- * The mesh an effect node draws, or null when it cannot be drawn. A skinned
- * one is bound to `bones`, the objects of the effect's nodes.
+ * What each of a renderer's materials draws, as the engine has it: they go
+ * to the mesh's submeshes one by one, a material past the last submesh draws
+ * that one again, and a submesh with no material is not drawn. `parts` is
+ * how many indices each submesh has; without it the mesh is one submesh.
  */
-function nodeMesh(
+export function materialRuns(
+	materials: (number | null)[],
+	parts: number[] | undefined,
+): MaterialRun[] {
+	const sizes = parts && parts.length > 1 ? parts : null;
+	const starts: number[] = [];
+	let at = 0;
+	for (const size of sizes ?? []) {
+		starts.push(at);
+		at += size;
+	}
+	const runs: MaterialRun[] = [];
+	materials.forEach((material, k) => {
+		if (typeof material !== "number") return;
+		if (!sizes) {
+			runs.push({ material, start: 0, count: Number.POSITIVE_INFINITY });
+			return;
+		}
+		const part = Math.min(k, sizes.length - 1);
+		if (sizes[part] > 0) {
+			runs.push({ material, start: starts[part], count: sizes[part] });
+		}
+	});
+	return runs;
+}
+
+/** A stretch of a mesh's indices as a geometry of its own, on the same buffers. */
+function stretch(
+	template: Template,
+	mesh: number,
+	whole: BufferGeometry,
+	run: MaterialRun,
+): BufferGeometry {
+	if (!Number.isFinite(run.count)) return whole;
+	const key = `${mesh}:${run.start}:${run.count}`;
+	const kept = template.views.get(key);
+	if (kept) return kept;
+	const view = new BufferGeometry();
+	for (const [name, attribute] of Object.entries(whole.attributes)) {
+		view.setAttribute(name, attribute);
+	}
+	view.setIndex(whole.index);
+	view.setDrawRange(run.start, run.count);
+	template.views.set(key, view);
+	return view;
+}
+
+/**
+ * What an effect node's renderer draws: one mesh for each of its materials
+ * that can be drawn. A skinned one is bound to `bones`, the objects of the
+ * effect's nodes.
+ */
+function nodeMeshes(
 	template: Template,
 	node: EffectNode,
 	bones: Object3D[],
-): { drawn: Mesh<BufferGeometry, ShaderMaterial>; material: number } | null {
-	const index = node.mesh?.materials.find((m) => typeof m === "number");
-	const geometry = node.mesh ? template.meshes.get(node.mesh.mesh) : undefined;
-	if (!geometry || typeof index !== "number") return null;
-	const material = template.doc.materials[index];
+): { drawn: Mesh<BufferGeometry, ShaderMaterial>; material: number }[] {
+	const whole = node.mesh ? template.meshes.get(node.mesh.mesh) : undefined;
+	if (!node.mesh || !whole) return [];
+	const skin = node.mesh.skin;
+	if (skin && !whole.getAttribute("skinIndex")) return [];
+	const made: {
+		drawn: Mesh<BufferGeometry, ShaderMaterial>;
+		material: number;
+	}[] = [];
+	for (const run of materialRuns(node.mesh.materials, node.mesh.parts)) {
+		const drawn = runMesh(template, node.mesh, whole, run, bones);
+		if (drawn) made.push({ drawn, material: run.material });
+	}
+	return made;
+}
+
+function runMesh(
+	template: Template,
+	mesh: EffectNodeMesh,
+	whole: BufferGeometry,
+	run: MaterialRun,
+	bones: Object3D[],
+): Mesh<BufferGeometry, ShaderMaterial> | null {
+	const material = template.doc.materials[run.material];
 	if (!drawable(material)) return null;
-	const skin = node.mesh?.skin;
-	if (skin && !geometry.getAttribute("skinIndex")) return null;
+	const skin = mesh.skin;
+	const geometry = stretch(template, mesh.mesh, whole, run);
 	const drawn = new (skin ? SkinnedMesh : Mesh)(
 		geometry,
 		effectMaterial(
@@ -389,7 +474,7 @@ function nodeMesh(
 	}
 	const queue = material.queue > 0 ? material.queue : 3000;
 	drawn.renderOrder = 100 + (queue - 3000) / 100;
-	return { drawn, material: index };
+	return drawn;
 }
 
 /** A material a clip changes: the drawn one and the settings it is rebuilt from. */
@@ -692,18 +777,17 @@ class Instance {
 			this.skins.set(node, list);
 		};
 		template.doc.nodes.forEach((n, i) => {
-			const made = nodeMesh(template, n, nodes);
-			if (!made) return;
-			const { drawn } = made;
-			drawn.visible = n.mesh?.enabled !== false;
-			drawn.frustumCulled = false;
-			// An empty box, as for particles: nothing frames the view on an effect.
-			drawn.geometry.boundingBox = new Box3();
-			drawn.layers.set(EFFECT_LAYER);
-			markHelper(drawn);
-			nodes[i].add(drawn);
-			this.meshes.push([drawn, i, drawn.visible]);
-			skin(i, drawn.material, made.material);
+			for (const { drawn, material } of nodeMeshes(template, n, nodes)) {
+				drawn.visible = n.mesh?.enabled !== false;
+				drawn.frustumCulled = false;
+				// An empty box, as for particles: nothing frames the view on an effect.
+				drawn.geometry.boundingBox = new Box3();
+				drawn.layers.set(EFFECT_LAYER);
+				markHelper(drawn);
+				nodes[i].add(drawn);
+				this.meshes.push([drawn, i, drawn.visible]);
+				skin(i, drawn.material, material);
+			}
 		});
 		systems.forEach((system, i) => {
 			const drawn = this.draws.find((draw) => draw.sim === sims[i])?.particles;

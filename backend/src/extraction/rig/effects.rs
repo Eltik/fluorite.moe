@@ -93,6 +93,8 @@ struct Walk<'a, 'b> {
     mesh_of: HashMap<ObjRef, Option<usize>>,
     /// The engine's own primitive, by its id there → its glTF mesh.
     builtin_of: HashMap<i64, Option<usize>>,
+    /// glTF mesh → how many indices each of its submeshes has, in order.
+    parts_of: HashMap<usize, Vec<usize>>,
     /// The effect's own timing, from the component on its root.
     logic: Option<Value>,
     /// Per animated node: the script's clip references, in `CLIP_SLOTS` order.
@@ -169,6 +171,27 @@ pub fn pruned_system(ps: &Value) -> Map<String, Value> {
         }
     }
     out
+}
+
+/// How many indices each submesh has, in the order `primitive` lays them end to end.
+fn part_sizes(mesh: &crate::extraction::mesh::DecodedMesh) -> Vec<usize> {
+    mesh.submeshes.iter().map(Vec::len).collect()
+}
+
+/// What a node's renderer draws. A mesh of several submeshes says where each ends, as
+/// `parts`: the renderer's materials go to them one by one, and a material past the last
+/// submesh draws that one again.
+fn mesh_entry(
+    mesh: usize,
+    materials: Vec<Value>,
+    enabled: bool,
+    parts: Option<&Vec<usize>>,
+) -> Value {
+    let mut entry = json!({"mesh": mesh, "materials": materials, "enabled": enabled});
+    if let Some(parts) = parts.filter(|p| p.len() > 1) {
+        entry["parts"] = json!(parts);
+    }
+    entry
 }
 
 /// A mesh's vertex attributes and the indices of all its submeshes as one primitive. None
@@ -403,11 +426,12 @@ impl Walk<'_, '_> {
             && let Some(mesh) = self.mesh_at(f.file, fv.get("m_Mesh"))
         {
             let materials = self.material_list(d.file, &dv);
-            self.nodes[index]["mesh"] = json!({
-                "mesh": mesh,
-                "materials": materials,
-                "enabled": dv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
-            });
+            self.nodes[index]["mesh"] = mesh_entry(
+                mesh,
+                materials,
+                dv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
+                self.parts_of.get(&mesh),
+            );
             self.mesh_nodes += 1;
         }
         if let Some(s) = skinned
@@ -428,11 +452,12 @@ impl Walk<'_, '_> {
                 .unwrap_or_default();
             let materials = self.material_list(s.file, &sv);
             // Under a key of its own: a player from before skins would draw `mesh` unbound.
-            self.nodes[index]["skinned"] = json!({
-                "mesh": mesh,
-                "materials": materials,
-                "enabled": sv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
-            });
+            self.nodes[index]["skinned"] = mesh_entry(
+                mesh,
+                materials,
+                sv.get("m_Enabled").and_then(Value::as_bool).unwrap_or(true),
+                self.parts_of.get(&mesh),
+            );
             self.skins.push((index, bones, poses));
             self.mesh_nodes += 1;
         }
@@ -786,7 +811,9 @@ impl Walk<'_, '_> {
             "name": mesh.name,
             "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
         }));
-        Some(b.meshes.len() - 1)
+        let made = b.meshes.len() - 1;
+        self.parts_of.insert(made, part_sizes(mesh));
+        Some(made)
     }
 
     /// A particle mesh as a glTF mesh, in Unity space, every submesh in one primitive.
@@ -834,7 +861,9 @@ impl Walk<'_, '_> {
             "name": mesh.name,
             "primitives": [{"attributes": attributes, "indices": indices, "mode": 4}],
         }));
-        Some((b.meshes.len() - 1, flat_poses(&poses)))
+        let made = b.meshes.len() - 1;
+        self.parts_of.insert(made, part_sizes(&mesh));
+        Some((made, flat_poses(&poses)))
     }
 
     /// Turn the sub-emitter object references into system indices.
@@ -1037,6 +1066,7 @@ pub fn export(
         material_of: HashMap::new(),
         mesh_of: HashMap::new(),
         builtin_of: HashMap::new(),
+        parts_of: HashMap::new(),
         logic: None,
         clips: Vec::new(),
         mesh_nodes: 0,
@@ -1094,6 +1124,36 @@ fn wrap_modes(settings: Option<&Value>) -> Option<[i64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn two_part_mesh() -> crate::extraction::mesh::DecodedMesh {
+        crate::extraction::mesh::DecodedMesh {
+            name: "two".into(),
+            positions: vec![[0.0; 3]; 4],
+            normals: None,
+            tangents: None,
+            colors: None,
+            uvs: Vec::new(),
+            submeshes: vec![vec![0, 1, 2], vec![0, 2, 3, 1, 2, 3]],
+        }
+    }
+
+    #[test]
+    fn a_mesh_of_several_submeshes_says_where_each_ends() {
+        let parts = part_sizes(&two_part_mesh());
+        assert_eq!(parts, vec![3, 6]);
+        let entry = mesh_entry(4, vec![json!(1), json!(2)], true, Some(&parts));
+        assert_eq!(entry["parts"], json!([3, 6]));
+        assert_eq!(entry["materials"], json!([1, 2]));
+        assert_eq!(entry["mesh"], json!(4));
+    }
+
+    #[test]
+    fn a_mesh_of_one_submesh_carries_no_parts() {
+        let entry = mesh_entry(0, vec![json!(1), json!(2)], false, Some(&vec![6]));
+        assert!(entry.get("parts").is_none());
+        assert_eq!(entry["enabled"], json!(false));
+        assert!(mesh_entry(0, Vec::new(), true, None).get("parts").is_none());
+    }
 
     #[test]
     fn a_skins_bones_are_the_effects_nodes() {

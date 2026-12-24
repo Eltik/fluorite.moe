@@ -16,6 +16,7 @@ import {
 } from "three";
 import {
 	EffectsRig,
+	materialRuns,
 	type PoseSampler,
 	standAlone,
 	type Template,
@@ -94,6 +95,7 @@ function template(
 		doc: { format: 1, name: "t", logic, nodes, systems, materials: [] },
 		textures: new Map(),
 		meshes: new Map(),
+		views: new Map(),
 	};
 }
 
@@ -437,6 +439,7 @@ describe("effects rig, an effect's own meshes and clips", () => {
 				["0:srgb", new Texture()],
 			]),
 			meshes: new Map([[0, geometry]]),
+			views: new Map(),
 		};
 	}
 	const drawn = (root: Object3D) => {
@@ -466,6 +469,87 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(mesh.parent?.position.x).toBeCloseTo(2, 9);
 		expect(mesh.parent?.visible).toBe(true);
 		expect(mesh.material.uniforms.uAlpha.value).toBeCloseTo(0.75, 9);
+	});
+
+	test("a renderer's materials go to the submeshes one by one, the extra to the last", () => {
+		const whole = Number.POSITIVE_INFINITY;
+		expect(materialRuns([4, 7], undefined)).toEqual([
+			{ material: 4, start: 0, count: whole },
+			{ material: 7, start: 0, count: whole },
+		]);
+		expect(materialRuns([4, 7], [6])).toEqual(materialRuns([4, 7], undefined));
+		expect(materialRuns([4, 7], [3, 6])).toEqual([
+			{ material: 4, start: 0, count: 3 },
+			{ material: 7, start: 3, count: 6 },
+		]);
+		expect(materialRuns([4, 7, 9], [3, 6])).toEqual([
+			{ material: 4, start: 0, count: 3 },
+			{ material: 7, start: 3, count: 6 },
+			{ material: 9, start: 3, count: 6 },
+		]);
+		// A submesh with no material is not drawn, nor one with nothing in it.
+		expect(materialRuns([4], [3, 6])).toEqual([
+			{ material: 4, start: 0, count: 3 },
+		]);
+		expect(materialRuns([null, 7], [3, 6])).toEqual([
+			{ material: 7, start: 3, count: 6 },
+		]);
+		expect(materialRuns([4, 7], [3, 0])).toEqual([
+			{ material: 4, start: 0, count: 3 },
+		]);
+	});
+
+	test("a mesh with two materials is drawn twice, and a clip moves both", () => {
+		const template = panel([moved]);
+		const second = { ...panelMaterial, name: "over", queue: 3100 };
+		template.doc.materials.push(second);
+		const mesh = template.doc.nodes[1].mesh;
+		if (mesh) mesh.materials = [0, 1];
+		const { mount, update } = stage([{ template }], still);
+		update(0.5);
+		const both = drawn(mount);
+		expect(both.length).toBe(2);
+		expect(both[0].geometry).toBe(both[1].geometry);
+		expect(both[0].parent).toBe(both[1].parent);
+		expect(both[1].renderOrder).toBeGreaterThan(both[0].renderOrder);
+		for (const one of both) {
+			expect(one.material.uniforms.uAlpha.value).toBeCloseTo(0.75, 9);
+		}
+		update(2);
+		expect(both[0].parent?.visible).toBe(false);
+	});
+
+	test("each material of a mesh of several submeshes draws its own stretch", () => {
+		const template = panel([]);
+		const geometry = template.meshes.get(0) as BufferGeometry;
+		geometry.setIndex([0, 1, 2, 0, 2, 1, 1, 2, 0]);
+		template.doc.materials.push({ ...panelMaterial, name: "over" });
+		const mesh = template.doc.nodes[1].mesh;
+		if (mesh) {
+			mesh.materials = [0, 1];
+			mesh.parts = [3, 6];
+		}
+		const { mount, update } = stage([{ template }, { template }], still);
+		update(0.5);
+		const all = drawn(mount);
+		expect(all.length).toBe(4);
+		const ranges = all.map((m) => [
+			m.geometry.drawRange.start,
+			m.geometry.drawRange.count,
+		]);
+		expect(ranges).toEqual([
+			[0, 3],
+			[3, 6],
+			[0, 3],
+			[3, 6],
+		]);
+		// The stretches lie on the file's own buffers, one of each for every instance.
+		expect(all[0].geometry.getAttribute("position")).toBe(
+			geometry.getAttribute("position"),
+		);
+		expect(all[0].geometry.index).toBe(geometry.index);
+		expect(all[2].geometry).toBe(all[0].geometry);
+		expect(template.views.size).toBe(2);
 	});
 
 	test("a skinned mesh follows the nodes that are its bones", () => {
