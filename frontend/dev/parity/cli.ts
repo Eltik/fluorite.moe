@@ -57,6 +57,7 @@ import {
 	type Side,
 	stagePairMismatch,
 	stateMismatch,
+	stoppedAtEnd,
 	TIME_TOLERANCE,
 	type TransportTime,
 	theirStage,
@@ -388,7 +389,9 @@ async function playTheirClip(
 			before = null;
 			continue;
 		}
-		if (wrappedAround(before, read)) {
+		// A clip that does not loop stops on its last frame, as played out
+		// as one that has come round.
+		if (wrappedAround(before, read) || stoppedAtEnd(before, read)) {
 			total = read.total;
 			break;
 		}
@@ -457,7 +460,9 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 			`Warfarin: ${o.theirsClip ?? "the idle loop"} is ${now.total}s long, --t ${o.time} is past its end`,
 		);
 	}
-	await page.getByRole("button", { name: "Pause", exact: true }).click();
+	// A clip that stopped at its end shows Play: there is nothing to pause.
+	const pause = page.getByRole("button", { name: "Pause", exact: true });
+	if ((await pause.count()) > 0) await pause.click();
 	const landed = await seek(page, o.time, now.total);
 	await page.getByRole("button", { name: "Backgrounds", exact: true }).click();
 	for (const backdrop of BACKDROPS) {

@@ -8,6 +8,7 @@ import {
 	sameClip,
 	stagePairMismatch,
 	stateMismatch,
+	stoppedAtEnd,
 	theirStage,
 	wrappedAround,
 } from "./args";
@@ -267,6 +268,27 @@ describe("--scale", () => {
 		).toBeNull();
 		// Shots from before the option count as scale 1.
 		expect(stateMismatch(shot, { ...shot, scale: 1 })).toBeNull();
+	});
+});
+
+describe("stoppedAtEnd", () => {
+	test("a clip standing on its last frame twice running has stopped there", () => {
+		expect(
+			stoppedAtEnd({ at: 22.7, total: 22.7 }, { at: 22.7, total: 22.7 }),
+		).toBe(true);
+	});
+
+	test("a clip still moving, standing elsewhere, or just changed has not", () => {
+		expect(
+			stoppedAtEnd({ at: 22.3, total: 22.7 }, { at: 22.7, total: 22.7 }),
+		).toBe(false);
+		expect(stoppedAtEnd({ at: 8, total: 22.7 }, { at: 8, total: 22.7 })).toBe(
+			false,
+		);
+		expect(
+			stoppedAtEnd({ at: 2.5, total: 2.5 }, { at: 22.7, total: 22.7 }),
+		).toBe(false);
+		expect(stoppedAtEnd(null, { at: 22.7, total: 22.7 })).toBe(false);
 	});
 });
 

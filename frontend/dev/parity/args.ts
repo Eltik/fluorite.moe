@@ -271,6 +271,23 @@ export interface TransportTime {
 export const WRAP_TAIL = 0.6;
 
 /**
+ * Whether a clip that does not loop has stopped on its last frame: the bar
+ * stands at the clip's end in two readings running. A looping clip passes
+ * its end and is not read there twice.
+ */
+export function stoppedAtEnd(
+	before: TransportTime | null,
+	now: TransportTime,
+): boolean {
+	return (
+		before !== null &&
+		now.total === before.total &&
+		now.at === before.at &&
+		now.at >= now.total - 0.05
+	);
+}
+
+/**
  * Whether the transport bar just wrapped around inside one clip. Only a
  * looping clip does that, and the idle is the only one that loops: the page
  * may play more than one clip before it (a different length is a new clip,
