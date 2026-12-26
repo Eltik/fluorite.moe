@@ -1895,6 +1895,34 @@ fn perform_runs(
         .collect()
 }
 
+/// Makes object `n`, which an earlier perform of `file` brought out, the model's own prop
+/// `own` there: its entry and its clip in the file go, and what rode on it rides on the prop.
+/// Whether there was such an entry.
+fn becomes_own_prop(
+    per_clip: &mut BTreeMap<String, Map<String, Value>>,
+    by_menu_clip: &mut BTreeMap<String, String>,
+    riding: [&mut BTreeMap<String, Vec<Value>>; 2],
+    file: &str,
+    n: usize,
+    own: usize,
+) -> bool {
+    let brought = per_clip
+        .get_mut(file)
+        .and_then(|per_item| per_item.remove(&n.to_string()));
+    if brought.is_none() {
+        return false;
+    }
+    by_menu_clip.remove(file);
+    for list in riding {
+        for entry in list.get_mut(file).into_iter().flatten() {
+            if entry["on"] == json!(n) {
+                entry["on"] = json!(own);
+            }
+        }
+    }
+    true
+}
+
 /// What an effect or a tint rides on in a clip: the model's own prop that is the perform's
 /// object there, else the object.
 fn rides_on(stand_ins: &HashMap<(usize, String), usize>, object: usize, file: &str) -> usize {
@@ -2459,17 +2487,14 @@ fn attachments(
                             stand_ins.insert(key, own);
                             // An earlier perform of the clip may have brought it out: it
                             // is that prop there too, with what rides on it.
-                            let brought = per_clip
-                                .get_mut(&file)
-                                .and_then(|per_item| per_item.remove(&prop.n.to_string()));
-                            if brought.is_some() {
-                                prop.own.by_menu_clip.remove(&file);
-                                let lists = [fx_clips.get_mut(&file), tint_clips.get_mut(&file)];
-                                for entry in lists.into_iter().flatten().flatten() {
-                                    if entry["on"] == json!(prop.n) {
-                                        entry["on"] = json!(own);
-                                    }
-                                }
+                            if becomes_own_prop(
+                                &mut per_clip,
+                                &mut prop.own.by_menu_clip,
+                                [&mut fx_clips, &mut tint_clips],
+                                &file,
+                                prop.n,
+                                own,
+                            ) {
                                 warn_once(
                                     warnings,
                                     format!(
@@ -3305,6 +3330,70 @@ mod tests {
             [("x_ui".to_string(), vec!["ui.glb".to_string()])]
         );
         assert!(files(&[]).is_empty());
+    }
+
+    #[test]
+    fn an_object_found_late_to_be_the_models_prop_is_that_prop_in_the_clip() {
+        let entry = |on: usize, effect: &str| json!({"effect": effect, "on": on});
+        let mut per_clip = BTreeMap::from([
+            (
+                "ui.glb".to_string(),
+                Map::from_iter([
+                    ("7".to_string(), json!({"shown": [[0.0, 2.0]]})),
+                    ("8".to_string(), json!({"shown": [[0.0, 2.0]]})),
+                ]),
+            ),
+            (
+                "plain.glb".to_string(),
+                Map::from_iter([("7".to_string(), json!({"shown": [[0.0, 2.0]]}))]),
+            ),
+        ]);
+        let mut by_menu_clip = BTreeMap::from([
+            ("ui.glb".to_string(), "a".to_string()),
+            ("plain.glb".to_string(), "a".to_string()),
+        ]);
+        let mut fx = BTreeMap::from([
+            ("ui.glb".to_string(), vec![entry(7, "x"), entry(8, "y")]),
+            ("plain.glb".to_string(), vec![entry(7, "x")]),
+        ]);
+        let mut tints = BTreeMap::from([("ui.glb".to_string(), vec![entry(7, "t")])]);
+
+        assert!(becomes_own_prop(
+            &mut per_clip,
+            &mut by_menu_clip,
+            [&mut fx, &mut tints],
+            "ui.glb",
+            7,
+            2
+        ));
+        // Gone from the clip, with its own clip there; the other object stays.
+        assert_eq!(per_clip["ui.glb"].keys().collect::<Vec<_>>(), ["8"]);
+        assert_eq!(by_menu_clip.keys().collect::<Vec<_>>(), ["plain.glb"]);
+        // What rode on it rides on the prop; what rode on another object does not.
+        assert_eq!(fx["ui.glb"], [entry(2, "x"), entry(8, "y")]);
+        assert_eq!(tints["ui.glb"], [entry(2, "t")]);
+        // The other clip is another matter.
+        assert!(per_clip["plain.glb"].contains_key("7"));
+        assert_eq!(fx["plain.glb"], [entry(7, "x")]);
+
+        // Nothing brought out, nothing to do.
+        assert!(!becomes_own_prop(
+            &mut per_clip,
+            &mut by_menu_clip,
+            [&mut fx, &mut tints],
+            "ui.glb",
+            7,
+            2
+        ));
+        assert!(!becomes_own_prop(
+            &mut per_clip,
+            &mut by_menu_clip,
+            [&mut fx, &mut tints],
+            "none.glb",
+            8,
+            2
+        ));
+        assert_eq!(fx["ui.glb"], [entry(2, "x"), entry(8, "y")]);
     }
 
     #[test]

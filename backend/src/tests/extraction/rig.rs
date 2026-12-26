@@ -586,7 +586,10 @@ fn exported_menu_clips_carry_their_performs() {
                     );
                     // As the plain clip has it: shown over a window, by the same clip.
                     assert_eq!(named(&here[&n]), named(was), "{id} {state}: object {n}");
-                    assert!(here[&n]["shown"].is_array(), "{id} {state}: object {n}");
+                    assert!(
+                        here[&n]["shown"].as_array().is_some_and(|w| !w.is_empty()),
+                        "{id} {state}: object {n} is never shown"
+                    );
                     if let Some(file) = here[&n]["clip"].as_str() {
                         assert!(dir.join(file).is_file(), "{id} {state}: no file {file}");
                     }
