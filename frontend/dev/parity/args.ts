@@ -315,7 +315,7 @@ export function stateMismatch(
 		return `Warfarin's side was shot on ${theirClip} and ours on ${ours.clip ?? "the idle loop"}`;
 	}
 	if (ours.moment) {
-		return `our side was shot on the menu moment ${ours.moment} and Warfarin's on its idle loop`;
+		return `our side was shot on the menu moment ${ours.moment} and Warfarin's on ${theirClip ?? "its idle loop"}`;
 	}
 	if ((theirs.scale ?? 1) !== (ours.scale ?? 1)) {
 		return `Warfarin's side was shot at scale ${theirs.scale ?? 1} and ours at ${ours.scale ?? 1}`;

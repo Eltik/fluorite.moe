@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { HalfFloatType, LinearSRGBColorSpace, MeshBasicMaterial } from "three";
+import {
+	HalfFloatType,
+	LinearSRGBColorSpace,
+	MeshBasicMaterial,
+	ShaderLib,
+} from "three";
+import { GROUND_SHADE } from "@/components/studio/npr/self-shadow";
+import { GROUND_SHADOW_FRAGMENT } from "@/components/studio/npr/shaders";
 import {
 	compileStage,
 	decodeChannel,
@@ -9,7 +16,7 @@ import {
 	encodePixel,
 	keepsDisplayShade,
 	linearAlpha,
-	linearShade,
+	linearFrame,
 	linearTarget,
 	renderStage,
 } from "./linear-canvas";
@@ -62,6 +69,11 @@ describe("the stage's linear buffer", () => {
 		expect(light[0]).toBeCloseTo(encodeChannel(0.1), 12);
 		expect(light[1]).toBeCloseTo(encodeChannel(0.05), 12);
 		expect(light[3]).toBe(0);
+		// And so over a pixel hardly covered: what is above the cover is
+		// light, not a colour to clamp to the cover.
+		const faint = encodePixel([0.8, 0.3, 0.05, 0.05]);
+		expect(faint[0]).toBeCloseTo(0.05 + encodeChannel(0.75), 12);
+		expect(faint[2]).toBeCloseTo(0.05, 12);
 		// Light summed past one over a covered pixel stops channel by
 		// channel: a strong blue does not lift the red and green with it.
 		const bright = encodePixel([0.2, 0.3, 3, 1]);
@@ -104,13 +116,17 @@ describe("the stage's linear buffer", () => {
 	});
 
 	test("a shadow set against display numbers shows as dark in linear ones", () => {
-		// The floor shadow keeps 0.4452 of a display number: a sixth of light.
-		expect(linearShade(0.4452)).toBeCloseTo(1 / 6, 3);
-		for (const floor of [255, 200, 168, 128]) {
-			const shown = encodeChannel(
-				decodeChannel(floor / 255) * linearShade(0.4452),
-			);
-			expect(Math.abs(shown * 255 - floor * 0.4452)).toBeLessThan(4);
+		// The floor shadow at every strength, as its shader has it: the
+		// display factor to the power the curve is near.
+		expect(GROUND_SHADOW_FRAGMENT).toContain(
+			"mix(shade, pow(shade, vec3(2.2)), uLinear)",
+		);
+		for (const floor of [255, 230, 200, 168, 128]) {
+			for (const strength of [0.2, 0.6, 1]) {
+				const shade = 1 + (GROUND_SHADE - 1) * strength;
+				const shown = encodeChannel(decodeChannel(floor / 255) * shade ** 2.2);
+				expect(Math.abs(shown * 255 - floor * shade)).toBeLessThan(4);
+			}
 		}
 		// A black layer at half: grey 168 came out at 84 on the canvas.
 		const left = decodeChannel(168 / 255) * (1 - linearAlpha(0.5));
@@ -127,7 +143,7 @@ describe("the stage's linear buffer", () => {
 		keepsDisplayShade(material);
 		const shader = {
 			uniforms: {} as Record<string, { value: number }>,
-			fragmentShader: "void main() {\n#include <opaque_fragment>\n}",
+			fragmentShader: ShaderLib.basic.fragmentShader,
 		};
 		material.onBeforeCompile(shader as never, null as never);
 		expect(shader.fragmentShader).toContain("uniform float uLinearShade;");
@@ -167,6 +183,51 @@ describe("the stage's linear buffer", () => {
 			),
 		).toBe("done");
 		expect(calls).toEqual([["object", "camera", "scene"]]);
+	});
+
+	test("the frame draws the scene into the buffer and the buffer to the canvas", async () => {
+		const log: string[] = [];
+		let bound: unknown = null;
+		const size = { x: 640, y: 360 };
+		const gl = {
+			info: { autoReset: true, reset: () => log.push("reset") },
+			getDrawingBufferSize: (v: { set: (x: number, y: number) => unknown }) =>
+				v.set(size.x, size.y),
+			getRenderTarget: () => bound,
+			setRenderTarget: (target: unknown) => {
+				bound = target;
+			},
+			render: (what: unknown) => {
+				const to = bound as { width: number; height: number } | null;
+				log.push(
+					`${what === "scene" ? "scene" : "quad"}>${to ? `${to.width}x${to.height}` : "canvas"}`,
+				);
+				expect(gl.info.autoReset).toBe(false);
+			},
+			compileAsync: () => {
+				log.push(`compile>${bound ? "buffer" : "canvas"}`);
+				return Promise.resolve("done");
+			},
+		};
+		const frame = linearFrame(gl as never);
+		frame.render("scene" as never, "camera" as never);
+		expect(log).toEqual(["reset", "scene>640x360", "quad>canvas"]);
+		expect(gl.info.autoReset).toBe(true);
+		// The buffer follows the canvas, whatever resized it.
+		size.x = 320;
+		log.length = 0;
+		frame.render("scene" as never, "camera" as never);
+		expect(log).toEqual(["reset", "scene>320x360", "quad>canvas"]);
+		// Programs are asked for while the buffer is bound, and what was
+		// bound before is bound after.
+		log.length = 0;
+		bound = "other";
+		expect(await frame.compile("o" as never, "c" as never, "s" as never)).toBe(
+			"done",
+		);
+		expect(log).toEqual(["compile>buffer"]);
+		expect(bound).toBe("other");
+		frame.dispose();
 	});
 
 	test("a stage without one is drawn straight to the canvas", () => {

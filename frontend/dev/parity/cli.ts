@@ -334,7 +334,11 @@ async function seek(
  * Plays the clip Warfarin's full animation list names `clip` and returns
  * its length as the transport bar shows it.
  */
-async function playTheirClip(page: Page, clip: string): Promise<number> {
+async function playTheirClip(
+	page: Page,
+	clip: string,
+	idle: number,
+): Promise<number> {
 	await page.getByRole("button", { name: "Animations", exact: true }).click();
 	await page.getByText("All animations", { exact: true }).click();
 	await page.getByPlaceholder("Search animations...").fill(clip);
@@ -351,30 +355,44 @@ async function playTheirClip(page: Page, clip: string): Promise<number> {
 			`Warfarin: no animation named ${clip} in its list (found: ${labels.filter((t) => t.includes(clip)).join(", ") || "none"})`,
 		);
 	}
+	// The bar is the only sign of which clip plays, and it shows a length.
 	const listed = listedSeconds(label);
+	if (listed === null) {
+		throw new Error(
+			`Warfarin: the list gives no length for ${clip} ("${label}"), so the clip cannot be told from the one before it`,
+		);
+	}
+	if (Math.abs(listed - idle) <= 0.3) {
+		throw new Error(
+			`Warfarin: ${clip} is ${listed}s long and the idle loop ${idle}s: the transport bar cannot tell them apart`,
+		);
+	}
 	await page.getByRole("button", { name: label, exact: true }).first().click();
 	// The clip is fetched before it plays; until then the bar shows the last one.
-	const deadline = Date.now() + 120_000;
+	// The clip before it fades out under the first pass, and a pause would
+	// freeze that blend (see the idle loop below): the still waits for the
+	// clip to come round again.
+	const deadline = Date.now() + 120_000 + listed * 1000;
 	let total: number | null = null;
-	let moved = 0;
-	let last: number | null = null;
+	let before: TransportTime | null = null;
 	while (Date.now() < deadline) {
 		await page.waitForTimeout(250);
 		const read = await transportTimes(page);
 		if (!read || read.total === 0) continue;
 		// The list rounds a length up where the bar cuts it off (17.2 s, 0:17.1).
-		const fits = listed === null || Math.abs(read.total - listed) <= 0.15;
-		if (!fits) continue;
-		if (last !== null && read.at !== last) moved++;
-		last = read.at;
-		if (moved >= 2) {
+		if (Math.abs(read.total - listed) > 0.15) {
+			before = null;
+			continue;
+		}
+		if (wrappedAround(before, read)) {
 			total = read.total;
 			break;
 		}
+		before = read;
 	}
 	if (total === null) {
 		throw new Error(
-			`Warfarin: ${clip} did not start playing within two minutes`,
+			`Warfarin: ${clip} did not play through once within ${Math.round(120 + listed)} seconds`,
 		);
 	}
 	await page.getByRole("button", { name: "Animations", exact: true }).click();
@@ -413,7 +431,15 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 	}
 	const idle = wraps >= IDLE_WRAPS;
 	if (o.theirsClip) {
-		now = { at: 0, total: await playTheirClip(page, o.theirsClip) };
+		if (!idle) {
+			throw new Error(
+				"Warfarin: no idle loop was seen before --theirs-clip could be picked",
+			);
+		}
+		now = {
+			at: 0,
+			total: await playTheirClip(page, o.theirsClip, now.total),
+		};
 	} else if (!idle) {
 		throw new Error(
 			`Warfarin: no clip looped twice within three minutes (last seen ${now.at}s of ${now.total}s): the idle may be longer than that, or the page is paused`,

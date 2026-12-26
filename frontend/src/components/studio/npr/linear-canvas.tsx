@@ -11,7 +11,8 @@
  * which is the game's way, and lighter for a dark layer than the same alpha
  * on display numbers. Shadows whose strength was set against display
  * numbers are given the strength that shows the same (`keepsDisplayShade`,
- * `linearShade`); the floor disc and the grid are left as they come out.
+ * the ground shadow's `uLinear`); the floor disc and the grid are left as
+ * they come out, and edges are smoothed in linear numbers.
  */
 import { useFrame, useThree } from "@react-three/fiber";
 import * as React from "react";
@@ -46,20 +47,21 @@ export function encodeChannel(linear: number): number {
  * already weighted by how much is covered, so the cover comes off before
  * the curve and goes back on after it: the edge of a figure over a clear
  * canvas keeps its colour. Light that sums past what the screen shows stops
- * channel by channel, as it does in a buffer of bytes. Light added over a
- * clear pixel has no cover to take off and goes through the curve as it is.
+ * channel by channel, as it does in a buffer of bytes. What a channel holds
+ * above the cover is light added where little or nothing covers (a stage
+ * whose dome has not loaded): it has no cover to take off and goes through
+ * the curve as it is.
  */
 export function encodePixel(
 	rgba: readonly [number, number, number, number],
 ): [number, number, number, number] {
 	const [r, g, b, a] = rgba;
-	if (a <= 0) return [encodeChannel(r), encodeChannel(g), encodeChannel(b), a];
-	return [
-		encodeChannel(r / a) * a,
-		encodeChannel(g / a) * a,
-		encodeChannel(b / a) * a,
-		a,
-	];
+	const channel = (c: number) => {
+		const cover = Math.min(c, a);
+		const covered = a > 0 ? encodeChannel(cover / a) * a : 0;
+		return Math.min(covered + encodeChannel(c - cover), 1);
+	};
+	return [channel(r), channel(g), channel(b), a];
 }
 
 const showShader = {
@@ -85,8 +87,10 @@ const showShader = {
 		}
 		void main() {
 			vec4 c = texture2D(tLinear, vUv);
-			vec3 rgb = c.a > 0.0 ? encode(c.rgb / c.a) * c.a : encode(c.rgb);
-			gl_FragColor = vec4(rgb, c.a);
+			vec3 cover = min(c.rgb, vec3(c.a));
+			vec3 rgb = encode(c.rgb - cover);
+			if (c.a > 0.0) rgb += encode(cover / c.a) * c.a;
+			gl_FragColor = vec4(min(rgb, vec3(1.0)), c.a);
 		}
 	`,
 };
@@ -123,14 +127,6 @@ export function drawsLinear(gl: WebGLRenderer): boolean {
 export function decodeChannel(display: number): number {
 	const v = Math.min(Math.max(display, 0), 1);
 	return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
-}
-
-/**
- * The factor that darkens linear numbers as `display` darkens display
- * numbers, for a shadow multiplied in.
- */
-export function linearShade(display: number): number {
-	return decodeChannel(display);
 }
 
 /** Whether what `gl` draws now lands in linear numbers: any target but the canvas. */
@@ -175,7 +171,7 @@ interface LinearFrame {
 	dispose: () => void;
 }
 
-function linearFrame(gl: WebGLRenderer): LinearFrame {
+export function linearFrame(gl: WebGLRenderer): LinearFrame {
 	const target = linearTarget();
 	const material = new ShaderMaterial({
 		...showShader,
@@ -198,18 +194,24 @@ function linearFrame(gl: WebGLRenderer): LinearFrame {
 			if (target.width !== width || target.height !== height) {
 				target.setSize(width, height);
 			}
+			// The counts the stats panel reads are the scene's, not the quad's.
+			const counts = gl.info.autoReset;
+			gl.info.autoReset = false;
+			gl.info.reset();
 			gl.setRenderTarget(target);
 			gl.render(scene, camera);
 			gl.setRenderTarget(null);
 			gl.render(quad, flat);
+			gl.info.autoReset = counts;
 		},
 		compile(object, camera, scene) {
 			// A program is keyed by where it writes to, as it is asked for.
+			const bound = gl.getRenderTarget();
 			gl.setRenderTarget(target);
 			try {
 				return gl.compileAsync(object, camera, scene);
 			} finally {
-				gl.setRenderTarget(null);
+				gl.setRenderTarget(bound);
 			}
 		},
 		dispose() {

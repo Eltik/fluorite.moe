@@ -24,10 +24,7 @@ import {
 	ZeroFactor,
 } from "three";
 import { extrasOf, isFurCard, nprKind } from "@/components/studio/npr/extras";
-import {
-	drawsIntoLinear,
-	linearShade,
-} from "@/components/studio/npr/linear-canvas";
+import { drawsIntoLinear } from "@/components/studio/npr/linear-canvas";
 import { isNprMaterial } from "@/components/studio/npr/material";
 import {
 	getShadowTarget,
@@ -141,6 +138,7 @@ export class SelfShadow {
 				uInner: { value: GROUND_INNER },
 				uFade: { value: GROUND_FADE },
 				uShade: { value: GROUND_SHADE },
+				uLinear: { value: 0 },
 			},
 			transparent: true,
 			depthWrite: false,
@@ -148,12 +146,10 @@ export class SelfShadow {
 			blendSrc: ZeroFactor,
 			blendDst: SrcColorFactor,
 		});
-		// The factor is one of display numbers: into a linear buffer it is the
-		// factor that shows the same.
 		this.groundMaterial.onBeforeRender = (renderer) => {
-			this.groundMaterial.uniforms.uShade.value = drawsIntoLinear(renderer)
-				? linearShade(GROUND_SHADE)
-				: GROUND_SHADE;
+			this.groundMaterial.uniforms.uLinear.value = drawsIntoLinear(renderer)
+				? 1
+				: 0;
 		};
 		this.ground = new Mesh(
 			new CircleGeometry(GROUND_INNER + GROUND_FADE, 64).rotateX(-Math.PI / 2),
