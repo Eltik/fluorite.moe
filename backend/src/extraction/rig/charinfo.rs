@@ -2457,9 +2457,26 @@ fn attachments(
                         if let Some(own) = own {
                             taken.entry(file.clone()).or_default().insert(own);
                             stand_ins.insert(key, own);
-                            // An earlier perform of the clip may have brought it out.
-                            if let Some(per_item) = per_clip.get_mut(&file) {
-                                per_item.remove(&prop.n.to_string());
+                            // An earlier perform of the clip may have brought it out: it
+                            // is that prop there too, with what rides on it.
+                            let brought = per_clip
+                                .get_mut(&file)
+                                .and_then(|per_item| per_item.remove(&prop.n.to_string()));
+                            if brought.is_some() {
+                                prop.own.by_menu_clip.remove(&file);
+                                let lists = [fx_clips.get_mut(&file), tint_clips.get_mut(&file)];
+                                for entry in lists.into_iter().flatten().flatten() {
+                                    if entry["on"] == json!(prop.n) {
+                                        entry["on"] = json!(own);
+                                    }
+                                }
+                                warn_once(
+                                    warnings,
+                                    format!(
+                                        "attachment {}: two performs of {file} bring it out, one as the model's own prop {own}: it is that prop in both",
+                                        att.prefab
+                                    ),
+                                );
                             }
                             clips_of.entry(att.index).or_default().insert(file);
                             continue;
@@ -3251,8 +3268,36 @@ mod tests {
             ]
         );
         assert_eq!(
-            files(&[plain]),
+            files(std::slice::from_ref(&plain)),
             [("x".to_string(), vec!["relax.glb".to_string()])]
+        );
+        // Each by its own length: a perform that outlasts the menu's shorter copy goes
+        // on over the clip that ends that copy, and not over the plain one's.
+        let short = json!({"clip": "A_actor_x_ui_relax_sp_01", "file": "ui.glb", "duration": 2.0});
+        let ends =
+            |name: &str| json!({"clip": name, "file": format!("{name}.glb"), "duration": 1.0});
+        let runs = perform_runs(
+            &ClipIndex::from_entries(&[
+                plain.clone(),
+                short,
+                ends("A_actor_x_relax_sp_01_end"),
+                ends("A_actor_x_ui_relax_sp_01_end"),
+            ]),
+            "x",
+            "Spidle",
+            &perform,
+        );
+        assert_eq!(runs[0].1.len(), 1);
+        assert_eq!(
+            runs[1].1,
+            [
+                ("relax_sp_01".to_string(), "ui.glb".to_string(), 0.0),
+                (
+                    "relax_sp_01".to_string(),
+                    "A_actor_x_ui_relax_sp_01_end.glb".to_string(),
+                    2.0
+                ),
+            ]
         );
         // The menu's copy alone is still a clip of the character.
         assert_eq!(

@@ -534,8 +534,37 @@ fn exported_menu_clips_carry_their_performs() {
                     .filter(|k| kind(k) == "deco" && !of.is_empty() && meshes(k) == of)
                     .collect()
             };
+            // The menu reads by state: what the clip brings out is what the state does,
+            // no more and no less, and no more than the plain clip brings out.
+            let in_state: Vec<String> = deco["states"][state]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(n, _)| kind(n) == "attachment")
+                .map(|(n, _)| n.clone())
+                .collect();
+            assert_eq!(
+                in_state,
+                brings(ui),
+                "{id} {state}: objects by state and by clip"
+            );
+            for n in brings(ui) {
+                assert!(
+                    brings(&plain).contains(&n),
+                    "{id} {state}: {ui} brings out object {n}, {plain} does not"
+                );
+            }
+            let mut stands_for: Vec<String> = Vec::new();
             for n in brings(&plain) {
-                let own = stand_ins(&n);
+                let was = &deco["clips"][plain.as_str()][&n];
+                let named = |entry: &Value| -> Option<String> {
+                    let file = entry["clip"].as_str()?;
+                    Some(file.rsplit('/').next()?.replace("_ui_", "_"))
+                };
+                let own: Vec<String> = stand_ins(&n)
+                    .into_iter()
+                    .filter(|k| named(was).is_none() || named(&here[k]) == named(was))
+                    .collect();
                 assert!(
                     has(&n) || !own.is_empty(),
                     "{id} {state}: object {n} of {plain} is not in {ui}"
@@ -555,12 +584,24 @@ fn exported_menu_clips_carry_their_performs() {
                         deco["states"][state][&n], here[&n],
                         "{id} {state}: object {n} is not read by state"
                     );
+                    // As the plain clip has it: shown over a window, by the same clip.
+                    assert_eq!(named(&here[&n]), named(was), "{id} {state}: object {n}");
+                    assert!(here[&n]["shown"].is_array(), "{id} {state}: object {n}");
+                    if let Some(file) = here[&n]["clip"].as_str() {
+                        assert!(dir.join(file).is_file(), "{id} {state}: no file {file}");
+                    }
                 } else {
                     stood += 1;
+                    // One prop for one object, and in the state as well.
+                    let free = own
+                        .iter()
+                        .find(|k| !stands_for.contains(k))
+                        .unwrap_or_else(|| panic!("{id} {state}: no prop left for object {n}"));
                     assert!(
-                        own.iter().any(|k| deco["states"][state].get(k).is_some()),
-                        "{id} {state}: no prop that is object {n} is in the state"
+                        deco["states"][state].get(free).is_some(),
+                        "{id} {state}: prop {free}, which is object {n}, is not in the state"
                     );
+                    stands_for.push(free.clone());
                 }
             }
             // What rides on an object rides on it here, or on a prop that is it where
@@ -616,11 +657,11 @@ fn exported_menu_clips_carry_their_performs() {
         }
     }
     assert!(
-        states >= 40,
+        states >= 48,
         "{states} menu states play a clip with a perform"
     );
     assert!(
-        brought > 0 && stood > 0 && riding > 0 && tinted > 0,
+        brought >= 25 && stood >= 28 && riding >= 35 && tinted >= 1,
         "{brought} brought, {stood} stood for, {riding} riding, {tinted} tinted"
     );
 }
