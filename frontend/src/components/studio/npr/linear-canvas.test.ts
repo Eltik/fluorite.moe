@@ -10,6 +10,7 @@ import { GROUND_SHADOW_FRAGMENT } from "@/components/studio/npr/shaders";
 import {
 	compileStage,
 	decodeChannel,
+	drawStageWith,
 	drawsIntoLinear,
 	drawsLinear,
 	encodeChannel,
@@ -254,5 +255,18 @@ describe("the stage's linear buffer", () => {
 		const gl = { render: (...args: unknown[]) => calls.push(args) } as never;
 		renderStage(gl, "scene" as never, "camera" as never);
 		expect(calls).toEqual([["scene", "camera"]]);
+	});
+
+	test("a saved picture is drawn by the pass chain that has the stage's frames", () => {
+		const calls: string[] = [];
+		const gl = {
+			render: () => calls.push("canvas"),
+		} as unknown as Parameters<typeof renderStage>[0];
+		drawStageWith(gl, () => calls.push("bloom"));
+		renderStage(gl, "scene" as never, "camera" as never);
+		expect(calls).toEqual(["bloom"]);
+		drawStageWith(gl, null);
+		renderStage(gl, "scene" as never, "camera" as never);
+		expect(calls).toEqual(["bloom", "canvas"]);
 	});
 });

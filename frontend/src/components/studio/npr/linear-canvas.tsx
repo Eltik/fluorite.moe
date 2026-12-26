@@ -223,18 +223,34 @@ export function linearFrame(gl: WebGLRenderer): LinearFrame {
 }
 
 const frames = new WeakMap<WebGLRenderer, LinearFrame>();
+const drawers = new WeakMap<WebGLRenderer, () => void>();
 
 /**
- * Draws one frame to the canvas the way the stage draws them: through the
- * linear buffer when the stage has one, straight to the canvas otherwise.
+ * Hands the stage's frames to `draw` (a pass chain of its own, such as
+ * bloom), or back with null, so a saved picture is drawn as the stage is.
+ */
+export function drawStageWith(
+	gl: WebGLRenderer,
+	draw: (() => void) | null,
+): void {
+	if (draw) drawers.set(gl, draw);
+	else drawers.delete(gl);
+}
+
+/**
+ * Draws one frame to the canvas the way the stage draws them: by the pass
+ * chain that has taken them over, through the linear buffer when the stage
+ * has one, straight to the canvas otherwise.
  */
 export function renderStage(
 	gl: WebGLRenderer,
 	scene: Scene,
 	camera: Camera,
 ): void {
+	const draw = drawers.get(gl);
 	const frame = frames.get(gl);
-	if (frame) frame.render(scene, camera);
+	if (draw) draw();
+	else if (frame) frame.render(scene, camera);
 	else gl.render(scene, camera);
 }
 
