@@ -117,14 +117,15 @@ export function readAsTheGameDoes(
 	}
 }
 
-async function loadTemplate(
-	url: string,
-	signal: AbortSignal,
-): Promise<Template | null> {
-	const buf = await fetchBytes(url, { signal, onProgress: () => {} });
-	const gltf = await getLoader().parseAsync(buf, "");
-	const doc = parseEffect(gltf.parser.json);
-	if (!doc) return null;
+/**
+ * Every texture an effect's materials name, set to be read as the game
+ * reads it, by its index in the file: as stored, and under `<index>:srgb`
+ * as a colour.
+ */
+export async function effectTextures(
+	doc: EffectDoc,
+	load: (index: number) => Promise<Texture | null>,
+): Promise<Map<string, Texture>> {
 	const textures = new Map<string, Texture>();
 	const wraps = textureWraps(doc);
 	const flat = texturesWithoutMips(doc);
@@ -136,10 +137,7 @@ async function loadTemplate(
 	}
 	await Promise.all(
 		[...wanted].map(async (index) => {
-			// One picture that cannot be read costs the systems drawn with it.
-			const texture: Texture | null = await gltf.parser
-				.getDependency("texture", index)
-				.catch(() => null);
+			const texture = await load(index);
 			if (!texture) return;
 			readAsTheGameDoes(texture, wraps.get(index), !flat.has(index));
 			textures.set(`${index}`, texture);
@@ -147,6 +145,21 @@ async function loadTemplate(
 			colour.colorSpace = SRGBColorSpace;
 			textures.set(`${index}:srgb`, colour);
 		}),
+	);
+	return textures;
+}
+
+async function loadTemplate(
+	url: string,
+	signal: AbortSignal,
+): Promise<Template | null> {
+	const buf = await fetchBytes(url, { signal, onProgress: () => {} });
+	const gltf = await getLoader().parseAsync(buf, "");
+	const doc = parseEffect(gltf.parser.json);
+	if (!doc) return null;
+	const textures = await effectTextures(doc, (index) =>
+		// One picture that cannot be read costs the systems drawn with it.
+		gltf.parser.getDependency("texture", index).catch(() => null),
 	);
 	const meshes = new Map<number, BufferGeometry>();
 	gltf.scene.traverse((node) => {
@@ -169,7 +182,7 @@ function disposeTemplate(template: Template): void {
 	for (const geometry of template.meshes.values()) geometry.dispose();
 }
 
-function materialTextures(
+export function materialTextures(
 	template: Template,
 	material: EffectMaterial,
 ): MaterialTextures {

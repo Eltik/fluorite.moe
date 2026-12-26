@@ -23,7 +23,9 @@
  *                              shoot our page once more on this colour or
  *                              stage, as ours-backdrop.png: light that adds to
  *                              what is behind it reads on a mid grey as on
- *                              neither white nor black
+ *                              neither white nor black. With a stage,
+ *                              Warfarin's side is shot on its matching stage
+ *                              too, as theirs-backdrop.png
  *          --tweak <file.js>   run this script in our page before each shot, to
  *                              try a change without rebuilding (dev builds expose
  *                              the character as window.__studioModel)
@@ -53,6 +55,7 @@ import {
 	parseArgs,
 	type ShotState,
 	type Side,
+	stagePairMismatch,
 	stateMismatch,
 	TIME_TOLERANCE,
 	type TransportTime,
@@ -401,6 +404,9 @@ async function playTheirClip(
 }
 
 async function captureTheirs(page: Page, o: Options): Promise<void> {
+	// One left by an earlier run would pass for this run's, also when this
+	// run fails before it gets to its own.
+	rmSync(shotPath(o, "theirs", "backdrop"), { force: true });
 	await page.goto(`https://studio.warfarin.wiki/char?id=${o.id}`);
 	// Welcome and changelog notices, one after the other, when there are any.
 	const ok = page.getByRole("button", { name: "OK", exact: true });
@@ -460,23 +466,29 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 		await page.waitForTimeout(800);
 		await shoot(page, shotPath(o, "theirs", backdrop));
 	}
-	rmSync(shotPath(o, "theirs", "backdrop"), { force: true });
-	const stage = theirStage(o.backdrop);
-	if (stage) {
-		await page.getByRole("radio", { name: stage, exact: true }).click();
-		await page.waitForTimeout(800);
-		await shoot(page, shotPath(o, "theirs", "backdrop"));
+	// The state is written whether or not the stage shot comes off: the
+	// white and black shots beside it are this run's already.
+	let stage: string | null = null;
+	try {
+		const label = theirStage(o.backdrop);
+		if (label) {
+			await page.getByRole("radio", { name: label, exact: true }).click();
+			await page.waitForTimeout(800);
+			await shoot(page, shotPath(o, "theirs", "backdrop"));
+			stage = o.backdrop;
+		}
+	} finally {
+		writeState(o, "theirs", {
+			time: o.time,
+			landed: landed.at,
+			clip: o.theirsClip,
+			backdrop: stage,
+			camera: null,
+			tweak: null,
+			scale: o.scale,
+			capturedAt: new Date().toISOString(),
+		});
 	}
-	writeState(o, "theirs", {
-		time: o.time,
-		landed: landed.at,
-		clip: o.theirsClip,
-		backdrop: stage,
-		camera: null,
-		tweak: null,
-		scale: o.scale,
-		capturedAt: new Date().toISOString(),
-	});
 }
 
 async function capture(o: Options): Promise<void> {
@@ -541,6 +553,8 @@ function diff(o: Options): number {
 		console.error(`FAIL: ${mismatch}; nothing was scored`);
 		return 2;
 	}
+	const pair = stagePairMismatch(theirs, ours);
+	if (pair) console.warn(`note: ${pair}`);
 	const [refWhite, refBlack, oursWhite, oursBlack] = (
 		[
 			["theirs", "white"],

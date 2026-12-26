@@ -160,7 +160,9 @@ vec3 pushed(vec2 at, vec3 along) {
 	by = mix(by, by * 2.0 - 1.0, uOffsetAmount.y) * uOffsetAmount.x;
 #ifdef FX_OFFSET_MASK
 	vec2 m = at * uOffsetMaskST.xy + uOffsetMaskST.zw + uOffsetMaskSpeed * uTime;
-	by *= pow(texture2D(uOffsetMask, vec2(m.x, 1.0 - m.y)).r, uOffsetMaskPower);
+	// Never zero: a power of zero is undefined, and a vertex without a place
+	// takes its triangles with it.
+	by *= pow(max(texture2D(uOffsetMask, vec2(m.x, 1.0 - m.y)).r, 1e-4), uOffsetMaskPower);
 #endif
 	return mix(uOffsetDir.xyz, along, uOffsetDir.w) * by;
 }
@@ -209,9 +211,9 @@ void main() {
 #if FX_MODE == 4
 	vec3 p = position;
 #ifdef FX_OFFSET
-	// In the mesh's own units, before the particle's size and turn: at 0.07
-	// of the emitter's units a strip a particle draws 0.007 wide would wave
-	// 0.35 m, and the reference draws it waving 0.04 m.
+	// In the mesh's own units, before the particle's size and turn: pushed
+	// after them, a strip a particle draws a hundredth as wide as the push
+	// waves nine times as far as the reference draws it.
 	p += pushed(vUv, normal);
 #endif
 	p *= iSize;

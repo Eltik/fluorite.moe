@@ -761,26 +761,10 @@ impl Walk<'_, '_> {
                 let name = self.exp.peek_name(tref).unwrap_or_default();
                 // Colour role: sized and encoded like any picture, never reinterpreted.
                 let index = material::texture_index(&mut self.exp, tref, TextureRole::BaseColor);
-                // Unity's wrap modes (0 repeat, 1 clamp, 2 mirror, 3 mirror once): a
-                // scrolled mask reveals or repeats by them.
                 let stored = self.exp.read_prefix(tref, &["m_TextureSettings"]);
-                let wrap = stored
-                    .as_ref()
-                    .and_then(|t| wrap_modes(t.get("m_TextureSettings")));
-                // A texture stored at one size is read at that size from any
-                // distance: a pattern tiled many times along a strip stays a
-                // pattern there, where smaller copies would blur it to a fill.
-                let mips = stored.as_ref().and_then(has_mips);
                 textures.insert(
                     slot.clone(),
-                    json!({
-                        "texture": index,
-                        "name": name,
-                        "wrap": wrap,
-                        "mips": mips,
-                        "scale": env.get("m_Scale"),
-                        "offset": env.get("m_Offset"),
-                    }),
+                    texture_entry(index, &name, stored.as_ref(), env),
                 );
             }
         }
@@ -1145,6 +1129,29 @@ fn wrap_modes(settings: Option<&Value>) -> Option<[i64; 2]> {
     Some([s.get("m_WrapU")?.as_i64()?, s.get("m_WrapV")?.as_i64()?])
 }
 
+/// What a material's texture slot says of its texture: where it is in the file,
+/// how the game reads it, and how the slot places it.
+fn texture_entry(
+    index: Option<usize>,
+    name: &str,
+    stored: Option<&Map<String, Value>>,
+    env: &Value,
+) -> Value {
+    json!({
+        "texture": index,
+        "name": name,
+        // Unity's wrap modes (0 repeat, 1 clamp, 2 mirror, 3 mirror once): a
+        // scrolled mask reveals or repeats by them.
+        "wrap": stored.and_then(|t| wrap_modes(t.get("m_TextureSettings"))),
+        // A texture stored at one size is read at that size from any
+        // distance: a pattern tiled many times along a strip stays a
+        // pattern there, where smaller copies would blur it to a fill.
+        "mips": stored.and_then(has_mips),
+        "scale": env.get("m_Scale"),
+        "offset": env.get("m_Offset"),
+    })
+}
+
 /// Whether a texture carries smaller copies of itself; `None` when it does not say.
 fn has_mips(texture: &Map<String, Value>) -> Option<bool> {
     Some(texture.get("m_MipCount")?.as_i64()? > 1)
@@ -1479,6 +1486,31 @@ mod tests {
         assert_eq!(of(json!({"m_MipCount": 1})), Some(false));
         assert_eq!(of(json!({"m_MipCount": 10})), Some(true));
         assert_eq!(of(json!({"m_Width": 512})), None);
+    }
+
+    #[test]
+    fn a_texture_slot_carries_how_the_game_reads_its_texture() {
+        let stored = json!({
+            "m_MipCount": 1,
+            "m_TextureSettings": {"m_WrapU": 0, "m_WrapV": 1},
+        });
+        let env = json!({"m_Scale": {"x": 100.0, "y": 1.2}, "m_Offset": {"x": 0.0, "y": -1.1}});
+        let entry = texture_entry(Some(22), "T_fx_music_902_1_M", stored.as_object(), &env);
+        assert_eq!(
+            entry,
+            json!({
+                "texture": 22,
+                "name": "T_fx_music_902_1_M",
+                "wrap": [0, 1],
+                "mips": false,
+                "scale": {"x": 100.0, "y": 1.2},
+                "offset": {"x": 0.0, "y": -1.1},
+            })
+        );
+        let unread = texture_entry(None, "T", None, &json!({}));
+        assert_eq!(unread["mips"], Value::Null);
+        assert_eq!(unread["wrap"], Value::Null);
+        assert_eq!(unread["texture"], Value::Null);
     }
 
     #[test]

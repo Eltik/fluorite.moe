@@ -6,6 +6,7 @@ import {
 	parseArgs,
 	type ShotState,
 	sameClip,
+	stagePairMismatch,
 	stateMismatch,
 	theirStage,
 	wrappedAround,
@@ -349,6 +350,40 @@ describe("Warfarin's clips", () => {
 		).toThrow(/no meaning/);
 		expect(() => parseArgs(["--theirs-clip", "Relax SP"])).toThrow(
 			/animation list names it/,
+		);
+	});
+});
+
+describe("the two sides' stage shots", () => {
+	const shot = (backdrop: string | null) => ({
+		time: 1,
+		landed: 1,
+		clip: null,
+		camera: null,
+		tweak: null,
+		backdrop,
+		capturedAt: "",
+	});
+
+	test("are a pair on the same stage, or when neither side has one", () => {
+		expect(
+			stagePairMismatch(shot("stage-light"), shot("stage-light")),
+		).toBeNull();
+		expect(stagePairMismatch(shot(null), shot(null))).toBeNull();
+		// A colour is a shot of ours alone.
+		expect(stagePairMismatch(shot(null), shot("#b2b2b2"))).toBeNull();
+		expect(stagePairMismatch(null, null)).toBeNull();
+	});
+
+	test("are not a pair on two stages, or when one side has none", () => {
+		expect(stagePairMismatch(shot("stage-light"), shot("stage-dark"))).toMatch(
+			/stage-light and ours on stage-dark/,
+		);
+		expect(stagePairMismatch(shot(null), shot("stage-dark"))).toMatch(
+			/Warfarin's has none/,
+		);
+		expect(stagePairMismatch(shot("stage-light"), shot("#b2b2b2"))).toMatch(
+			/ours has none/,
 		);
 	});
 });

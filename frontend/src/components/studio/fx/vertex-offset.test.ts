@@ -6,13 +6,19 @@ import {
 	RepeatWrapping,
 	Texture,
 } from "three";
-import { readAsTheGameDoes } from "@/components/studio/fx/effects-rig";
+import {
+	effectTextures,
+	materialTextures,
+	readAsTheGameDoes,
+	type Template,
+} from "@/components/studio/fx/effects-rig";
 import {
 	type DrawOptions,
 	effectMaterial,
 	type MaterialTextures,
 	refreshMaterial,
 } from "@/components/studio/fx/material";
+import { texturesOf } from "@/components/studio/fx/prop-material";
 import {
 	type EffectDoc,
 	type EffectMaterial,
@@ -116,10 +122,22 @@ describe("a material that pushes its vertices", () => {
 		expect(offset?.bothWays).toBe(true);
 	});
 
-	test("does not push with the switch off, without the keyword, or without the texture", () => {
-		const off = strip();
-		off.floats._UseVertexOffset = 0;
-		expect(materialParams(off).offset).toBeNull();
+	test("with its switch off it is built to push by nothing, so a clip can turn it on", () => {
+		const m = strip();
+		m.floats._UseVertexOffset = 0;
+		expect(materialParams(m).offset?.amount).toBe(0);
+		const material = effectMaterial(materialParams(m), textures(m), draw(4));
+		expect(material.defines).toHaveProperty("FX_OFFSET");
+		expect(material.uniforms.uOffsetAmount.value.x).toBe(0);
+		m.floats._UseVertexOffset = 1;
+		refreshMaterial(material, materialParams(m), textures(m));
+		expect(material.uniforms.uOffsetAmount.value.x).toBe(0.07);
+		m.floats._UseVertexOffset = 0;
+		refreshMaterial(material, materialParams(m), textures(m));
+		expect(material.uniforms.uOffsetAmount.value.x).toBe(0);
+	});
+
+	test("does not push without the keyword or without the texture", () => {
 		expect(
 			materialParams(strip({ keywords: ["_USE_VERTOFFSETMASK"] })).offset,
 		).toBeNull();
@@ -164,8 +182,7 @@ describe("a material that pushes its vertices", () => {
 	});
 
 	test("a material without the push is built without it", () => {
-		const m = strip();
-		m.floats._UseVertexOffset = 0;
+		const m = strip({ keywords: [] });
 		const material = effectMaterial(materialParams(m), textures(m), draw(4));
 		expect(material.defines).not.toHaveProperty("FX_OFFSET");
 		expect(material.uniforms.uOffset).toBeUndefined();
@@ -193,6 +210,66 @@ describe("a material that pushes its vertices", () => {
 		);
 	});
 
+	test("a node's mesh is pushed where it stands, before its bones move it", () => {
+		const m = strip();
+		const { vertexShader } = effectMaterial(
+			materialParams(m),
+			textures(m),
+			draw(6),
+		);
+		const push = vertexShader.indexOf(
+			"transformed += pushed(gameUv(uv), normal);",
+		);
+		expect(push).toBeGreaterThan(0);
+		expect(vertexShader.indexOf("#include <skinbase_vertex>")).toBeGreaterThan(
+			push,
+		);
+	});
+
+	test("the push reads both textures with the game's V, scrolled by time, and the mask by its power", () => {
+		const m = strip();
+		const { vertexShader } = effectMaterial(
+			materialParams(m),
+			textures(m),
+			draw(4),
+		);
+		for (const line of [
+			"vec2 c = at * uOffsetST.xy + uOffsetST.zw + uOffsetSpeed * uTime;",
+			"float by = texture2D(uOffset, vec2(c.x, 1.0 - c.y)).r;",
+			"vec2 m = at * uOffsetMaskST.xy + uOffsetMaskST.zw + uOffsetMaskSpeed * uTime;",
+			"by *= pow(max(texture2D(uOffsetMask, vec2(m.x, 1.0 - m.y)).r, 1e-4), uOffsetMaskPower);",
+		]) {
+			expect(vertexShader).toContain(line);
+		}
+	});
+
+	test("the rig and a prop hand the material both textures by their slots", () => {
+		const m = strip();
+		const offset = new Texture();
+		const mask = new Texture();
+		const template = {
+			textures: new Map([
+				["25", offset],
+				["24", mask],
+			]),
+		} as unknown as Template;
+		const rig = materialTextures(template, m);
+		expect(rig.offset?.texture).toBe(offset);
+		expect(rig.offset?.st).toEqual([1, 0.1, 0, 0]);
+		expect(rig.offsetMask?.texture).toBe(mask);
+		const still = strip({ keywords: [] });
+		expect(materialTextures(template, still).offset).toBeNull();
+		expect(materialTextures(template, still).offsetMask).toBeNull();
+
+		const prop = texturesOf(m, materialParams(m), {
+			_OffsetTex: offset,
+			_OffsetMaskTex: mask,
+		});
+		expect(prop.offset?.texture).toBe(offset);
+		expect(prop.offsetMask?.texture).toBe(mask);
+		expect(texturesOf(still, materialParams(still), {}).offset).toBeNull();
+	});
+
 	test("a clip that changes how far it pushes is followed", () => {
 		const m = strip();
 		const material = effectMaterial(materialParams(m), textures(m), draw(4));
@@ -200,8 +277,17 @@ describe("a material that pushes its vertices", () => {
 		m.floats._OffsetMaskPower = 2;
 		m.floats._Bi_Offset = 1;
 		refreshMaterial(material, materialParams(m), textures(m));
-		expect(material.uniforms.uOffsetAmount.value.toArray()).toEqual([0.5, 1]);
-		expect(material.uniforms.uOffsetMaskPower.value).toBe(2);
+		m.floats._OffsetSwitchDir = 0;
+		m.colors._OffsetDir = [0, 0.2, 0, 0];
+		m.colors._OffsetSpeed = [1, 2, 0, 0];
+		m.colors._OffsetMaskSpeed = [3, 4, 0, 0];
+		refreshMaterial(material, materialParams(m), textures(m));
+		const u = material.uniforms;
+		expect(u.uOffsetAmount.value.toArray()).toEqual([0.5, 1]);
+		expect(u.uOffsetMaskPower.value).toBe(2);
+		expect(u.uOffsetDir.value.toArray()).toEqual([0, 0.2, 0, 0]);
+		expect(u.uOffsetSpeed.value.toArray()).toEqual([1, 2]);
+		expect(u.uOffsetMaskSpeed.value.toArray()).toEqual([3, 4]);
 	});
 });
 
@@ -234,5 +320,28 @@ describe("a texture the game stores at one size", () => {
 		expect(mipped.generateMipmaps).toBe(true);
 		expect(mipped.minFilter).toBe(LinearMipmapLinearFilter);
 		expect(mipped.wrapS).toBe(RepeatWrapping);
+	});
+
+	test("every texture of an effect is set so as it is loaded, the colour copy with it", async () => {
+		const m = strip({
+			textures: { _MainTex: slot(22, false), _MaskTex: slot(23, true) },
+		});
+		const asked: number[] = [];
+		const loaded = await effectTextures(doc([m]), async (index) => {
+			asked.push(index);
+			return index === 23 ? null : new Texture();
+		});
+		expect(asked.sort()).toEqual([22, 23]);
+		expect([...loaded.keys()].sort()).toEqual(["22", "22:srgb"]);
+		for (const key of ["22", "22:srgb"]) {
+			expect(loaded.get(key)?.generateMipmaps).toBe(false);
+			expect(loaded.get(key)?.minFilter).toBe(LinearFilter);
+			expect(loaded.get(key)?.wrapT).toBe(ClampToEdgeWrapping);
+		}
+		const kept = await effectTextures(
+			doc([strip({ textures: { _MaskTex: slot(23, true) } })]),
+			async () => new Texture(),
+		);
+		expect(kept.get("23")?.generateMipmaps).toBe(true);
 	});
 });

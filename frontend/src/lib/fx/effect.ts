@@ -468,17 +468,20 @@ export function blendTint(
 	return tint[0] === 0 && tint[1] === 0 && tint[2] === 0 ? null : tint;
 }
 
-// `_OffsetSwitchDir`: 2 is the normal. Of 45 materials 29 say 2, and 18 of
-// those leave their own direction at zero; the strips among them carry
-// normals in their own plane, which only a push along the normal reads.
+// `_OffsetSwitchDir`: 2 is the normal. The strips that say 2 leave their own
+// direction at zero and carry normals in their own plane, which only a
+// push along the normal reads.
 const OFFSET_ALONG_NORMAL = 2;
 
 function vertexOffset(m: EffectMaterial): MaterialParams["offset"] {
 	const f = (name: string, fallback: number) => m.floats[name] ?? fallback;
-	if (f("_UseVertexOffset", 0) === 0) return null;
+	// The keyword is what the game compiles the push in by; the switch beside
+	// it is a number a clip can change, so it scales the push and does not
+	// decide whether the material is built with one.
 	if (!m.keywords.includes("_USE_VERTOFFSET") || !m.textures._OffsetTex) {
 		return null;
 	}
+	const on = f("_UseVertexOffset", 0) !== 0;
 	const dir = m.colors._OffsetDir ?? [0, 0, 0, 0];
 	const speed = m.colors._OffsetSpeed ?? [0, 0, 0, 0];
 	const maskSpeed = m.colors._OffsetMaskSpeed ?? [0, 0, 0, 0];
@@ -489,7 +492,7 @@ function vertexOffset(m: EffectMaterial): MaterialParams["offset"] {
 	return {
 		alongNormal: f("_OffsetSwitchDir", 0) === OFFSET_ALONG_NORMAL,
 		dir: [dir[0], dir[1], dir[2]],
-		amount: f("_OffsetIntensity", 0),
+		amount: on ? f("_OffsetIntensity", 0) : 0,
 		bothWays: f("_Bi_Offset", 0) !== 0,
 		speed: [speed[0], speed[1]],
 		mask: masked

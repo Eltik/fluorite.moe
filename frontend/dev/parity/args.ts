@@ -222,7 +222,10 @@ export interface ShotState {
 	files?: string | null;
 	/** Device pixels per CSS pixel; absent on shots from before the option. */
 	scale?: number;
-	/** What `ours-backdrop.png` was shot on, when there is one. */
+	/**
+	 * What this side's `-backdrop.png` was shot on, when there is one: ours a
+	 * colour or a stage, Warfarin's the stage of ours it answers to.
+	 */
 	backdrop?: string | null;
 	capturedAt: string;
 }
@@ -304,6 +307,29 @@ export function sameClip(ours: string, theirs: string): boolean {
 export function listedSeconds(label: string): number | null {
 	const seconds = label.match(/·\s*(\d+(?:\.\d+)?)\s*s\b/)?.[1];
 	return seconds === undefined ? null : Number(seconds);
+}
+
+/**
+ * What is wrong with reading the two sides' stage shots as a pair, or null:
+ * the white and black shots are scored without them, so this is said and
+ * does not stop a diff.
+ */
+export function stagePairMismatch(
+	theirs: ShotState | null,
+	ours: ShotState | null,
+): string | null {
+	const theirStageShot = theirs?.backdrop ?? null;
+	const ourStageShot = theirStage(ours?.backdrop ?? null)
+		? (ours?.backdrop ?? null)
+		: null;
+	if (theirStageShot === ourStageShot) return null;
+	if (theirStageShot === null) {
+		return `our side has a shot on ${ourStageShot} and Warfarin's has none`;
+	}
+	if (ourStageShot === null) {
+		return `Warfarin's side has a shot on ${theirStageShot} and ours has none`;
+	}
+	return `Warfarin's side was shot on ${theirStageShot} and ours on ${ourStageShot}: the stage shots are not a pair`;
 }
 
 export function stateMismatch(

@@ -185,7 +185,7 @@ export function propParams(m: EffectMaterial): MaterialParams | null {
 	return null;
 }
 
-function texturesOf(
+export function texturesOf(
 	m: EffectMaterial,
 	params: MaterialParams,
 	loaded: Record<string, Texture>,
@@ -214,6 +214,8 @@ function texturesOf(
 			.map((s) => pick(s.slot)),
 		blend: params.blendTint ? pick(find("blend")) : null,
 		dissolve: params.dissolve ? pick(find("dissolve")) : null,
+		offset: params.offset ? pick("_OffsetTex") : null,
+		offsetMask: params.offset?.mask ? pick("_OffsetMaskTex") : null,
 	};
 }
 
