@@ -763,16 +763,21 @@ impl Walk<'_, '_> {
                 let index = material::texture_index(&mut self.exp, tref, TextureRole::BaseColor);
                 // Unity's wrap modes (0 repeat, 1 clamp, 2 mirror, 3 mirror once): a
                 // scrolled mask reveals or repeats by them.
-                let wrap = self
-                    .exp
-                    .read_prefix(tref, &["m_TextureSettings"])
+                let stored = self.exp.read_prefix(tref, &["m_TextureSettings"]);
+                let wrap = stored
+                    .as_ref()
                     .and_then(|t| wrap_modes(t.get("m_TextureSettings")));
+                // A texture stored at one size is read at that size from any
+                // distance: a pattern tiled many times along a strip stays a
+                // pattern there, where smaller copies would blur it to a fill.
+                let mips = stored.as_ref().and_then(has_mips);
                 textures.insert(
                     slot.clone(),
                     json!({
                         "texture": index,
                         "name": name,
                         "wrap": wrap,
+                        "mips": mips,
                         "scale": env.get("m_Scale"),
                         "offset": env.get("m_Offset"),
                     }),
@@ -1140,6 +1145,11 @@ fn wrap_modes(settings: Option<&Value>) -> Option<[i64; 2]> {
     Some([s.get("m_WrapU")?.as_i64()?, s.get("m_WrapV")?.as_i64()?])
 }
 
+/// Whether a texture carries smaller copies of itself; `None` when it does not say.
+fn has_mips(texture: &Map<String, Value>) -> Option<bool> {
+    Some(texture.get("m_MipCount")?.as_i64()? > 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1461,6 +1471,14 @@ mod tests {
         assert_eq!(wrap_modes(Some(&settings)), Some([1, 0]));
         assert_eq!(wrap_modes(Some(&json!({"m_WrapU": 1}))), None);
         assert_eq!(wrap_modes(None), None);
+    }
+
+    #[test]
+    fn a_texture_says_whether_it_has_smaller_copies_or_nothing() {
+        let of = |v: Value| has_mips(v.as_object().unwrap());
+        assert_eq!(of(json!({"m_MipCount": 1})), Some(false));
+        assert_eq!(of(json!({"m_MipCount": 10})), Some(true));
+        assert_eq!(of(json!({"m_Width": 512})), None);
     }
 
     #[test]

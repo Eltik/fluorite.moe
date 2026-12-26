@@ -90,6 +90,8 @@ export interface MaterialTextures {
 	masks: ({ texture: Texture; st: ST } | null)[];
 	blend: { texture: Texture; st: ST } | null;
 	dissolve: { texture: Texture; st: ST } | null;
+	offset?: { texture: Texture; st: ST } | null;
+	offsetMask?: { texture: Texture; st: ST } | null;
 }
 
 const VERTEX = /* glsl */ `
@@ -136,6 +138,34 @@ vec2 gameUv(vec2 p) {
 #endif
 }
 
+#ifdef FX_OFFSET
+uniform float uTime;
+uniform sampler2D uOffset;
+uniform vec4 uOffsetST;
+uniform vec2 uOffsetSpeed;
+// xyz the material's own direction; w one when the normal is the direction.
+uniform vec4 uOffsetDir;
+// x how far; y one when the texture pushes both ways about its middle.
+uniform vec2 uOffsetAmount;
+#ifdef FX_OFFSET_MASK
+uniform sampler2D uOffsetMask;
+uniform vec4 uOffsetMaskST;
+uniform vec2 uOffsetMaskSpeed;
+uniform float uOffsetMaskPower;
+#endif
+
+vec3 pushed(vec2 at, vec3 along) {
+	vec2 c = at * uOffsetST.xy + uOffsetST.zw + uOffsetSpeed * uTime;
+	float by = texture2D(uOffset, vec2(c.x, 1.0 - c.y)).r;
+	by = mix(by, by * 2.0 - 1.0, uOffsetAmount.y) * uOffsetAmount.x;
+#ifdef FX_OFFSET_MASK
+	vec2 m = at * uOffsetMaskST.xy + uOffsetMaskST.zw + uOffsetMaskSpeed * uTime;
+	by *= pow(texture2D(uOffsetMask, vec2(m.x, 1.0 - m.y)).r, uOffsetMaskPower);
+#endif
+	return mix(uOffsetDir.xyz, along, uOffsetDir.w) * by;
+}
+#endif
+
 vec2 turned(vec2 p, float angle) {
 	float c = cos(angle);
 	float s = sin(angle);
@@ -160,6 +190,9 @@ void main() {
 #ifdef FX_NORMALS
 	objectNormal = normal;
 #endif
+#ifdef FX_OFFSET
+	transformed += pushed(gameUv(uv), normal);
+#endif
 	#include <skinbase_vertex>
 	#include <skinnormal_vertex>
 	#include <skinning_vertex>
@@ -174,11 +207,24 @@ void main() {
 	vec2 cell = vec2(mod(iFrame, uTiles.x), floor(iFrame / uTiles.x));
 	vUv = (uv + vec2(cell.x, uTiles.y - 1.0 - cell.y)) / uTiles;
 #if FX_MODE == 4
-	vec3 p = position * iSize;
+	vec3 p = position;
+#ifdef FX_OFFSET
+	// In the mesh's own units, before the particle's size and turn: at 0.07
+	// of the emitter's units a strip a particle draws 0.007 wide would wave
+	// 0.35 m, and the reference draws it waving 0.04 m.
+	p += pushed(vUv, normal);
+#endif
+	p *= iSize;
 	// Unity turns about Z, then X, then Y.
 	p.xy = vec2(p.x * cos(iRot.z) - p.y * sin(iRot.z), p.x * sin(iRot.z) + p.y * cos(iRot.z));
 	p.yz = vec2(p.y * cos(iRot.x) - p.z * sin(iRot.x), p.y * sin(iRot.x) + p.z * cos(iRot.x));
 	p.zx = vec2(p.z * cos(iRot.y) - p.x * sin(iRot.y), p.z * sin(iRot.y) + p.x * cos(iRot.y));
+#ifdef FX_NORMALS
+	vec3 n = normal;
+	n.xy = vec2(n.x * cos(iRot.z) - n.y * sin(iRot.z), n.x * sin(iRot.z) + n.y * cos(iRot.z));
+	n.yz = vec2(n.y * cos(iRot.x) - n.z * sin(iRot.x), n.y * sin(iRot.x) + n.z * cos(iRot.x));
+	n.zx = vec2(n.z * cos(iRot.y) - n.x * sin(iRot.y), n.z * sin(iRot.y) + n.x * cos(iRot.y));
+#endif
 #ifdef FX_VIEW_ALIGNED
 	// The mesh's axes are the camera's, not its node's: right, up and away,
 	// and the view looks down -Z.
@@ -188,10 +234,6 @@ void main() {
 	mv = modelViewMatrix * vec4(iPos + p, 1.0);
 #endif
 #ifdef FX_NORMALS
-	vec3 n = normal;
-	n.xy = vec2(n.x * cos(iRot.z) - n.y * sin(iRot.z), n.x * sin(iRot.z) + n.y * cos(iRot.z));
-	n.yz = vec2(n.y * cos(iRot.x) - n.z * sin(iRot.x), n.y * sin(iRot.x) + n.z * cos(iRot.x));
-	n.zx = vec2(n.z * cos(iRot.y) - n.x * sin(iRot.y), n.z * sin(iRot.y) + n.x * cos(iRot.y));
 #ifdef FX_VIEW_ALIGNED
 	vNormal = vec3(n.x, n.y, -n.z);
 #else
@@ -558,6 +600,28 @@ export function effectMaterial(
 			value: new Vector2(params.dissolve.sharp, params.dissolve.offset),
 		};
 	}
+	if (
+		textures.offset &&
+		params.offset &&
+		(draw.mode === 4 || draw.mode === 6)
+	) {
+		const { alongNormal, dir, amount, bothWays, speed, mask } = params.offset;
+		defines.FX_OFFSET = "";
+		uniforms.uOffset = { value: textures.offset.texture };
+		uniforms.uOffsetST = { value: new Vector4(...textures.offset.st) };
+		uniforms.uOffsetSpeed = { value: new Vector2(...speed) };
+		uniforms.uOffsetDir = { value: new Vector4(...dir, alongNormal ? 1 : 0) };
+		uniforms.uOffsetAmount = { value: new Vector2(amount, bothWays ? 1 : 0) };
+		if (textures.offsetMask && mask) {
+			defines.FX_OFFSET_MASK = "";
+			uniforms.uOffsetMask = { value: textures.offsetMask.texture };
+			uniforms.uOffsetMaskST = {
+				value: new Vector4(...textures.offsetMask.st),
+			};
+			uniforms.uOffsetMaskSpeed = { value: new Vector2(...mask.speed) };
+			uniforms.uOffsetMaskPower = { value: mask.power };
+		}
+	}
 	let slot = 0;
 	const maskSlots: string[] = [];
 	maskParams.forEach((mask, i) => {
@@ -659,6 +723,20 @@ export function refreshMaterial(
 			linear(color[2]),
 		);
 		u.uFresnel.value.set(power, bias, flip ? 1 : 0, opacity);
+	}
+	if (u.uOffsetAmount && params.offset) {
+		const { alongNormal, dir, amount, bothWays, speed, mask } = params.offset;
+		u.uOffsetAmount.value.set(amount, bothWays ? 1 : 0);
+		u.uOffsetDir.value.set(...dir, alongNormal ? 1 : 0);
+		u.uOffsetSpeed.value.set(...speed);
+		if (textures.offset) u.uOffsetST.value.set(...textures.offset.st);
+		if (u.uOffsetMaskPower && mask) {
+			u.uOffsetMaskPower.value = mask.power;
+			u.uOffsetMaskSpeed.value.set(...mask.speed);
+			if (textures.offsetMask) {
+				u.uOffsetMaskST.value.set(...textures.offsetMask.st);
+			}
+		}
 	}
 	const dissolve = params.samples.find((s) => s.use === "dissolve");
 	if (u.uDissolveEdge && params.dissolve) {

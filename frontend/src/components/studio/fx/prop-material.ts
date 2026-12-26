@@ -170,6 +170,7 @@ export function legacyParams(m: EffectMaterial): MaterialParams {
 					}
 				: null,
 		dissolve: null,
+		offset: null,
 		samples,
 	};
 }

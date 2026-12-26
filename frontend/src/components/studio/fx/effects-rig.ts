@@ -19,6 +19,7 @@ import {
 	Group,
 	InstancedBufferAttribute,
 	InstancedBufferGeometry,
+	LinearFilter,
 	Matrix4,
 	Mesh,
 	MirroredRepeatWrapping,
@@ -63,6 +64,7 @@ import {
 	type FxPlay,
 	materialParams,
 	parseEffect,
+	texturesWithoutMips,
 	textureWraps,
 } from "@/lib/fx/effect";
 import { EffectSim, ParticleSim, type SystemDoc } from "@/lib/fx/sim";
@@ -100,6 +102,21 @@ export interface Template {
 	views: Map<string, BufferGeometry>;
 }
 
+/** Sets a texture to wrap as the game's does and to be read at the sizes it has. */
+export function readAsTheGameDoes(
+	texture: Texture,
+	wrap: [number, number] | undefined,
+	mips: boolean,
+): void {
+	const [u, v] = wrap ?? [0, 0];
+	texture.wrapS = WRAPS[u] ?? RepeatWrapping;
+	texture.wrapT = WRAPS[v] ?? RepeatWrapping;
+	if (!mips) {
+		texture.generateMipmaps = false;
+		texture.minFilter = LinearFilter;
+	}
+}
+
 async function loadTemplate(
 	url: string,
 	signal: AbortSignal,
@@ -110,6 +127,7 @@ async function loadTemplate(
 	if (!doc) return null;
 	const textures = new Map<string, Texture>();
 	const wraps = textureWraps(doc);
+	const flat = texturesWithoutMips(doc);
 	const wanted = new Set<number>();
 	for (const material of doc.materials) {
 		for (const slot of Object.values(material.textures)) {
@@ -123,9 +141,7 @@ async function loadTemplate(
 				.getDependency("texture", index)
 				.catch(() => null);
 			if (!texture) return;
-			const [u, v] = wraps.get(index) ?? [0, 0];
-			texture.wrapS = WRAPS[u] ?? RepeatWrapping;
-			texture.wrapT = WRAPS[v] ?? RepeatWrapping;
+			readAsTheGameDoes(texture, wraps.get(index), !flat.has(index));
 			textures.set(`${index}`, texture);
 			const colour = texture.clone();
 			colour.colorSpace = SRGBColorSpace;
@@ -180,6 +196,8 @@ function materialTextures(
 	return {
 		blend: blend && params.blendTint ? pick(blend.slot, true) : null,
 		dissolve: dissolve && params.dissolve ? pick(dissolve.slot, false) : null,
+		offset: params.offset ? pick("_OffsetTex", false) : null,
+		offsetMask: params.offset?.mask ? pick("_OffsetMaskTex", false) : null,
 		main: main?.texture ?? null,
 		mainST: main?.st ?? [1, 1, 0, 0],
 		disturb: disturb ? pick(disturb.slot, false) : null,

@@ -1,0 +1,238 @@
+import { describe, expect, test } from "bun:test";
+import {
+	ClampToEdgeWrapping,
+	LinearFilter,
+	LinearMipmapLinearFilter,
+	RepeatWrapping,
+	Texture,
+} from "three";
+import { readAsTheGameDoes } from "@/components/studio/fx/effects-rig";
+import {
+	type DrawOptions,
+	effectMaterial,
+	type MaterialTextures,
+	refreshMaterial,
+} from "@/components/studio/fx/material";
+import {
+	type EffectDoc,
+	type EffectMaterial,
+	materialParams,
+	texturesWithoutMips,
+} from "@/lib/fx/effect";
+
+const slot = (texture: number, mips?: boolean) => ({
+	name: `T_${texture}`,
+	texture,
+	scale: { x: 1, y: 0.1 },
+	offset: { x: 0, y: 0 },
+	wrap: [0, 1] as [number, number],
+	mips,
+});
+
+/** The settings of the game's waveform strip (`M_fx_liino_relax_line_901`). */
+function strip(over: Partial<EffectMaterial> = {}): EffectMaterial {
+	return {
+		name: "strip",
+		shader: "HGRP/Effect/VFXBaseV2",
+		keywords: ["_USE_VERTOFFSET", "_USE_VERTOFFSETMASK"],
+		queue: 3000,
+		floats: {
+			_UseVertexOffset: 1,
+			_UseVertexOffsetMask: 1,
+			_OffsetIntensity: 0.07,
+			_OffsetMaskPower: 4.65,
+			_OffsetSwitchDir: 2,
+			_Bi_Offset: 0,
+		},
+		colors: {
+			_OffsetDir: [0, 0, 0, 0],
+			_OffsetSpeed: [-0.05, 0.1, 0, 0],
+			_OffsetMaskSpeed: [0, 0.5, 0, 0],
+		},
+		textures: { _OffsetTex: slot(25), _OffsetMaskTex: slot(24) },
+		...over,
+	};
+}
+
+const draw = (mode: DrawOptions["mode"]): DrawOptions => ({
+	mode,
+	localAligned: false,
+	tiles: [1, 1],
+	lengthScale: 1,
+	velocityScale: 0,
+	pivot: [0, 0, 0],
+	vertexColors: false,
+	secondUv: false,
+});
+
+function textures(m: EffectMaterial): MaterialTextures {
+	const params = materialParams(m);
+	const of = (name: string) => {
+		const entry = m.textures[name];
+		return entry
+			? {
+					texture: new Texture(),
+					st: [
+						entry.scale?.x ?? 1,
+						entry.scale?.y ?? 1,
+						entry.offset?.x ?? 0,
+						entry.offset?.y ?? 0,
+					] as [number, number, number, number],
+				}
+			: null;
+	};
+	return {
+		main: null,
+		mainST: [1, 1, 0, 0],
+		disturb: null,
+		masks: [],
+		blend: null,
+		dissolve: null,
+		offset: params.offset ? of("_OffsetTex") : null,
+		offsetMask: params.offset?.mask ? of("_OffsetMaskTex") : null,
+	};
+}
+
+describe("a material that pushes its vertices", () => {
+	test("reads how far, which way, how fast and what holds it back", () => {
+		expect(materialParams(strip()).offset).toEqual({
+			alongNormal: true,
+			dir: [0, 0, 0],
+			amount: 0.07,
+			bothWays: false,
+			speed: [-0.05, 0.1],
+			mask: { power: 4.65, speed: [0, 0.5] },
+		});
+	});
+
+	test("pushes along its own direction when the switch is not the normal's, both ways when it says so", () => {
+		const m = strip();
+		m.floats._OffsetSwitchDir = 0;
+		m.floats._Bi_Offset = 1;
+		m.colors._OffsetDir = [0, 0.04, 0, 0];
+		const offset = materialParams(m).offset;
+		expect(offset?.alongNormal).toBe(false);
+		expect(offset?.dir).toEqual([0, 0.04, 0]);
+		expect(offset?.bothWays).toBe(true);
+	});
+
+	test("does not push with the switch off, without the keyword, or without the texture", () => {
+		const off = strip();
+		off.floats._UseVertexOffset = 0;
+		expect(materialParams(off).offset).toBeNull();
+		expect(
+			materialParams(strip({ keywords: ["_USE_VERTOFFSETMASK"] })).offset,
+		).toBeNull();
+		expect(
+			materialParams(strip({ textures: { _OffsetMaskTex: slot(24) } })).offset,
+		).toBeNull();
+	});
+
+	test("is not held back without the mask's switch, keyword or texture", () => {
+		const noSwitch = strip();
+		noSwitch.floats._UseVertexOffsetMask = 0;
+		expect(materialParams(noSwitch).offset?.mask).toBeNull();
+		expect(
+			materialParams(strip({ keywords: ["_USE_VERTOFFSET"] })).offset?.mask,
+		).toBeNull();
+		expect(
+			materialParams(strip({ textures: { _OffsetTex: slot(25) } })).offset
+				?.mask,
+		).toBeNull();
+	});
+
+	test("a mesh, a particle's or a node's, is drawn pushed; a billboard is not", () => {
+		const m = strip();
+		for (const mode of [4, 6] as const) {
+			const material = effectMaterial(
+				materialParams(m),
+				textures(m),
+				draw(mode),
+			);
+			expect(material.defines).toHaveProperty("FX_OFFSET");
+			expect(material.defines).toHaveProperty("FX_OFFSET_MASK");
+			const u = material.uniforms;
+			expect(u.uOffsetAmount.value.toArray()).toEqual([0.07, 0]);
+			expect(u.uOffsetDir.value.toArray()).toEqual([0, 0, 0, 1]);
+			expect(u.uOffsetSpeed.value.toArray()).toEqual([-0.05, 0.1]);
+			expect(u.uOffsetST.value.toArray()).toEqual([1, 0.1, 0, 0]);
+			expect(u.uOffsetMaskPower.value).toBe(4.65);
+			expect(u.uOffsetMaskSpeed.value.toArray()).toEqual([0, 0.5]);
+		}
+		const billboard = effectMaterial(materialParams(m), textures(m), draw(0));
+		expect(billboard.defines).not.toHaveProperty("FX_OFFSET");
+	});
+
+	test("a material without the push is built without it", () => {
+		const m = strip();
+		m.floats._UseVertexOffset = 0;
+		const material = effectMaterial(materialParams(m), textures(m), draw(4));
+		expect(material.defines).not.toHaveProperty("FX_OFFSET");
+		expect(material.uniforms.uOffset).toBeUndefined();
+	});
+
+	test("a particle's mesh is pushed in its own units, before the particle's size and turn", () => {
+		const m = strip();
+		const { vertexShader } = effectMaterial(
+			materialParams(m),
+			textures(m),
+			draw(4),
+		);
+		const push = vertexShader.indexOf("p += pushed(vUv, normal);");
+		const sized = vertexShader.indexOf("p *= iSize;");
+		expect(push).toBeGreaterThan(0);
+		expect(sized).toBeGreaterThan(push);
+		// From zero to the amount, or about the middle when it goes both ways;
+		// the mask's power thins it; the normal or the material's own way.
+		expect(vertexShader).toContain(
+			"by = mix(by, by * 2.0 - 1.0, uOffsetAmount.y) * uOffsetAmount.x;",
+		);
+		expect(vertexShader).toContain("uOffsetMaskPower);");
+		expect(vertexShader).toContain(
+			"return mix(uOffsetDir.xyz, along, uOffsetDir.w) * by;",
+		);
+	});
+
+	test("a clip that changes how far it pushes is followed", () => {
+		const m = strip();
+		const material = effectMaterial(materialParams(m), textures(m), draw(4));
+		m.floats._OffsetIntensity = 0.5;
+		m.floats._OffsetMaskPower = 2;
+		m.floats._Bi_Offset = 1;
+		refreshMaterial(material, materialParams(m), textures(m));
+		expect(material.uniforms.uOffsetAmount.value.toArray()).toEqual([0.5, 1]);
+		expect(material.uniforms.uOffsetMaskPower.value).toBe(2);
+	});
+});
+
+describe("a texture the game stores at one size", () => {
+	const doc = (materials: EffectMaterial[]) =>
+		({ materials }) as unknown as EffectDoc;
+
+	test("is named by the file, and only when the file says so", () => {
+		const m = strip({
+			textures: {
+				_MainTex: slot(22, false),
+				_MaskTex: slot(23, true),
+				_OffsetTex: slot(25),
+			},
+		});
+		expect([...texturesWithoutMips(doc([m]))]).toEqual([22]);
+		expect(texturesWithoutMips(doc([strip()])).size).toBe(0);
+	});
+
+	test("is read at that size, so a pattern tiled many times is not blurred to a fill", () => {
+		const flat = new Texture();
+		readAsTheGameDoes(flat, [0, 1], false);
+		expect(flat.generateMipmaps).toBe(false);
+		expect(flat.minFilter).toBe(LinearFilter);
+		expect(flat.wrapS).toBe(RepeatWrapping);
+		expect(flat.wrapT).toBe(ClampToEdgeWrapping);
+
+		const mipped = new Texture();
+		readAsTheGameDoes(mipped, undefined, true);
+		expect(mipped.generateMipmaps).toBe(true);
+		expect(mipped.minFilter).toBe(LinearMipmapLinearFilter);
+		expect(mipped.wrapS).toBe(RepeatWrapping);
+	});
+});

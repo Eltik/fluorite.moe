@@ -71,6 +71,8 @@ export interface EffectTexture {
 	name: string;
 	/** Unity's wrap along U and V: 0 repeat, 1 clamp, 2 mirror, 3 mirror once. */
 	wrap?: [number, number] | null;
+	/** Whether the game's texture has smaller copies to read from afar. */
+	mips?: boolean | null;
 	scale?: { x: number; y: number };
 	offset?: { x: number; y: number };
 }
@@ -336,6 +338,22 @@ export function textureWraps(doc: EffectDoc): Map<number, [number, number]> {
 	return wraps;
 }
 
+/**
+ * The textures of an effect the game stores at one size only, by their
+ * index in the file. Read with smaller copies made here, a pattern tiled a
+ * hundred times along a strip blurs into its mean and fills the strip.
+ */
+export function texturesWithoutMips(doc: EffectDoc): Set<number> {
+	const flat = new Set<number>();
+	for (const material of doc.materials) {
+		for (const entry of Object.values(material.textures ?? {})) {
+			if (entry.texture === null || entry.texture === undefined) continue;
+			if (entry.mips === false) flat.add(entry.texture);
+		}
+	}
+	return flat;
+}
+
 export interface SampleParams {
 	/** Slot name in the material's textures. */
 	slot: string;
@@ -388,6 +406,20 @@ export interface MaterialParams {
 	} | null;
 	/** How hard a dissolve texture's edge is and where it starts, or null. */
 	dissolve: { sharp: number; offset: number } | null;
+	/**
+	 * Vertices pushed by a scrolling texture, or null: along each vertex's
+	 * normal or along the material's own direction, by `amount` where the
+	 * texture is white (from minus to plus it when `bothWays`), held back
+	 * where the mask is dark.
+	 */
+	offset: {
+		alongNormal: boolean;
+		dir: [number, number, number];
+		amount: number;
+		bothWays: boolean;
+		speed: [number, number];
+		mask: { power: number; speed: [number, number] } | null;
+	} | null;
 	samples: SampleParams[];
 }
 
@@ -434,6 +466,39 @@ export function blendTint(
 	if ((m.floats._UseBlend ?? 0) === 0) return null;
 	const tint = m.colors._BlendTint ?? [1, 1, 1, 1];
 	return tint[0] === 0 && tint[1] === 0 && tint[2] === 0 ? null : tint;
+}
+
+// `_OffsetSwitchDir`: 2 is the normal. Of 45 materials 29 say 2, and 18 of
+// those leave their own direction at zero; the strips among them carry
+// normals in their own plane, which only a push along the normal reads.
+const OFFSET_ALONG_NORMAL = 2;
+
+function vertexOffset(m: EffectMaterial): MaterialParams["offset"] {
+	const f = (name: string, fallback: number) => m.floats[name] ?? fallback;
+	if (f("_UseVertexOffset", 0) === 0) return null;
+	if (!m.keywords.includes("_USE_VERTOFFSET") || !m.textures._OffsetTex) {
+		return null;
+	}
+	const dir = m.colors._OffsetDir ?? [0, 0, 0, 0];
+	const speed = m.colors._OffsetSpeed ?? [0, 0, 0, 0];
+	const maskSpeed = m.colors._OffsetMaskSpeed ?? [0, 0, 0, 0];
+	const masked =
+		f("_UseVertexOffsetMask", 0) !== 0 &&
+		m.keywords.includes("_USE_VERTOFFSETMASK") &&
+		Boolean(m.textures._OffsetMaskTex);
+	return {
+		alongNormal: f("_OffsetSwitchDir", 0) === OFFSET_ALONG_NORMAL,
+		dir: [dir[0], dir[1], dir[2]],
+		amount: f("_OffsetIntensity", 0),
+		bothWays: f("_Bi_Offset", 0) !== 0,
+		speed: [speed[0], speed[1]],
+		mask: masked
+			? {
+					power: f("_OffsetMaskPower", 1),
+					speed: [maskSpeed[0], maskSpeed[1]],
+				}
+			: null,
+	};
 }
 
 export function materialParams(m: EffectMaterial): MaterialParams {
@@ -499,6 +564,7 @@ export function materialParams(m: EffectMaterial): MaterialParams {
 						offset: f("_DissolveScheduleOffset", 0),
 					}
 				: null,
+		offset: vertexOffset(m),
 		samples,
 	};
 }
