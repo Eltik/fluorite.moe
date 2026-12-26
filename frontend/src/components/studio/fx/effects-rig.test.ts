@@ -27,7 +27,7 @@ import {
 	standAlone,
 	type Template,
 } from "@/components/studio/fx/effects-rig";
-import { effectCapture } from "@/components/studio/fx/material";
+import { addingFactors, effectCapture } from "@/components/studio/fx/material";
 import type { EffectAnim } from "@/lib/fx/anim";
 import type { Curve, MinMaxCurve, MinMaxGradient } from "@/lib/fx/curves";
 import type {
@@ -986,7 +986,7 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(material.blendSrcAlpha).toBeNull();
 	});
 
-	test("a layer that adds its light weights it before the display curve and lays it over as a screen", () => {
+	test("a layer that adds its light weights it before the display curve, and is added in linear numbers or screened on the canvas", () => {
 		const adds: EffectMaterial = {
 			...panelMaterial,
 			floats: { _BlendMode: 1 },
@@ -1023,12 +1023,38 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		// black page that is the light itself.
 		expect(cover).toBeGreaterThan(curve);
 		expect(light).not.toContain("min(weight, 1.0)");
-		// src * (1 - dst) + dst: the whole light where the canvas is clear,
-		// less of it the brighter what is behind.
-		expect(material.blendSrc).toBe(OneMinusDstColorFactor);
+		// As built it adds, as the game does in its linear numbers.
+		expect(material.blendSrc).toBe(OneFactor);
 		expect(material.blendDst).toBe(OneFactor);
 		expect(material.blendSrcAlpha).toBe(OneFactor);
 		expect(material.blendDstAlpha).toBe(OneMinusSrcAlphaFactor);
+		// Which it is, is picked as it is drawn, by where to. Straight to
+		// the canvas, which holds display numbers: src * (1 - dst) + dst,
+		// the whole light where the canvas is clear, less of it the brighter
+		// what is behind. Into any target: added.
+		const drawTo = (target: object | null) =>
+			material.onBeforeRender(
+				{
+					getDrawingBufferSize: (v: unknown) => v,
+					getRenderTarget: () => target,
+				} as never,
+				null as never,
+				null as never,
+				null as never,
+				null as never,
+				null as never,
+			);
+		drawTo(null);
+		expect(material.blendSrc).toBe(OneMinusDstColorFactor);
+		expect(material.blendDst).toBe(OneFactor);
+		drawTo({});
+		expect(material.blendSrc).toBe(OneFactor);
+		expect(material.blendDst).toBe(OneFactor);
+		expect(addingFactors(true)).toEqual({ src: OneFactor, dst: OneFactor });
+		expect(addingFactors(false)).toEqual({
+			src: OneMinusDstColorFactor,
+			dst: OneFactor,
+		});
 	});
 
 	test("a layer that multiplies keeps its factors for colour and cover alike", () => {
@@ -1047,6 +1073,20 @@ describe("effects rig, an effect's own meshes and clips", () => {
 		expect(material.blendDst).toBe(ZeroFactor);
 		expect(material.blendSrcAlpha).toBeNull();
 		expect(material.blendDstAlpha).toBeNull();
+		// Only light that adds changes with where it is drawn.
+		material.onBeforeRender(
+			{
+				getDrawingBufferSize: (v: unknown) => v,
+				getRenderTarget: () => null,
+			} as never,
+			null as never,
+			null as never,
+			null as never,
+			null as never,
+			null as never,
+		);
+		expect(material.blendSrc).toBe(DstColorFactor);
+		expect(material.blendDst).toBe(ZeroFactor);
 	});
 
 	test("custom data moves each texture by the component the shader's labels name", () => {

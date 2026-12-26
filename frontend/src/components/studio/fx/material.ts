@@ -20,18 +20,17 @@
  * fresnel) are raised to linear, above one included. A main texture read
  * as alpha gives the number it stores, though the game marks it as colour.
  *
- * The game adds an effect's light in linear numbers; the canvas holds
- * display numbers. A layer that adds is weighted as light, keeps its hue
- * past what the screen shows, and is laid over what the canvas holds as a
- * screen: see the end of the fragment shader. That is exact on black and
- * where the light is strong. Elsewhere it is not: the faintest light comes
- * out up to six times too strong on a mid grey and up to five times on the
- * light stage, and light of middling strength down to half as strong at
- * the light stage's lightest, less the nearer a page is to white. Only a
- * canvas that holds linear numbers adds as the game does, and the Studio's
- * does not. Under bloom it does (the pass draws into a linear target), so
- * there the same factors screen linear numbers, and a flat page colour
- * stays behind a clear canvas (see `PageBackdrop` in `stage.tsx`).
+ * The game adds an effect's light in linear numbers. The stage draws into
+ * a buffer of linear numbers (`npr/linear-canvas.tsx`, and the bloom pass's
+ * own), and there a layer that adds is added, as in the game. It is
+ * weighted as light and keeps its hue past what the screen shows: see the
+ * end of the fragment shader. Drawn straight to the canvas, which holds
+ * display numbers (a picture saved with a clear backdrop, a device that
+ * cannot draw into half floats), plain addition would pile up on a light
+ * backdrop, so there the light is laid over as a screen: exact on black
+ * and where the light is strong, up to six times too strong for the
+ * faintest light on a mid grey. Which of the two is picked as each layer
+ * is drawn, by where it is drawn to.
  *
  * Not covered: soft blending against the scene depth, vertex offset, the
  * "Exp" threshold and intensity most materials set (what they do is not in
@@ -419,12 +418,9 @@ void main() {
 	gl_FragColor = vec4(lit / max(1.0, max(lit.r, max(lit.g, lit.b))), 1.0);
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
-	// The canvas holds display numbers, where plain addition piles up on a
-	// light backdrop as the game's linear addition does not. Over what is
-	// in the canvas the blend is a screen (see the factors below). Over the
-	// page behind a clear canvas only one alpha is to be had: the light's
-	// least channel, a screen for white light, which never darkens. A
-	// picture saved with a clear backdrop takes the greatest instead: no
+	// Over the page behind a clear canvas only one alpha is to be had: the
+	// light's least channel, a screen for white light, which never darkens.
+	// A picture saved with a clear backdrop takes the greatest instead: no
 	// file holds a colour above its alpha, and light of one hue would be
 	// saved white or not at all.
 	float least = min(gl_FragColor.r, min(gl_FragColor.g, gl_FragColor.b));
@@ -455,11 +451,21 @@ const linear = (v: number) => Math.max(v, 0) ** 2.2;
  */
 export const effectCapture = { uSavedClear: { value: 0 } };
 
-// By blend mode: cover, add, multiply. Adding is a screen over what the
-// canvas holds, `src * (1 - dst) + dst`, and the light itself where it is
-// clear.
-const BLEND_SRC = [OneFactor, OneMinusDstColorFactor, DstColorFactor];
+// By blend mode: cover, add, multiply, as drawn into linear numbers.
+const BLEND_SRC = [OneFactor, OneFactor, DstColorFactor];
 const BLEND_DST = [OneMinusSrcAlphaFactor, OneFactor, ZeroFactor];
+
+/**
+ * The factors light that adds is laid over with. Into a buffer of linear
+ * numbers (`linear`) it is added. Straight to the canvas it is a screen,
+ * `src * (1 - dst) + dst`: the light itself where the canvas is clear.
+ */
+export function addingFactors(linear: boolean): {
+	src: typeof OneFactor | typeof OneMinusDstColorFactor;
+	dst: typeof OneFactor;
+} {
+	return { src: linear ? OneFactor : OneMinusDstColorFactor, dst: OneFactor };
+}
 
 /** The material for one way of drawing one effect material. */
 export function effectMaterial(
@@ -591,6 +597,13 @@ export function effectMaterial(
 	material.userData.maskSlots = maskSlots;
 	material.onBeforeRender = (renderer) => {
 		renderer.getDrawingBufferSize(material.uniforms.uResolution.value);
+		// Every target the stage draws into holds linear numbers; the canvas
+		// does not.
+		if (params.blend === 1) {
+			const { src, dst } = addingFactors(renderer.getRenderTarget() !== null);
+			material.blendSrc = src;
+			material.blendDst = dst;
+		}
 	};
 	return material;
 }

@@ -59,6 +59,10 @@ import {
 	clearAdditionalLights,
 } from "@/components/studio/npr/lights";
 import {
+	LinearCanvas,
+	renderStage,
+} from "@/components/studio/npr/linear-canvas";
+import {
 	applyVolume,
 	FRONT_VIEW_FORWARD,
 	keyLightDirection,
@@ -213,9 +217,9 @@ function RendererSettings({
 }
 
 /**
- * Clears the canvas to the page's flat colour. An effect that adds its
- * light is laid over what the canvas holds as a screen, which the page
- * behind a clear canvas cannot give it (see `fx/material.ts`).
+ * Clears the canvas to the page's flat colour. An effect adds its light to
+ * what is drawn behind it, which the page behind a clear canvas is not
+ * (see `fx/material.ts`).
  */
 function PageBackdrop({ color }: { color: string | null }) {
 	const scene = useThree((s) => s.scene);
@@ -1466,7 +1470,11 @@ function HandleBridge({
 					effectCapture.uSavedClear.value = 1;
 				}
 				try {
-					gl.render(scene, camera);
+					// A clear picture is drawn straight to the canvas: light an
+					// effect adds over nothing is then the light itself, which
+					// a buffer of linear numbers has no alpha to stand for.
+					if (transparent) gl.render(scene, camera);
+					else renderStage(gl as WebGLRenderer, scene, camera);
 				} finally {
 					scene.background = page;
 					effectCapture.uSavedClear.value = 0;
@@ -1919,6 +1927,7 @@ export function Stage({
 			<AutoRotate controls={controls} enabled={prefs.autoRotate && !locked} />
 			<MixerDriver controller={animation} />
 			<Bloom enabled={toon && prefs.bloom} />
+			<LinearCanvas enabled={!(toon && prefs.bloom)} />
 			<HandleBridge
 				background={background}
 				controls={controls}
