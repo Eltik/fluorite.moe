@@ -24,6 +24,10 @@ import {
 	ZeroFactor,
 } from "three";
 import { extrasOf, isFurCard, nprKind } from "@/components/studio/npr/extras";
+import {
+	drawsIntoLinear,
+	linearShade,
+} from "@/components/studio/npr/linear-canvas";
 import { isNprMaterial } from "@/components/studio/npr/material";
 import {
 	getShadowTarget,
@@ -43,6 +47,8 @@ const RADIUS_STEP = 0.05;
 const GROUND_LIFT = 0.032;
 /** Ground receiver: full strength inside this radius, fading over 2.5 m. */
 const GROUND_INNER = 0.3;
+/** What the floor keeps under the darkest of the shadow, of display numbers. */
+export const GROUND_SHADE = 0.4452;
 const GROUND_FADE = 2.5;
 
 const bias = new Matrix4().set(
@@ -134,6 +140,7 @@ export class SelfShadow {
 				uCentre: { value: new Vector3() },
 				uInner: { value: GROUND_INNER },
 				uFade: { value: GROUND_FADE },
+				uShade: { value: GROUND_SHADE },
 			},
 			transparent: true,
 			depthWrite: false,
@@ -141,6 +148,13 @@ export class SelfShadow {
 			blendSrc: ZeroFactor,
 			blendDst: SrcColorFactor,
 		});
+		// The factor is one of display numbers: into a linear buffer it is the
+		// factor that shows the same.
+		this.groundMaterial.onBeforeRender = (renderer) => {
+			this.groundMaterial.uniforms.uShade.value = drawsIntoLinear(renderer)
+				? linearShade(GROUND_SHADE)
+				: GROUND_SHADE;
+		};
 		this.ground = new Mesh(
 			new CircleGeometry(GROUND_INNER + GROUND_FADE, 64).rotateX(-Math.PI / 2),
 			this.groundMaterial,

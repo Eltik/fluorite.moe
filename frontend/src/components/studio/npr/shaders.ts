@@ -258,6 +258,7 @@ uniform vec3 uLightDir;
 uniform vec3 uCentre;
 uniform float uInner;
 uniform float uFade;
+uniform float uShade;
 varying vec3 vPosW;
 ${SELF_SHADOW_GLSL}
 void main() {
@@ -265,7 +266,7 @@ void main() {
 	float f = t * t * (3.0 - 2.0 * t);
 	if (f <= 0.0) discard;
 	float v = clamp(0.95 - selfShadow(vPosW, vec3(0.0, 1.0, 0.0), normalize(uLightDir)), 0.0, 1.0) * f;
-	gl_FragColor = vec4(mix(vec3(1.0), vec3(0.4452), v), 1.0);
+	gl_FragColor = vec4(mix(vec3(1.0), vec3(uShade), v), 1.0);
 }
 `;
 

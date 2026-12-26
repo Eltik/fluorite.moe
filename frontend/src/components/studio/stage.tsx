@@ -59,6 +59,7 @@ import {
 	clearAdditionalLights,
 } from "@/components/studio/npr/lights";
 import {
+	compileStage,
 	LinearCanvas,
 	renderStage,
 } from "@/components/studio/npr/linear-canvas";
@@ -788,8 +789,7 @@ function ModelMount({
 			dev.__studioRedraw = () => invalidate();
 		}
 		applyShading(model.content, lookRef.current);
-		(gl as WebGLRenderer)
-			.compileAsync(model.content, camera, scene)
+		compileStage(gl as WebGLRenderer, model.content, camera, scene)
 			.catch(() => {})
 			.finally(() => {
 				if (!cancelled) setCurrent(model);
@@ -1630,9 +1630,12 @@ function CharProps({
 				};
 				// The props show at once; the scene counts as ready when their
 				// effects are in too, so a picture taken then has them.
-				const compiled = (gl as WebGLRenderer)
-					.compileAsync(model.content, camera, scene)
-					.catch(() => {});
+				const compiled = compileStage(
+					gl as WebGLRenderer,
+					model.content,
+					camera,
+					scene,
+				).catch(() => {});
 				const effects = r.effectsLoaded.catch(() => {});
 				void effects.then(() => invalidate());
 				void Promise.all([compiled, effects]).finally(() => {

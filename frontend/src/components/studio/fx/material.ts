@@ -412,14 +412,18 @@ void main() {
 #elif FX_BLEND == 1
 	// Light that adds is weighted by its alpha as light, before the display
 	// curve: a strong layer at a low alpha is then as bright as the game's.
-	// Past what the screen shows the hue is kept, as the reference renders
-	// keep it: a clamp channel by channel turns a strong blue white.
+	// One layer past what the screen shows keeps its hue, as the reference
+	// renders keep it: a clamp channel by channel turns a strong blue white.
+	// (Layers that sum past it in the linear buffer do stop channel by
+	// channel, when the buffer is shown.)
 	vec3 lit = rgb * alpha;
 	gl_FragColor = vec4(lit / max(1.0, max(lit.r, max(lit.g, lit.b))), 1.0);
 	#include <tonemapping_fragment>
 	#include <colorspace_fragment>
 	// Over the page behind a clear canvas only one alpha is to be had: the
 	// light's least channel, a screen for white light, which never darkens.
+	// (Of display numbers on the canvas, of linear ones in the buffer, where
+	// it matters only over a pixel nothing else has covered.)
 	// A picture saved with a clear backdrop takes the greatest instead: no
 	// file holds a colour above its alpha, and light of one hue would be
 	// saved white or not at all.
@@ -428,8 +432,10 @@ void main() {
 	gl_FragColor.a = mix(least, most, uSavedClear);
 #else
 	// A layer that covers goes through the tone curve and the encoding
-	// before it is weighted by its alpha: weighted first, soft edges come
-	// out too bright. A colour brighter than the screen shows would lose
+	// before it is weighted by its alpha: on the canvas, weighted first,
+	// soft edges come out too bright. (Into the linear buffer the encoding
+	// does nothing and the weight is one of linear numbers, as the game's
+	// is.) A colour brighter than the screen shows would lose
 	// that excess to the clamp, so the excess is spent as weight instead,
 	// up to a whole, and the hue is kept.
 	float peak = max(1.0, max(rgb.r, max(rgb.g, rgb.b)));

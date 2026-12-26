@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { HalfFloatType, LinearSRGBColorSpace } from "three";
+import { HalfFloatType, LinearSRGBColorSpace, MeshBasicMaterial } from "three";
 import {
+	compileStage,
+	decodeChannel,
+	drawsIntoLinear,
 	drawsLinear,
 	encodeChannel,
 	encodePixel,
+	keepsDisplayShade,
+	linearAlpha,
+	linearShade,
 	linearTarget,
 	renderStage,
 } from "./linear-canvas";
@@ -51,12 +57,17 @@ describe("the stage's linear buffer", () => {
 		expect(edge[0]).toBeCloseTo(0.25, 5);
 		expect(edge[2]).toBeCloseTo(0.5, 5);
 		expect(edge[3]).toBe(0.5);
-		// Light over a clear pixel: its hue, weighted by its greatest
-		// channel, and no colour above one.
+		// Light over a clear pixel goes through the curve as it is.
 		const light = encodePixel([0.1, 0.05, 0, 0]);
-		expect(light[0]).toBeCloseTo(0.1, 5);
-		expect(light[1]).toBeCloseTo(encodeChannel(0.5) * 0.1, 5);
+		expect(light[0]).toBeCloseTo(encodeChannel(0.1), 12);
+		expect(light[1]).toBeCloseTo(encodeChannel(0.05), 12);
 		expect(light[3]).toBe(0);
+		// Light summed past one over a covered pixel stops channel by
+		// channel: a strong blue does not lift the red and green with it.
+		const bright = encodePixel([0.2, 0.3, 3, 1]);
+		expect(bright[0]).toBeCloseTo(encodeChannel(0.2), 12);
+		expect(bright[1]).toBeCloseTo(encodeChannel(0.3), 12);
+		expect(bright[2]).toBeCloseTo(1, 12);
 		expect(encodePixel([0, 0, 0, 0])).toEqual([0, 0, 0, 0]);
 		expect(encodePixel([0, 0, 0, 1])).toEqual([0, 0, 0, 1]);
 	});
@@ -90,6 +101,72 @@ describe("the stage's linear buffer", () => {
 		);
 		expect(drawsLinear(device(true, []))).toBe(false);
 		expect(drawsLinear(device(false, ["EXT_color_buffer_float"]))).toBe(false);
+	});
+
+	test("a shadow set against display numbers shows as dark in linear ones", () => {
+		// The floor shadow keeps 0.4452 of a display number: a sixth of light.
+		expect(linearShade(0.4452)).toBeCloseTo(1 / 6, 3);
+		for (const floor of [255, 200, 168, 128]) {
+			const shown = encodeChannel(
+				decodeChannel(floor / 255) * linearShade(0.4452),
+			);
+			expect(Math.abs(shown * 255 - floor * 0.4452)).toBeLessThan(4);
+		}
+		// A black layer at half: grey 168 came out at 84 on the canvas.
+		const left = decodeChannel(168 / 255) * (1 - linearAlpha(0.5));
+		expect(Math.abs(encodeChannel(left) * 255 - 84)).toBeLessThan(3);
+		expect(linearAlpha(0)).toBe(0);
+		expect(linearAlpha(1)).toBe(1);
+
+		const canvas = { getRenderTarget: () => null } as never;
+		const buffer = { getRenderTarget: () => ({}) } as never;
+		expect(drawsIntoLinear(canvas)).toBe(false);
+		expect(drawsIntoLinear(buffer)).toBe(true);
+
+		const material = new MeshBasicMaterial({ transparent: true });
+		keepsDisplayShade(material);
+		const shader = {
+			uniforms: {} as Record<string, { value: number }>,
+			fragmentShader: "void main() {\n#include <opaque_fragment>\n}",
+		};
+		material.onBeforeCompile(shader as never, null as never);
+		expect(shader.fragmentShader).toContain("uniform float uLinearShade;");
+		expect(shader.fragmentShader).toMatch(
+			/#include <opaque_fragment>\s+gl_FragColor\.a = mix\(/,
+		);
+		const draw = (gl: never) =>
+			material.onBeforeRender(
+				gl,
+				null as never,
+				null as never,
+				null as never,
+				null as never,
+				null as never,
+			);
+		draw(buffer);
+		expect(shader.uniforms.uLinearShade.value).toBe(1);
+		draw(canvas);
+		expect(shader.uniforms.uLinearShade.value).toBe(0);
+	});
+
+	test("programs are compiled for where the stage draws to", async () => {
+		const calls: unknown[][] = [];
+		const gl = {
+			compileAsync: (...args: unknown[]) => {
+				calls.push(args);
+				return Promise.resolve("done");
+			},
+		} as never;
+		// No buffer: for the canvas, as three does it.
+		expect(
+			await compileStage(
+				gl,
+				"object" as never,
+				"camera" as never,
+				"scene" as never,
+			),
+		).toBe("done");
+		expect(calls).toEqual([["object", "camera", "scene"]]);
 	});
 
 	test("a stage without one is drawn straight to the canvas", () => {

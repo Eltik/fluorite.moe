@@ -6,6 +6,12 @@
  * factors give another picture (a faint light on a light backdrop comes out
  * several times too strong). Every material draws as it does to the canvas,
  * its tone mapping included; only the encoding moves to the end.
+ *
+ * So what is laid over with an alpha is laid over in linear numbers too,
+ * which is the game's way, and lighter for a dark layer than the same alpha
+ * on display numbers. Shadows whose strength was set against display
+ * numbers are given the strength that shows the same (`keepsDisplayShade`,
+ * `linearShade`); the floor disc and the grid are left as they come out.
  */
 import { useFrame, useThree } from "@react-three/fiber";
 import * as React from "react";
@@ -13,8 +19,10 @@ import {
 	type Camera,
 	HalfFloatType,
 	LinearSRGBColorSpace,
+	type Material,
 	Mesh,
 	NoBlending,
+	type Object3D,
 	OrthographicCamera,
 	PlaneGeometry,
 	type Scene,
@@ -35,21 +43,21 @@ export function encodeChannel(linear: number): number {
 
 /**
  * What the canvas takes for a pixel of the linear buffer. Both hold colour
- * already weighted by how much is covered, so the weight comes off before
+ * already weighted by how much is covered, so the cover comes off before
  * the curve and goes back on after it: the edge of a figure over a clear
- * canvas keeps its colour. Light added over a clear pixel has no cover to
- * take off, and is weighted by its own greatest channel.
+ * canvas keeps its colour. Light that sums past what the screen shows stops
+ * channel by channel, as it does in a buffer of bytes. Light added over a
+ * clear pixel has no cover to take off and goes through the curve as it is.
  */
 export function encodePixel(
 	rgba: readonly [number, number, number, number],
 ): [number, number, number, number] {
 	const [r, g, b, a] = rgba;
-	const weight = Math.max(a, r, g, b);
-	if (weight <= 0) return [0, 0, 0, a];
+	if (a <= 0) return [encodeChannel(r), encodeChannel(g), encodeChannel(b), a];
 	return [
-		encodeChannel(r / weight) * weight,
-		encodeChannel(g / weight) * weight,
-		encodeChannel(b / weight) * weight,
+		encodeChannel(r / a) * a,
+		encodeChannel(g / a) * a,
+		encodeChannel(b / a) * a,
 		a,
 	];
 }
@@ -77,8 +85,7 @@ const showShader = {
 		}
 		void main() {
 			vec4 c = texture2D(tLinear, vUv);
-			float weight = max(c.a, max(c.r, max(c.g, c.b)));
-			vec3 rgb = weight > 0.0 ? encode(c.rgb / weight) * weight : vec3(0.0);
+			vec3 rgb = c.a > 0.0 ? encode(c.rgb / c.a) * c.a : encode(c.rgb);
 			gl_FragColor = vec4(rgb, c.a);
 		}
 	`,
@@ -112,9 +119,59 @@ export function drawsLinear(gl: WebGLRenderer): boolean {
 	);
 }
 
+/** The display curve's inverse for one channel. */
+export function decodeChannel(display: number): number {
+	const v = Math.min(Math.max(display, 0), 1);
+	return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+}
+
+/**
+ * The factor that darkens linear numbers as `display` darkens display
+ * numbers, for a shadow multiplied in.
+ */
+export function linearShade(display: number): number {
+	return decodeChannel(display);
+}
+
+/** Whether what `gl` draws now lands in linear numbers: any target but the canvas. */
+export function drawsIntoLinear(gl: WebGLRenderer): boolean {
+	return gl.getRenderTarget() !== null;
+}
+
+/** The power the display curve is near, for an alpha remade in a shader. */
+const CURVE = 2.2;
+
+/** The alpha that leaves as much of linear numbers as `alpha` leaves of display numbers. */
+export function linearAlpha(alpha: number): number {
+	return 1 - (1 - Math.min(Math.max(alpha, 0), 1)) ** CURVE;
+}
+
+/**
+ * Makes a dark layer laid over with an alpha (a shadow) show as dark in a
+ * linear buffer as it does on the canvas: its alpha is remade where it is
+ * drawn into one. Right for black and near it; a light layer is left alone.
+ */
+export function keepsDisplayShade(material: Material): void {
+	if (material.userData.displayShade) return;
+	const linear = { value: 0 };
+	material.userData.displayShade = linear;
+	material.onBeforeCompile = (shader) => {
+		shader.uniforms.uLinearShade = linear;
+		shader.fragmentShader = `uniform float uLinearShade;\n${shader.fragmentShader.replace(
+			"#include <opaque_fragment>",
+			`#include <opaque_fragment>
+	gl_FragColor.a = mix(gl_FragColor.a, 1.0 - pow(1.0 - clamp(gl_FragColor.a, 0.0, 1.0), ${CURVE.toFixed(1)}), uLinearShade);`,
+		)}`;
+	};
+	material.customProgramCacheKey = () => "display-shade";
+	material.onBeforeRender = (renderer) => {
+		linear.value = drawsIntoLinear(renderer) ? 1 : 0;
+	};
+}
+
 interface LinearFrame {
 	render: (scene: Scene, camera: Camera) => void;
-	setSize: (width: number, height: number) => void;
+	compile: (object: Object3D, camera: Camera, scene: Scene) => Promise<unknown>;
 	dispose: () => void;
 }
 
@@ -131,15 +188,29 @@ function linearFrame(gl: WebGLRenderer): LinearFrame {
 	const quad = new Mesh(new PlaneGeometry(2, 2), material);
 	quad.frustumCulled = false;
 	const flat = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+	const buffer = new Vector2();
 	return {
 		render(scene, camera) {
+			// Read as it is drawn: whatever resized the canvas, the two agree.
+			gl.getDrawingBufferSize(buffer);
+			const width = Math.max(buffer.x, 1);
+			const height = Math.max(buffer.y, 1);
+			if (target.width !== width || target.height !== height) {
+				target.setSize(width, height);
+			}
 			gl.setRenderTarget(target);
 			gl.render(scene, camera);
 			gl.setRenderTarget(null);
 			gl.render(quad, flat);
 		},
-		setSize(width, height) {
-			target.setSize(Math.max(width, 1), Math.max(height, 1));
+		compile(object, camera, scene) {
+			// A program is keyed by where it writes to, as it is asked for.
+			gl.setRenderTarget(target);
+			try {
+				return gl.compileAsync(object, camera, scene);
+			} finally {
+				gl.setRenderTarget(null);
+			}
 		},
 		dispose() {
 			target.dispose();
@@ -165,12 +236,27 @@ export function renderStage(
 	else gl.render(scene, camera);
 }
 
+/**
+ * Compiles what `object` draws with ahead of its first frame, for where the
+ * stage draws to: programs made for the canvas would be made again, in the
+ * frame, for the linear buffer.
+ */
+export function compileStage(
+	gl: WebGLRenderer,
+	object: Object3D,
+	camera: Camera,
+	scene: Scene,
+): Promise<unknown> {
+	const frame = frames.get(gl);
+	return frame
+		? frame.compile(object, camera, scene)
+		: gl.compileAsync(object, camera, scene);
+}
+
 export function LinearCanvas({ enabled }: { enabled: boolean }): null {
 	const gl = useThree((s) => s.gl);
 	const scene = useThree((s) => s.scene);
 	const camera = useThree((s) => s.camera);
-	const size = useThree((s) => s.size);
-	const dpr = useThree((s) => s.viewport.dpr);
 	const invalidate = useThree((s) => s.invalidate);
 
 	const frame = React.useMemo(
@@ -188,15 +274,6 @@ export function LinearCanvas({ enabled }: { enabled: boolean }): null {
 			invalidate();
 		};
 	}, [frame, gl, invalidate]);
-
-	// `size` and `dpr` are what change the drawing buffer; its own size is read.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
-	React.useEffect(() => {
-		if (!frame) return;
-		const buffer = gl.getDrawingBufferSize(new Vector2());
-		frame.setSize(buffer.x, buffer.y);
-		invalidate();
-	}, [frame, gl, size, dpr, invalidate]);
 
 	// A positive priority takes over rendering from r3f while enabled.
 	useFrame(

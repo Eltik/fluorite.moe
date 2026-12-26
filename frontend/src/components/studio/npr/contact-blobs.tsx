@@ -14,6 +14,7 @@ import {
 	PlaneGeometry,
 	Vector3,
 } from "three";
+import { keepsDisplayShade } from "@/components/studio/npr/linear-canvas";
 import { useSceneObjects } from "@/components/studio/npr/use-scene-objects";
 
 interface BlobDef {
@@ -102,17 +103,16 @@ export function ContactBlobs({
 		for (const def of BLOBS) {
 			const bones = findBones(root, def.bones);
 			if (!bones.length) continue;
-			const mesh = new Mesh(
-				geometry,
-				new MeshBasicMaterial({
-					color: 0x000000,
-					alphaMap: getGradient(),
-					transparent: true,
-					depthWrite: false,
-					toneMapped: false,
-					opacity: def.opacity,
-				}),
-			);
+			const material = new MeshBasicMaterial({
+				color: 0x000000,
+				alphaMap: getGradient(),
+				transparent: true,
+				depthWrite: false,
+				toneMapped: false,
+				opacity: def.opacity,
+			});
+			keepsDisplayShade(material);
+			const mesh = new Mesh(geometry, material);
 			mesh.renderOrder = RENDER_ORDER;
 			mesh.raycast = () => {};
 			list.push({ def, bones, mesh, restY: Number.NaN });
