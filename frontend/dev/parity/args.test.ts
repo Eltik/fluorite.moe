@@ -7,6 +7,7 @@ import {
 	type ShotState,
 	sameClip,
 	stateMismatch,
+	theirStage,
 	wrappedAround,
 } from "./args";
 
@@ -42,9 +43,17 @@ describe("parseArgs", () => {
 		expect(parseArgs(["capture", "--backdrop", "stage-dark"]).backdrop).toBe(
 			"stage-dark",
 		);
+		expect(
+			parseArgs(["capture", "--only", "theirs", "--backdrop", "stage-dark"])
+				.backdrop,
+		).toBe("stage-dark");
 		expect(() =>
-			parseArgs(["capture", "--only", "theirs", "--backdrop", "stage-dark"]),
+			parseArgs(["capture", "--only", "theirs", "--backdrop", "#b2b2b2"]),
 		).toThrow(/ours/);
+		expect(theirStage("stage-light")).toBe("Light menu");
+		expect(theirStage("stage-dark")).toBe("Dark menu");
+		expect(theirStage("#b2b2b2")).toBeNull();
+		expect(theirStage(null)).toBeNull();
 		expect(() => parseArgs(["--backdrop", "grey"])).toThrow(/#rrggbb/);
 		expect(() => parseArgs(["--backdrop", "#fff"])).toThrow(/#rrggbb/);
 		expect(() => parseArgs(["diff", "--backdrop", "#b2b2b2"])).toThrow(/diff/);

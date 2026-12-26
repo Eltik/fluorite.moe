@@ -66,6 +66,13 @@ type Flag = (typeof FLAGS)[number];
 const SCALES: readonly number[] = [1, 2];
 const STAGES: readonly string[] = ["stage-light", "stage-dark"];
 
+/** The stage on Warfarin's Backgrounds panel that one of ours answers to. */
+export function theirStage(backdrop: string | null): string | null {
+	if (backdrop === "stage-light") return "Light menu";
+	if (backdrop === "stage-dark") return "Dark menu";
+	return null;
+}
+
 const COMMANDS = ["run", "capture", "diff"] as const;
 
 function number(flag: string, value: string | undefined): number | null {
@@ -118,8 +125,10 @@ export function parseArgs(argv: string[]): Options {
 			`--backdrop takes a colour as #rrggbb or ${STAGES.join(", ")}, got "${backdrop}"`,
 		);
 	}
-	if (backdrop !== null && only === "theirs") {
-		throw new Error("--backdrop is a shot of ours: not with --only theirs");
+	if (backdrop !== null && only === "theirs" && !theirStage(backdrop)) {
+		throw new Error(
+			"--backdrop with a colour is a shot of ours: not with --only theirs",
+		);
 	}
 	const resolved = command ?? "run";
 	if (resolved === "capture" && flags.has("max-delta-e")) {

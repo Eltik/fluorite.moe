@@ -56,6 +56,7 @@ import {
 	stateMismatch,
 	TIME_TOLERANCE,
 	type TransportTime,
+	theirStage,
 	wrappedAround,
 } from "./args";
 import { compare, heatmap, type Image, sideBySide } from "./diff";
@@ -459,10 +460,18 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 		await page.waitForTimeout(800);
 		await shoot(page, shotPath(o, "theirs", backdrop));
 	}
+	rmSync(shotPath(o, "theirs", "backdrop"), { force: true });
+	const stage = theirStage(o.backdrop);
+	if (stage) {
+		await page.getByRole("radio", { name: stage, exact: true }).click();
+		await page.waitForTimeout(800);
+		await shoot(page, shotPath(o, "theirs", "backdrop"));
+	}
 	writeState(o, "theirs", {
 		time: o.time,
 		landed: landed.at,
 		clip: o.theirsClip,
+		backdrop: stage,
 		camera: null,
 		tweak: null,
 		scale: o.scale,
