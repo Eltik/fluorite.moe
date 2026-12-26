@@ -129,6 +129,22 @@ describe("AnimationController", () => {
 		controller.dispose();
 	});
 
+	test("the playing state follows the clip, not the selection", async () => {
+		const { controller } = setup();
+		controller.play();
+		// Chosen, its clip still on the way: props must not be asked about a
+		// state whose clip is not the one on screen.
+		expect(controller.state.menuState).toBe("Overview.Start");
+		expect(controller.playingState).toBeNull();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(controller.playingState).toBe("Overview.Start");
+		expect(controller.currentEntry?.file).toBe(START);
+		expect(await controller.select("a_x_uiteam_idle_01")).toBe(true);
+		expect(controller.playingState).toBeNull();
+		controller.dispose();
+	});
+
 	test("a deep-linked clip loads and plays", async () => {
 		const { controller } = setup();
 		expect(await controller.select("a_x_uiteam_idle_01")).toBe(true);
@@ -148,6 +164,79 @@ describe("AnimationController", () => {
 		controller.update(1);
 		expect(bone.position.x).toBeCloseTo(0);
 		expect(bone.position.z).toBeCloseTo(0);
+		controller.dispose();
+	});
+
+	test("cut() ends a crossfade that a pause froze halfway", async () => {
+		const { controller, bone } = setup(true);
+		await controller.select("a_x_uiteam_idle_01");
+		controller.update(0.5);
+		await controller.select("a_x_battle_walk");
+		controller.update(0.05);
+		controller.pause();
+		// Still blended with the idle, whose root rests at 0.
+		const blended = bone.position.z;
+		expect(controller.blending).toBe(true);
+		controller.cut();
+		expect(controller.blending).toBe(false);
+		expect(bone.position.z).toBeGreaterThan(blended);
+		controller.seek(1);
+		expect(bone.position.z).toBeCloseTo(0.5);
+		// Nothing left to fade: more time changes nothing while paused.
+		controller.update(1);
+		expect(bone.position.z).toBeCloseTo(0.5);
+		controller.dispose();
+	});
+
+	test("a seek while paused inside a crossfade shows the clip alone", async () => {
+		const { controller, bone } = setup(true);
+		await controller.select("a_x_uiteam_idle_01");
+		controller.update(0.5);
+		await controller.select("a_x_battle_walk");
+		controller.update(0.05);
+		controller.pause();
+		controller.seek(1);
+		expect(controller.blending).toBe(false);
+		expect(bone.position.z).toBeCloseTo(0.5);
+		controller.dispose();
+	});
+
+	test("travelAt() says how far the game carries the model, in place or not, in world space", async () => {
+		for (const rootMotion of [false, true]) {
+			const { controller, root, bone } = setup(rootMotion);
+			// Not the root node's own frame: its size is nothing to the track.
+			bone.scale.setScalar(3);
+			expect(controller.travelAt(1)).toBeNull();
+			await controller.select("a_x_battle_walk");
+			// The clip goes one unit along z over its two seconds.
+			expect(controller.travelAt(0)?.toArray()).toEqual([0, 0, 0]);
+			expect(controller.travelAt(1)?.z).toBeCloseTo(0.5);
+			expect(controller.travelAt(9)?.z).toBeCloseTo(1);
+			// The track is in the frame of the root's parent: turned and sized with it.
+			root.rotation.y = Math.PI / 2;
+			root.scale.setScalar(2);
+			const turned = controller.travelAt(2);
+			expect(turned?.x).toBeCloseTo(2);
+			expect(turned?.z).toBeCloseTo(0);
+			await controller.select("a_x_ui_overview_loop_01");
+			expect(controller.travelAt(1)).toBeNull();
+			controller.dispose();
+		}
+	});
+
+	test("sample() puts the clip's time back even when a visit throws", async () => {
+		const { controller, bone } = setup(true);
+		await controller.select("a_x_battle_walk");
+		controller.pause();
+		controller.seek(0.4);
+		const z = bone.position.z;
+		expect(() =>
+			controller.sample([0.9], () => {
+				throw new Error("no");
+			}),
+		).toThrow();
+		expect(controller.time).toBeCloseTo(0.4);
+		expect(bone.position.z).toBeCloseTo(z);
 		controller.dispose();
 	});
 

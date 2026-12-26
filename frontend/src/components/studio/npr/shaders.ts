@@ -21,7 +21,9 @@ vec3 nprToneMap(vec3 c) {
 		/ max(ap1 * (2.936045 * ap1 + 0.887122) + 0.806889, 1e-4), 1.0);
 	const vec3 lumAp1 = vec3(0.272229, 0.674082, 0.053689);
 	float l = dot(lumAp1, fit);
-	fit = l + 0.93 * (fit - l);
+	// Measured, not the filmic reference's 0.93: where mean chroma meets
+	// Warfarin Studio's on the parity harness.
+	fit = l + 0.95 * (fit - l);
 	vec3 srgb = vec3(
 		dot(vec3(1.705052, -0.621791, -0.083259), fit),
 		dot(vec3(-0.130257, 1.140803, -0.010548), fit),
@@ -33,10 +35,27 @@ vec3 nprToneMap(vec3 c) {
 `;
 
 const BASE_SAMPLE_GLSL = /* glsl */ `
+// Small prints (a strap's lettering) sit a few dozen texels tall and smear
+// at the mip the screen footprint picks; this keeps them legible.
+#define MAP_LOD_BIAS -0.75
+// Dyed fur keeps half of its strand texture under the dye. Against Warfarin
+// Studio, Purrche's white fur is 5 L* light with none of it and 5 L* dark
+// with all of it.
+#define FUR_STRAND 0.5
 vec4 sampleBase(vec2 uv) {
 	vec4 base = vec4(uBaseColor, uOpacity);
+	vec3 strand = vec3(1.0);
 	#ifdef HAS_MAP
-	base *= texture2D(uMap, uv);
+	vec4 texel = texture2D(uMap, uv, MAP_LOD_BIAS);
+	base *= texel;
+	strand = texel.rgb;
+	#endif
+	#ifdef FUR_DYE
+	base.rgb = mix(base.rgb, texture2D(uFurDye, uv).rgb * mix(vec3(1.0), strand, FUR_STRAND), uFurDyeIntensity);
+	#endif
+	#ifdef EXTRA_ALPHA
+	// Fur cards: the strands are cut from a mask laid out on the second UV set.
+	base.a *= texture2D(uExtraAlpha, vUv2).r;
 	#endif
 	return base;
 }
@@ -48,9 +67,16 @@ export const NPR_VERTEX = /* glsl */ `
 varying vec2 vUv;
 varying vec3 vNormalW;
 varying vec3 vPosW;
+#ifdef EXTRA_ALPHA
+attribute vec2 uv1;
+varying vec2 vUv2;
+#endif
 
 void main() {
 	vUv = uv;
+	#ifdef EXTRA_ALPHA
+	vUv2 = uv1;
+	#endif
 	vec3 objectNormal = vec3(normal);
 	#include <skinbase_vertex>
 	#include <skinnormal_vertex>
@@ -68,7 +94,16 @@ const NPR_FRAGMENT_HEAD = /* glsl */ `
 uniform sampler2D uMap;
 uniform vec3 uBaseColor;
 uniform float uOpacity;
+#ifdef EXTRA_ALPHA
+uniform sampler2D uExtraAlpha;
+varying vec2 vUv2;
+#endif
+#ifdef FUR_DYE
+uniform sampler2D uFurDye;
+uniform float uFurDyeIntensity;
+#endif
 uniform float uAlphaTest;
+uniform float uShadowReceive;
 uniform sampler2D uDiffRamp;
 uniform sampler2D uSpecRamp;
 uniform sampler2D uMetalGloss;
@@ -82,6 +117,8 @@ uniform float uShadowSaturation;
 uniform float uSpecular;
 uniform float uRimEnable;
 uniform vec3 uSdfRimColor;
+uniform float uSkinSaturation;
+uniform float uSkinLight;
 uniform float uSkinRimOffScale;
 uniform float uFaceRimOffScale;
 uniform sampler2D uHighlightMap;
@@ -92,10 +129,27 @@ uniform vec3 uHeadPos;
 uniform float uAlphaPremul;
 uniform sampler2D uEmissionMap;
 uniform vec3 uEmissionColor;
+uniform vec3 uParallaxGlow;
+#ifdef NORMAL_MAP
+uniform sampler2D uNormalMap;
+uniform float uNormalScale;
+#endif
 // Shared light rig (see rig.ts).
 uniform vec3 uLightDir;
 uniform vec3 uLightColor;
 uniform vec3 uSkinLightColor;
+#ifdef HAIR_BAND
+uniform sampler2D uHairShift;
+uniform sampler2D uHairLine;
+uniform float uHairLineK;
+#endif
+#ifdef STOCKINGS
+uniform sampler2D uStockMask;
+uniform vec3 uStockColor;
+uniform vec3 uStockSheen;
+// How far the fabric covers the skin: x square on, y at a grazing angle.
+uniform vec2 uStockAffect;
+#endif
 uniform vec3 uShadowTint;
 uniform float uRangeBias;
 uniform float uEnvMul;
@@ -204,6 +258,8 @@ uniform vec3 uLightDir;
 uniform vec3 uCentre;
 uniform float uInner;
 uniform float uFade;
+uniform float uShade;
+uniform float uLinear;
 varying vec3 vPosW;
 ${SELF_SHADOW_GLSL}
 void main() {
@@ -211,7 +267,10 @@ void main() {
 	float f = t * t * (3.0 - 2.0 * t);
 	if (f <= 0.0) discard;
 	float v = clamp(0.95 - selfShadow(vPosW, vec3(0.0, 1.0, 0.0), normalize(uLightDir)), 0.0, 1.0) * f;
-	gl_FragColor = vec4(mix(vec3(1.0), vec3(0.4452), v), 1.0);
+	// The factor is one of display numbers, at every strength: into a
+	// linear buffer it is the factor that shows the same.
+	vec3 shade = mix(vec3(1.0), vec3(uShade), v);
+	gl_FragColor = vec4(mix(shade, pow(shade, vec3(2.2)), uLinear), 1.0);
 }
 `;
 
@@ -232,7 +291,34 @@ const float ENV_PANEL_COS = 0.85;
 ${BASE_SAMPLE_GLSL}
 ${TONE_CURVE_GLSL}
 
+// How fast a stocking closes up toward the leg's edge. Measured on the three
+// operators with plain stockings that could be compared (chr_0004_pelica,
+// chr_0011_seraph, chr_0025_ardelia): each asks for a different value, and
+// this is the widest that leaves none of them worse than no effect at all.
+#define STOCK_FALLOFF 1.5
+// The mask is a weave, never fully closed: this much gain closes it.
+#define STOCK_DENSITY 1.15
+#define STOCK_SHADOW_FLOOR 0.3
+#define HAIR_RAMP_ROW 0.25
+#define HAIR_RAMP_PEAK 0.72
+#define HAIR_BAND_SHIFT 0.14
+#define HAIR_BAND_POWER 1200.0
+#define HAIR_BAND_FACING 0.85
+#define HAIR_LINE_REPEAT 6.0
+#define HAIR_BAND_GAIN 2.5
+
 float lum(vec3 c) { return dot(c, vec3(0.212673, 0.715152, 0.072175)); }
+
+// Lit colour gains up to a quarter more saturation from luminance 0.5 to 1.
+// A channel may go below zero here and must stay there: the tone curve's
+// primaries take it back out, which is what keeps a bright yellow from
+// washing out (Whiten's badge is (237, 237, 0) on Warfarin Studio, and was
+// (235, 236, 135) without this).
+vec3 saturateHighlights(vec3 c) {
+	float l = lum(c);
+	float s = clamp(l - 0.5, 0.0, 0.5);
+	return l + (c - l) * (s * s + 1.0);
+}
 
 vec3 saturateColor(vec3 c, float s) {
 	float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -432,12 +518,41 @@ void main() {
 	#ifdef DOUBLE_SIDED
 	N *= gl_FrontFacing ? 1.0 : -1.0;
 	#endif
+	#ifdef NORMAL_MAP
+	{
+		// Tangent frame from screen-space derivatives, so models exported
+		// without tangents shade the same.
+		vec3 q0 = dFdx(vPosW);
+		vec3 q1 = dFdy(vPosW);
+		vec2 st0 = dFdx(vUv);
+		vec2 st1 = dFdy(vUv);
+		vec3 q1perp = cross(q1, N);
+		vec3 q0perp = cross(N, q0);
+		vec3 T = q1perp * st0.x + q0perp * st1.x;
+		vec3 B = q1perp * st0.y + q0perp * st1.y;
+		float det = max(dot(T, T), dot(B, B));
+		float inv = det > 0.0 ? inversesqrt(det) : 0.0;
+		vec3 m = texture2D(uNormalMap, vUv).xyz * 2.0 - 1.0;
+		// Green is flipped: with a derivative frame the bitangent runs along
+		// the flipped V the exporter writes.
+		m.xy *= vec2(uNormalScale, -uNormalScale);
+		N = normalize(T * (inv * m.x) + B * (inv * m.y) + N * m.z);
+	}
+	#endif
 	vec3 L = normalize(uLightDir);
 	vec3 V = normalize(cameraPosition - vPosW);
 	vec3 H = normalize(L + V);
 	float NdotL = dot(N, L);
 	float NdotV = clamp(dot(N, V), 0.0, 1.0);
 	float NdotH = clamp(dot(N, H), 0.0, 1.0);
+	#ifdef STOCKINGS
+	// Sheer fabric over skin: the mask's red is 0 where the stocking lies, and
+	// the weave closes up as the leg turns away from the camera.
+	float stockOn = clamp((1.0 - texture2D(uStockMask, vUv).r) * STOCK_DENSITY, 0.0, 1.0);
+	float stockEdge = 1.0 - NdotV;
+	base.rgb = mix(base.rgb, uStockColor,
+		stockOn * mix(uStockAffect.x, uStockAffect.y, pow(stockEdge, STOCK_FALLOFF)));
+	#endif
 	#if defined(HAS_P_MAP)
 	// r = metallic, g = specular, b = shadow/AO mask, a = smoothness.
 	vec4 P = texture2D(uMetalGloss, vUv);
@@ -446,7 +561,7 @@ void main() {
 	vec4 P = uPbrConst;
 	#endif
 	// 1 lit, 0 in the character's own shadow.
-	float sh = selfShadow(vPosW, N, L);
+	float sh = uShadowReceive < 0.5 ? 1.0 : selfShadow(vPosW, N, L);
 
 	vec3 color;
 	vec3 light;
@@ -506,11 +621,13 @@ void main() {
 	float fillK = base.a * mix(1.0, s, shadowFill);
 	vec3 shadowCol = shadowColor(base.rgb) * ALBEDO_SCALE * uEnvMul;
 	vec3 litCol = base.rgb * mix(vec3(1.0), uSdfRimColor, rimT) * ALBEDO_SCALE;
+	litCol = saturateColor(litCol, uSkinSaturation);
 	vec3 c = mix(deepShadow(shadowCol), shadowCol, clamp(fillK + ramp.a, 0.0, 1.0));
 	c = mix(c, litCol, litK);
 	color = rampTint(c, ramp.rgb);
 	light = mix(uShadowTint, vec3(1.0), litK) * SKIN_AMBIENT * AMBIENT * uSkinLightColor
 		+ mix(vec3(lum(uSkinLightColor)), uSkinLightColor, litK);
+	light *= uSkinLight;
 	wrapAlbedo = color;
 	color *= light;
 	#ifdef HIGHLIGHT
@@ -546,12 +663,18 @@ void main() {
 	pMask = P.b;
 	#endif
 	vec4 ramp = texture2D(uDiffRamp, vec2(clamp(x01, 0.002, 0.998), 0.5));
+	litK = min(ramp.a, min(pMask, sh));
+	vec3 litCol = base.rgb * ALBEDO_SCALE;
+	#ifdef NPR_HAIR
+	// Hair has one shadow tone: against Warfarin Studio, hair turned from the
+	// light and hair under a cast shadow sit at the same lightness.
+	vec3 c = shadowCol;
+	#else
 	// Front fill: the ramp read with N·V instead of N·L.
 	float frontA = texture2D(uDiffRamp, vec2(clamp(dot(N, V) * 0.5 + 0.5, 0.002, 0.998), 0.5)).a;
-	litK = min(ramp.a, min(pMask, sh));
 	float fill = frontA * pMask * sh;
-	vec3 litCol = base.rgb * ALBEDO_SCALE;
 	vec3 c = mix(deepShadow(shadowCol), shadowCol, clamp(ramp.a + fill, 0.0, 1.0));
+	#endif
 	c = mix(c, litCol, litK);
 	color = rampTint(c, ramp.rgb);
 	#elif defined(PBR_CLOTH)
@@ -569,6 +692,18 @@ void main() {
 	vec3 litCol = base.rgb * k;
 	vec3 c = mix(deepShadow(shadowC), shadowC, clamp(s + fill, 0.0, 1.0));
 	color = mix(c, litCol, litK);
+	#elif defined(SOFT_UNRAMPED)
+	// The PBR path's diffuse without its reflections.
+	vec4 g = uPbrConst;
+	#if defined(HAS_P_MAP) || defined(P_CONST)
+	g = P;
+	#endif
+	float s = smooth01((clamp(NdotL + uRangeBias, -1.0, 1.0) - 0.25) * 1.333333);
+	float vf = smooth01((dot(N, cameraAxis()) - 0.25) * 1.333333);
+	litK = min(s, min(g.b, sh));
+	vec3 shadowC = shadowCol * (1.0 - g.r);
+	vec3 c = mix(deepShadow(shadowC), shadowC, clamp(s + vf * g.b * sh, 0.0, 1.0));
+	color = mix(c, base.rgb * ALBEDO_SCALE * (1.0 - g.r), litK);
 	#else
 	litK = min(smoothstep(0.48, 0.52, x01), sh);
 	color = mix(shadowCol, base.rgb, litK);
@@ -600,11 +735,12 @@ void main() {
 	vec3 f0 = mix(vec3(0.04 * g.g), base.rgb, g.r);
 	float shadowEnv = mix(uEnvMul, 1.0, litK);
 	color += light * (0.5 + 0.5 * litK) * shadowEnv * spec * f0;
-	float lu = lum(color);
-	float sat = clamp(lu - 0.5, 0.0, 0.5);
-	color = lu + (color - lu) * (sat * sat + 1.0);
+	color = saturateHighlights(color);
 	#ifdef EMISSION
 	color += texture2D(uEmissionMap, vUv).rgb * uEmissionColor * aK;
+	#endif
+	#ifdef PARALLAX
+	color += uParallaxGlow * light * aK;
 	#endif
 	vec3 R = reflect(-V, N);
 	color += fakeEnvironment(R, rough, L) * environmentBrdf(f0, rough, nv)
@@ -626,16 +762,54 @@ void main() {
 	tint = mix(tint, tint * base.rgb * 2.0, P.r);
 	color += sp * tint * uSpecular * uSpecStrength * uLightColor;
 	#endif
+	#ifdef HAIR_BAND
+	{
+		// Strands run along the UV's v axis (the line map streaks that way), so
+		// the shine is a band across them: bright where the strand direction,
+		// tilted by the hair's own specular normal, is square to the half vector.
+		vec3 dp1 = dFdx(vPosW);
+		vec3 dp2 = dFdy(vPosW);
+		vec2 duv1 = dFdx(vUv);
+		vec2 duv2 = dFdy(vUv);
+		vec3 strand = cross(dp2, N) * duv1.y + cross(N, dp1) * duv2.y;
+		// Pointed down, so a mirrored UV island or a back face tilts the same way.
+		strand *= (strand.y > 0.0 ? -1.0 : 1.0) * inversesqrt(max(dot(strand, strand), 1e-12));
+		vec2 nxy = texture2D(uHairShift, vUv).rg * 2.0 - 1.0;
+		vec3 Ts = strand + N * (HAIR_BAND_SHIFT + nxy.y);
+		Ts *= inversesqrt(max(dot(Ts, Ts), 1e-12));
+		float th = dot(Ts, H);
+		float band = pow(max(1.0 - th * th, 0.0), HAIR_BAND_POWER)
+			* smoothstep(HAIR_BAND_FACING, 1.0, NdotH);
+		vec3 shine = texture2D(uSpecRamp, vec2(HAIR_RAMP_PEAK, HAIR_RAMP_ROW)).rgb * band;
+		#ifdef HAIR_LINE
+		float line = texture2D(uHairLine, vec2(vUv.x * HAIR_LINE_REPEAT, 0.5)).r;
+		shine *= mix(1.0, line, uHairLineK);
+		#endif
+		#if defined(HAS_P_MAP) || defined(P_CONST)
+		// Specular times smoothness: where the hair takes a highlight at all.
+		shine *= P.g * P.a;
+		#endif
+		color += shine * HAIR_BAND_GAIN * smoothstep(0.0, 0.2, NdotL) * sh * uLightColor;
+	}
+	#endif
 	#if defined(NPR_HAIR) && defined(USE_SPEC_RAMP)
-	// Hair: a band from the spec ramp along N·H.
+	// Hair: a band from the spec ramp along N·H; a cast shadow puts it out.
 	vec3 band = texture2D(uSpecRamp, vec2(NdotH, 0.5)).rgb;
-	color += band * base.rgb * uSpecStrength * smoothstep(0.0, 0.2, NdotL) * uLightColor;
+	color += band * base.rgb * uSpecStrength * smoothstep(0.0, 0.2, NdotL) * sh * uLightColor;
+	#endif
+
+	#ifdef STOCKINGS
+	// The sheen dims under a cast shadow (the skirt's) but does not go out.
+	color += stockOn * uStockSheen * NdotV * NdotV * mix(STOCK_SHADOW_FLOOR, 1.0, sh) * light;
 	#endif
 
 	// The built-in rim only stands in while no additional lights are active.
 	float rim = smoothstep(1.0 - uRimWidth, 1.0, 1.0 - NdotV) * uRimEnable
 		* (uAddLightCount > 0 ? 0.0 : 1.0);
 	color += rim * uRimColor * mix(vec3(1.0), base.rgb, 0.5);
+	#if (defined(NPR_CLOTH) && !defined(PBR_CLOTH)) || (defined(NPR_SKIN) && !defined(FACE_SDF))
+	color = saturateHighlights(color);
+	#endif
 	#if defined(NPR_CLOTH) && !defined(PBR_CLOTH) && defined(EMISSION)
 	color += texture2D(uEmissionMap, vUv).rgb * uEmissionColor * mix(1.0, base.a, uAlphaPremul);
 	#endif

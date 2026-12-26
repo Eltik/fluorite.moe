@@ -525,7 +525,14 @@ function isHiddenCharacterMesh(
 
 // ------------------------------------------------------------- loaders
 
-function detectZUp(content: Object3D): boolean {
+/**
+ * Whether a model stands along Z. Guessed from its proportions, which only a
+ * static mesh can be trusted on: a rigged export is Y-up by construction, and
+ * a character with a long blade behind him (chr_0029_pograni) is deeper than
+ * he is tall.
+ */
+export function detectZUp(content: Object3D, rigged = false): boolean {
+	if (rigged) return false;
 	const box = new Box3().setFromObject(content);
 	if (box.isEmpty()) return false;
 	const size = box.getSize(new Vector3());
@@ -591,7 +598,7 @@ async function loadRigged(
 			content,
 			parts,
 			clips,
-			detectedZUp: detectZUp(content),
+			detectedZUp: detectZUp(content, true),
 			volume: lighting.volume,
 			lights: lighting.lights,
 			charscreen,

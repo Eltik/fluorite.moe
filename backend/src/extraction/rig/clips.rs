@@ -1139,6 +1139,48 @@ pub struct ClipEntry {
     pub root_start: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_end: Option<[f32; 3]>,
+    /// The events the clip fires for interact performs, `[seconds, name]` in order: see
+    /// [`perform_events`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<(f32, String)>,
+}
+
+/// The animation events of an AnimationClip that interact performs wait for: those calling
+/// `CharPerform`, by the name they pass, in the order they fire, in seconds from the clip's
+/// first sample (its start time is where the exported clip begins). One set outside the
+/// clip's span never fires.
+#[must_use]
+pub fn perform_events(clip: &Value) -> Vec<(f32, String)> {
+    let start = clip
+        .pointer("/m_MuscleClip/m_StartTime")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite())
+        .unwrap_or(0.0);
+    let stop = clip
+        .pointer("/m_MuscleClip/m_StopTime")
+        .and_then(Value::as_f64)
+        .filter(|s| s.is_finite())
+        .unwrap_or(f64::INFINITY);
+    let span = (start - 1e-3)..=(stop + 1e-3);
+    let mut events: Vec<(f32, String)> = clip
+        .get("m_Events")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter(|e| e.get("functionName").and_then(Value::as_str) == Some("CharPerform"))
+        .filter_map(|e| {
+            let name = e.get("data")?.as_str().filter(|n| !n.is_empty())?;
+            let time = e.get("time")?.as_f64().filter(|t| span.contains(t))?;
+            #[allow(clippy::cast_possible_truncation)]
+            Some((
+                (((time - start).max(0.0) * 1e4).round() / 1e4) as f32,
+                name.to_string(),
+            ))
+        })
+        .collect();
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    events
 }
 
 /// Round to 4 decimals for compact JSON.
@@ -1194,6 +1236,8 @@ pub struct EntityJob<'a> {
     pub tolerance: Tolerance,
     /// The model's human description, for humanoid clips.
     pub human: Option<&'a super::humanoid::Humanoid>,
+    /// Also read clips kept as plain Mecanim arrays (small prop clips).
+    pub plain: bool,
     /// Files written in this run by content, so identical clips of entities that share a
     /// skeleton (NPC variants of operators, enemy postmodels) become hard links.
     pub written: Option<&'a std::sync::Mutex<WrittenFiles>>,
@@ -1300,7 +1344,12 @@ pub fn export_entity(
             skip(&mut report, &name, "additive".into());
             continue;
         }
-        let decoded = match anim::decode_clip(&value) {
+        let decoded = if job.plain {
+            anim::decode_clip_any(&value)
+        } else {
+            anim::decode_clip(&value)
+        };
+        let decoded = match decoded {
             Ok(d) => d,
             Err(e) => {
                 if e.contains("no ACL") {
@@ -1437,6 +1486,7 @@ pub fn export_entity(
             root_node: built.root_node,
             root_start: built.root_start.map(round4),
             root_end: built.root_end.map(round4),
+            events: perform_events(&value),
         });
     }
     report
@@ -1461,6 +1511,50 @@ pub fn export_entity(
 mod tests {
     use super::*;
     use crate::extraction::rig::anim::{TrackBinding, crc32};
+
+    #[test]
+    fn a_clip_lists_the_events_performs_wait_for() {
+        let clip = serde_json::json!({"m_Events": [
+            {"functionName": "CharPerform", "data": "HorseDetach", "time": 0.22},
+            {"functionName": "PostAudioEventAdvance", "data": "minghe_sprint_dash_end", "time": 0.026},
+            {"functionName": "CharPerform", "data": "DashEnd", "time": 0.009_999_991},
+            {"functionName": "CharPerform", "data": "", "time": 0.5},
+            {"functionName": "CharPerform", "data": "Late", "time": f64::NAN},
+            {"functionName": "CharPerform", "data": "Early", "time": -1.0},
+        ]});
+        assert_eq!(
+            perform_events(&clip),
+            [
+                (0.01, "DashEnd".to_string()),
+                (0.22, "HorseDetach".to_string())
+            ]
+        );
+        assert!(perform_events(&serde_json::json!({})).is_empty());
+        // A clip cut from a longer take starts later than zero.
+        let cut = serde_json::json!({
+            "m_MuscleClip": {"m_StartTime": 2.0, "m_StopTime": 4.0},
+            "m_Events": [
+                {"functionName": "CharPerform", "data": "DashEnd", "time": 2.25},
+                {"functionName": "CharPerform", "data": "First", "time": 2.0},
+                {"functionName": "CharPerform", "data": "Last", "time": 4.0},
+                {"functionName": "CharPerform", "data": "Before", "time": 1.5},
+                // A hair outside, as a float leaves it, is still the clip's edge.
+                {"functionName": "CharPerform", "data": "Edge", "time": 1.9995},
+                {"functionName": "CharPerform", "data": "Rim", "time": 4.0005},
+                {"functionName": "CharPerform", "data": "After", "time": 4.5},
+            ],
+        });
+        assert_eq!(
+            perform_events(&cut),
+            [
+                (0.0, "First".to_string()),
+                (0.0, "Edge".to_string()),
+                (0.25, "DashEnd".to_string()),
+                (2.0, "Last".to_string()),
+                (2.0005, "Rim".to_string())
+            ]
+        );
+    }
 
     #[test]
     fn sanitizes_like_three() {

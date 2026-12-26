@@ -11,6 +11,7 @@ import {
 	Color,
 	type Group,
 	type IUniform,
+	type Material,
 	Mesh,
 	MeshDepthMaterial,
 	type OrthographicCamera,
@@ -21,6 +22,7 @@ import {
 } from "three";
 import { HorizontalBlurShader } from "three/examples/jsm/shaders/HorizontalBlurShader.js";
 import { VerticalBlurShader } from "three/examples/jsm/shaders/VerticalBlurShader.js";
+import { keepsDisplayShade } from "@/components/studio/npr/linear-canvas";
 
 interface ContactShadowsProps {
 	/** Any change re-runs the bake (`frames` more renders). */
@@ -61,6 +63,9 @@ export function ContactShadows({
 	scale = 10,
 }: ContactShadowsProps) {
 	const ref = React.useRef<Group>(null);
+	const shade = React.useCallback((material: Material | null) => {
+		if (material) keepsDisplayShade(material);
+	}, []);
 	const shadowCamera = React.useRef<OrthographicCamera>(null);
 	const scene = useThree((state) => state.scene);
 	const gl = useThree((state) => state.gl);
@@ -167,6 +172,7 @@ export function ContactShadows({
 					depthWrite={false}
 					map={res.renderTarget.texture}
 					opacity={opacity}
+					ref={shade}
 					transparent
 				/>
 			</mesh>

@@ -48,6 +48,7 @@ import {
 	usePrefs,
 } from "@/components/studio/prefs";
 import { BACKGROUNDS, resolveBackground } from "@/components/studio/presets";
+import { shotLegend } from "@/components/studio/shading";
 import { Stage, type StageHandle } from "@/components/studio/stage";
 import {
 	AnimationsBrowser,
@@ -90,13 +91,17 @@ import { toastManager } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { clipLabel, clipStem, defaultClip } from "@/lib/clips";
+import { stateClip } from "@/lib/menu";
 import { pageTitle } from "@/lib/route-meta";
 import { updateSettings, useSettings } from "@/lib/settings";
 import {
 	isStudioKind,
+	SHOT_FRAMES,
 	STUDIO_KIND_SINGULAR,
 	type StudioKind,
 	type StudioSearch,
+	shotFramesLeft,
+	shotSeconds,
 } from "@/lib/studio";
 import { cn } from "@/lib/utils";
 
@@ -207,7 +212,11 @@ function Studio(): React.ReactElement {
 	const setPickerTab = React.useCallback((k: StudioKind) => {
 		setPrefs({ pickerKind: k });
 	}, []);
-	const [uiHidden, setUiHidden] = React.useState(false);
+	const shotTime = shotSeconds(search.shot);
+	const [uiHidden, setUiHidden] = React.useState(shotTime !== null);
+	const [clipSettled, setClipSettled] = React.useState<
+		"pending" | "ready" | "failed"
+	>("pending");
 	const [locked, setLocked] = React.useState(false);
 	const [helpOpen, setHelpOpen] = React.useState(false);
 	const [contextLost, setContextLost] = React.useState(false);
@@ -490,24 +499,111 @@ function Studio(): React.ReactElement {
 	// selecting clips.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
 	React.useEffect(() => {
+		setClipSettled("pending");
 		if (!animation) return;
-		const wanted = search.clip;
-		if (wanted && animation.entry(wanted)) {
+		// A model switch must not let the old controller's clip settle the new one.
+		let current = true;
+		const settle = (ok: boolean) => {
+			if (current) setClipSettled(ok ? "ready" : "failed");
+		};
+		// A still is taken of the menu's idle loop unless a clip is named.
+		const idle =
+			shotTime !== null && animation.menu
+				? stateClip(animation.menu, animation.menu.default)
+				: null;
+		const wanted =
+			search.clip && animation.entry(search.clip)
+				? search.clip
+				: idle
+					? clipStem(idle)
+					: undefined;
+		// A moment is named for a still only: one the menu does not have
+		// fails the still, where a clip would be shot in its place unseen.
+		const moment =
+			shotTime !== null && !search.clip ? search.moment : undefined;
+		if (moment) {
+			void animation.selectMoment(moment).then(settle);
+		} else if (wanted && animation.entry(wanted)) {
 			void animation.select(wanted).then((ok) => {
 				if (!ok && animation.state.failed === wanted) reportClipFailure(wanted);
+				settle(ok);
 			});
-			return;
+		} else {
+			void animation.playDefaultMoment().then((ok) => {
+				if (ok) {
+					settle(true);
+					return;
+				}
+				const fallback = defaultClip(animation.entries);
+				const stem = fallback ? clipStem(fallback.file) : null;
+				if (!stem) {
+					settle(false);
+					return;
+				}
+				void animation.select(stem).then((done) => {
+					if (!done && animation.state.failed === stem) {
+						reportClipFailure(stem);
+					}
+					settle(done);
+				});
+			});
 		}
-		void animation.playDefaultMoment().then((ok) => {
-			if (ok) return;
-			const fallback = defaultClip(animation.entries);
-			const stem = fallback ? clipStem(fallback.file) : null;
-			if (!stem) return;
-			void animation.select(stem).then((done) => {
-				if (!done && animation.state.failed === stem) reportClipFailure(stem);
-			});
-		});
+		return () => {
+			current = false;
+		};
 	}, [animation]);
+
+	// `?shot=<seconds>`: a still of the menu's idle loop (or `?clip=`) at that
+	// time, from the game's camera; a model without clips is shot as it stands.
+	// The document is flagged `ready` once the frame has been drawn, or
+	// `failed` when the clip could not be loaded.
+	React.useEffect(() => {
+		if (shotTime === null || !shown) return;
+		const data = document.documentElement.dataset;
+		const clear = () => {
+			delete data.studioShot;
+			delete data.studioShotLegend;
+			delete data.studioShotClip;
+			delete data.studioShotMoment;
+			delete data.studioShotCamera;
+			delete data.studioShotProps;
+		};
+		if (animation) {
+			if (clipSettled === "pending") return;
+			if (clipSettled === "failed") {
+				data.studioShot = "failed";
+				return clear;
+			}
+			animation.pause();
+			animation.cut();
+			animation.seek(shotTime);
+		}
+		const gameCamera = stageRef.current?.gameView() === true;
+		let frames = SHOT_FRAMES;
+		const started = performance.now();
+		let raf = window.requestAnimationFrame(function wait() {
+			frames = shotFramesLeft(
+				frames,
+				stageRef.current?.propsState() !== "loading",
+				performance.now() - started,
+			);
+			if (frames > 0) {
+				raf = window.requestAnimationFrame(wait);
+				return;
+			}
+			data.studioShotLegend = JSON.stringify(shotLegend(shown.content));
+			data.studioShotClip = animation?.state.clip ?? "";
+			data.studioShotMoment = animation?.state.moment ?? "";
+			data.studioShotCamera = gameCamera ? "game" : "fallback";
+			// Anything but "ready" is a model shot without its weapon or props.
+			data.studioShotProps = stageRef.current?.propsState() ?? "ready";
+			data.studioShot = "ready";
+		});
+		return () => {
+			window.cancelAnimationFrame(raf);
+			clear();
+		};
+	}, [shotTime, animation, shown, clipSettled]);
 
 	const selectClip = React.useCallback(
 		(stem: string) => {
@@ -748,7 +844,7 @@ function Studio(): React.ReactElement {
 			{contextLost && <ContextLostCard />}
 
 			{/* Restores the interface after H. */}
-			{uiHidden && (
+			{uiHidden && shotTime === null && (
 				<button
 					aria-label="Show interface (H)"
 					className="absolute end-3 top-3 z-30 flex size-8 items-center justify-center rounded-lg bg-popover/40 text-foreground/70 opacity-30 backdrop-blur transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"

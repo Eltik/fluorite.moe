@@ -188,7 +188,8 @@ enum Commands {
     },
     /// Write the character-screen data of every exported operator: the UI Animator state
     /// machine (<models>/clips/<kind>/<id>/menu.json), default weapon mounting
-    /// (<models>/charinfo/weapons/<id>.json), deco props (<models>/charinfo/deco/<id>/) and
+    /// (<models>/charinfo/weapons/<id>.json), deco props (<models>/charinfo/deco/<id>/, with
+    /// the clips each prop's own Animator plays under clips/<n>/) and
     /// menu lights with the default camera (<models>/lights/<id>.json). Run after `clips`.
     /// Needs `--features acl` (weapon visibility is read from clip curves).
     Charinfo {
@@ -1294,6 +1295,7 @@ fn cmd_clips(args: &ClipsArgs) -> Result<(), Box<dyn std::error::Error>> {
                                 root_motion: args.root_motion,
                                 tolerance: args.tolerance,
                                 human: human.as_ref(),
+                                plain: false,
                                 written: Some(&written),
                             };
                             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1392,6 +1394,64 @@ fn cmd_clips(args: &ClipsArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// What [`write_prop_clips`] wrote for one prop.
+struct WrittenPropClips {
+    /// Clip name → `(file, loops)`.
+    files: HashMap<String, (String, bool)>,
+    /// Clips left out: another skeleton, additive, no avatar, unreadable, or named like
+    /// another clip of the prop that differs from it.
+    left_out: usize,
+}
+
+/// Write the clips a prop's own Animator plays into `<dir>/<sub>/`, bound by node name to
+/// the prop's GLB in `dir`.
+fn write_prop_clips(
+    source: &mut rig::store::CabSource,
+    avatars: &[(String, String)],
+    dir: &Path,
+    sub: &str,
+    prop: &rig::charinfo::PropClips,
+) -> Result<WrittenPropClips, String> {
+    let doc = rig::clips::read_glb_json(&dir.join(&prop.glb))?;
+    let mut model = rig::clips::ModelRig::from_document(&doc)?;
+    let human = rig::humanoid::find_avatar(source, avatars, &doc)
+        .ok()
+        .and_then(|avatar| {
+            model.choose_root(&rig::humanoid::skeleton_ids(&avatar));
+            model.set_motion_bone(rig::humanoid::root_motion_bone(&avatar));
+            rig::humanoid::Humanoid::from_avatar(&avatar).ok()
+        });
+    let job = rig::clips::EntityJob {
+        id: &prop.glb,
+        kind: "deco",
+        code: "",
+        rig: &model,
+        sources: &prop.sources,
+        out_dir: &dir.join(sub),
+        root_motion: true,
+        tolerance: rig::clips::TOLERANCE,
+        human: human.as_ref(),
+        plain: true,
+        written: None,
+    };
+    let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rig::clips::export_entity(source, &job)
+    }))
+    .unwrap_or_else(|_| Err("clip export panicked".into()))?;
+    let written = report.entries.len();
+    let files: HashMap<String, (String, bool)> = report
+        .entries
+        .into_iter()
+        .map(|e| (e.clip, (e.file, e.looping)))
+        .collect();
+    let left_out = report.additive
+        + report.other_skeleton
+        + report.failed
+        + report.no_avatar
+        + (written - files.len());
+    Ok(WrittenPropClips { files, left_out })
+}
+
 /// Character-screen data of every exported operator (see `Commands::Charinfo`).
 fn cmd_charinfo(
     store: &Path,
@@ -1405,6 +1465,7 @@ fn cmd_charinfo(
     let stored = |cab: &str| store.join("sf").join(cab).is_file();
     let containers = charinfo::uimodel_containers(&records, &stored);
     let tables = charinfo::Tables::load(data_root);
+    let avatars = rig::humanoid::avatar_containers(&records, store);
     let library = std::sync::Arc::new(texture_library(&data_root.join("textures")));
     let opts = rig::ExportOptions {
         material: rig::material::MaterialOptions {
@@ -1431,9 +1492,11 @@ fn cmd_charinfo(
         .filter(|(id, _)| ids.is_empty() || ids.iter().any(|f| id.contains(f.as_str())))
         .collect();
     eprintln!(
-        "{} operator(s), {} UI-model container(s)",
+        "{} operator(s), {} UI-model and attachment container(s), {} perform(s) with attachments or effects ({} perform config(s) unreadable)",
         operators.len(),
-        containers.len()
+        containers.len(),
+        tables.performs.iter().filter(|p| p.brings_out()).count(),
+        tables.performs_unreadable
     );
     let ctx = charinfo::Context {
         records: &records,
@@ -1466,6 +1529,7 @@ fn cmd_charinfo(
             })
             .unwrap_or_default();
         let data = charinfo::character(&mut source, &ctx, id, &clips, &nodes);
+        let mut warnings = data.warnings.clone();
         let mut parts = Vec::new();
         if let Some(menu) = &data.menu {
             write_json(models.join("clips").join(stem).join("menu.json"), menu)?;
@@ -1494,8 +1558,29 @@ fn cmd_charinfo(
             for (name, glb) in glbs {
                 rig::store::write_atomic(&dir.join(name), glb)?;
             }
-            write_json(dir.join("index.json"), deco)?;
-            parts.push(format!("deco {} prop GLB(s)", glbs.len()));
+            let mut deco = deco.clone();
+            let mut prop_clips = 0;
+            for prop in &data.prop_clips {
+                let sub = format!("clips/{}", prop.n);
+                match write_prop_clips(&mut source, &avatars, &dir, &sub, prop) {
+                    Ok(WrittenPropClips { files, left_out }) => {
+                        if left_out > 0 {
+                            warnings.push(format!(
+                                "prop {}: {left_out} clip(s) of its own not written or named like another, so it is hidden or plays the wrong one there",
+                                prop.n
+                            ));
+                        }
+                        prop_clips += files.len();
+                        charinfo::attach_prop_clips(&mut deco, prop, &sub, &files);
+                    }
+                    Err(e) => warnings.push(format!("prop {} clips: {e}", prop.n)),
+                }
+            }
+            write_json(dir.join("index.json"), &deco)?;
+            parts.push(format!(
+                "deco {} prop GLB(s), {prop_clips} prop clip(s)",
+                glbs.len()
+            ));
         }
         if let Some(lights) = rig::lights::character_lights(&mut source, &records, id, &stored) {
             write_json(models.join("lights").join(format!("{id}.json")), &lights)?;
@@ -1515,10 +1600,10 @@ fn cmd_charinfo(
             } else {
                 parts.join(", ")
             },
-            if data.warnings.is_empty() {
+            if warnings.is_empty() {
                 String::new()
             } else {
-                format!(" ({})", data.warnings.join("; "))
+                format!(" ({})", warnings.join("; "))
             }
         );
         if (n + 1) % 4 == 0 {
