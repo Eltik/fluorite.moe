@@ -461,7 +461,7 @@ fn exported_menu_clips_carry_their_performs() {
     let read = |path: std::path::PathBuf| -> Option<Value> {
         serde_json::from_slice(&std::fs::read(path).ok()?).ok()
     };
-    let (mut states, mut riding, mut brought) = (0, 0, 0);
+    let (mut states, mut riding, mut brought, mut tinted) = (0, 0, 0, 0);
     for dir in std::fs::read_dir(models.join("charinfo/deco")).unwrap() {
         let dir = dir.unwrap().path();
         let id = dir.file_name().unwrap().to_string_lossy().into_owned();
@@ -492,6 +492,23 @@ fn exported_menu_clips_carry_their_performs() {
                 .collect()
         };
         let effects = |file: &str| deco["fx"][file].as_array().cloned().unwrap_or_default();
+        let tints = |file: &str| deco["tints"][file].as_array().cloned().unwrap_or_default();
+        let meshes = |n: &str| -> Vec<String> {
+            let Ok(bytes) = std::fs::read(dir.join(format!("{n}.glb"))) else {
+                return Vec::new();
+            };
+            let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let doc: Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+            let mut names: Vec<String> = doc["meshes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|mesh| Some(mesh["name"].as_str()?.to_string()))
+                .collect();
+            names.sort();
+            names.dedup();
+            names
+        };
         for (state, at) in menu["states"].as_object().unwrap() {
             let Some(ui) = at["clip"].as_str().filter(|c| c.contains("_ui_")) else {
                 continue;
@@ -503,14 +520,30 @@ fn exported_menu_clips_carry_their_performs() {
             states += 1;
             let here = &deco["clips"][ui];
             for n in brings(&plain) {
-                // The object itself, or a prop of the model's own in its place.
-                let stands = here
-                    .as_object()
-                    .is_some_and(|o| o.keys().any(|k| kind(k) == "deco"));
+                // The object itself, or a prop of the model's own that is it: never both.
+                let stands = here.as_object().is_some_and(|o| {
+                    o.keys()
+                        .any(|k| kind(k) == "deco" && meshes(k) == meshes(&n))
+                });
                 assert!(
                     here.get(&n).is_some() || stands,
                     "{id} {state}: object {n} of {plain} is not in {ui}"
                 );
+                let own_clip = |entry: &Value| {
+                    let file = entry["clip"].as_str().unwrap_or_default();
+                    file.rsplit('/')
+                        .next()
+                        .unwrap_or_default()
+                        .replace("_ui_", "_")
+                };
+                let twice = here.get(&n).is_some_and(|entry| {
+                    here.as_object().unwrap().iter().any(|(k, own)| {
+                        kind(k) == "deco"
+                            && meshes(k) == meshes(&n)
+                            && own_clip(own) == own_clip(entry)
+                    })
+                });
+                assert!(!twice, "{id} {state}: object {n} is in {ui} twice");
                 if let Some(entry) = here.get(&n) {
                     brought += 1;
                     assert_eq!(
@@ -521,7 +554,18 @@ fn exported_menu_clips_carry_their_performs() {
             }
             let (ours, theirs) = (effects(ui), effects(&plain));
             assert_eq!(ours.len(), theirs.len(), "{id} {state}: effects of {ui}");
-            for effect in &ours {
+            for (ours, theirs) in ours.iter().zip(&theirs) {
+                assert_eq!(ours["effect"], theirs["effect"], "{id} {state}: {ui}");
+                assert_eq!(ours["plays"], theirs["plays"], "{id} {state}: {ui}");
+            }
+            let (ours_tints, theirs_tints) = (tints(ui), tints(&plain));
+            assert_eq!(
+                ours_tints.len(),
+                theirs_tints.len(),
+                "{id} {state}: tints of {ui}"
+            );
+            tinted += ours_tints.len();
+            for effect in ours.iter().chain(&ours_tints) {
                 let Some(on) = effect["on"].as_u64() else {
                     continue;
                 };
@@ -545,8 +589,8 @@ fn exported_menu_clips_carry_their_performs() {
         "{states} menu states play a clip with a perform"
     );
     assert!(
-        brought > 0 && riding > 0,
-        "{brought} brought, {riding} riding"
+        brought > 0 && riding > 0 && tinted > 0,
+        "{brought} brought, {riding} riding, {tinted} tinted"
     );
 }
 

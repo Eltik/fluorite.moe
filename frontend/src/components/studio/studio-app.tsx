@@ -517,8 +517,11 @@ function Studio(): React.ReactElement {
 				: idle
 					? clipStem(idle)
 					: undefined;
-		const moment = search.clip ? undefined : search.moment;
-		if (moment && animation.menu) {
+		// A moment is named for a still only: one the menu does not have
+		// fails the still, where a clip would be shot in its place unseen.
+		const moment =
+			shotTime !== null && !search.clip ? search.moment : undefined;
+		if (moment) {
 			void animation.selectMoment(moment).then(settle);
 		} else if (wanted && animation.entry(wanted)) {
 			void animation.select(wanted).then((ok) => {
