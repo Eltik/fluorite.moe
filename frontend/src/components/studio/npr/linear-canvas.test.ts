@@ -131,6 +131,25 @@ describe("the stage's linear buffer", () => {
 		// A black layer at half: grey 168 came out at 84 on the canvas.
 		const left = decodeChannel(168 / 255) * (1 - linearAlpha(0.5));
 		expect(Math.abs(encodeChannel(left) * 255 - 84)).toBeLessThan(3);
+		// One power stands for the curve, which is no power at its dark end:
+		// across every floor and every strength in use the shadow shows
+		// within nine levels of what the canvas gave, the most on a dark
+		// floor under a strong layer, where it is the darker.
+		let worst = 0;
+		for (let floor = 20; floor <= 255; floor += 5) {
+			const lit = decodeChannel(floor / 255);
+			for (const strength of [0.2, 0.6, 1]) {
+				const shade = 1 + (GROUND_SHADE - 1) * strength;
+				const shown = encodeChannel(lit * shade ** 2.2) * 255;
+				worst = Math.max(worst, Math.abs(shown - floor * shade));
+			}
+			for (const alpha of [0.22, 0.3, 0.55, 0.8]) {
+				const shown = encodeChannel(lit * (1 - linearAlpha(alpha))) * 255;
+				worst = Math.max(worst, Math.abs(shown - floor * (1 - alpha)));
+			}
+		}
+		expect(worst).toBeGreaterThan(4);
+		expect(worst).toBeLessThan(9);
 		expect(linearAlpha(0)).toBe(0);
 		expect(linearAlpha(1)).toBe(1);
 
