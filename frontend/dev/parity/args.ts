@@ -143,9 +143,12 @@ export function parseArgs(argv: string[]): Options {
 	if (flags.has("clip") && flags.has("moment")) {
 		throw new Error("--clip and --moment name two things to play: give one");
 	}
-	if (flags.has("moment") && only !== "ours") {
+	if (flags.get("moment") === "") {
+		throw new Error("--moment needs the id of a moment (special1, relax, …)");
+	}
+	if (flags.has("moment") && (only !== "ours" || resolved !== "capture")) {
 		throw new Error(
-			"--moment plays a moment of our menu: it needs --only ours, Warfarin is shot on its idle loop",
+			"--moment plays a moment of our menu: it needs capture --only ours, Warfarin is shot on its idle loop",
 		);
 	}
 	return {
@@ -259,6 +262,9 @@ export function stateMismatch(
 	if (!ours) return "there are no shots of our side: run a capture";
 	if (Math.abs(theirs.time - ours.time) > TIME_TOLERANCE) {
 		return `Warfarin's side was shot at ${theirs.time}s and ours at ${ours.time}s`;
+	}
+	if (ours.moment) {
+		return `our side was shot on the menu moment ${ours.moment} and Warfarin's on its idle loop`;
 	}
 	if ((theirs.scale ?? 1) !== (ours.scale ?? 1)) {
 		return `Warfarin's side was shot at scale ${theirs.scale ?? 1} and ours at ${ours.scale ?? 1}`;

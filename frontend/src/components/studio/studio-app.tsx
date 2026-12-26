@@ -564,6 +564,7 @@ function Studio(): React.ReactElement {
 			delete data.studioShot;
 			delete data.studioShotLegend;
 			delete data.studioShotClip;
+			delete data.studioShotMoment;
 			delete data.studioShotCamera;
 			delete data.studioShotProps;
 		};
@@ -592,6 +593,7 @@ function Studio(): React.ReactElement {
 			}
 			data.studioShotLegend = JSON.stringify(shotLegend(shown.content));
 			data.studioShotClip = animation?.state.clip ?? "";
+			data.studioShotMoment = animation?.state.moment ?? "";
 			data.studioShotCamera = gameCamera ? "game" : "fallback";
 			// Anything but "ready" is a model shot without its weapon or props.
 			data.studioShotProps = stageRef.current?.propsState() ?? "ready";

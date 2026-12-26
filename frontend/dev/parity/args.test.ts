@@ -78,11 +78,26 @@ describe("parseArgs", () => {
 		expect(
 			parseArgs(["capture", "--only", "ours", "--moment", "special1"]).moment,
 		).toBe("special1");
+		// A run would score the moment against Warfarin's idle loop.
+		expect(() => parseArgs(["--only", "ours", "--moment", "special1"])).toThrow(
+			/capture --only ours/,
+		);
+		expect(() =>
+			parseArgs(["capture", "--only", "ours", "--moment", ""]),
+		).toThrow(/needs the id/);
 		expect(() => parseArgs(["capture", "--moment", "special1"])).toThrow(
 			/--only ours/,
 		);
 		expect(() =>
-			parseArgs(["--only", "ours", "--moment", "special1", "--clip", "a"]),
+			parseArgs([
+				"capture",
+				"--only",
+				"ours",
+				"--moment",
+				"special1",
+				"--clip",
+				"a",
+			]),
 		).toThrow(/give one/);
 		expect(() => parseArgs(["diff", "--moment", "special1"])).toThrow(
 			/no meaning for diff/,
@@ -179,6 +194,10 @@ describe("stateMismatch", () => {
 
 	test("refuses a missing side", () => {
 		expect(stateMismatch(null, shot())).toMatch(/Warfarin/);
+		expect(stateMismatch(shot(), shot({ moment: "special1" }))).toMatch(
+			/menu moment special1/,
+		);
+		expect(stateMismatch(shot(), shot({ moment: null }))).toBeNull();
 		expect(stateMismatch(shot(), null)).toMatch(/our side/);
 	});
 

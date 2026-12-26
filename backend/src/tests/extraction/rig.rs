@@ -461,7 +461,7 @@ fn exported_menu_clips_carry_their_performs() {
     let read = |path: std::path::PathBuf| -> Option<Value> {
         serde_json::from_slice(&std::fs::read(path).ok()?).ok()
     };
-    let (mut states, mut riding, mut brought, mut tinted) = (0, 0, 0, 0);
+    let (mut states, mut riding, mut brought, mut stood, mut tinted) = (0, 0, 0, 0, 0);
     for dir in std::fs::read_dir(models.join("charinfo/deco")).unwrap() {
         let dir = dir.unwrap().path();
         let id = dir.file_name().unwrap().to_string_lossy().into_owned();
@@ -519,68 +519,99 @@ fn exported_menu_clips_carry_their_performs() {
             }
             states += 1;
             let here = &deco["clips"][ui];
+            let has = |n: &str| here.get(n).is_some();
+            let own_clip = |n: &str| -> Option<String> {
+                let file = here[n]["clip"].as_str()?;
+                Some(file.rsplit('/').next()?.replace("_ui_", "_"))
+            };
+            // The model's own props that are object `n` here: of its meshes, in the clip.
+            let stand_ins = |n: &str| -> Vec<String> {
+                let of = meshes(n);
+                here.as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone())
+                    .filter(|k| kind(k) == "deco" && !of.is_empty() && meshes(k) == of)
+                    .collect()
+            };
             for n in brings(&plain) {
-                // The object itself, or a prop of the model's own that is it: never both.
-                let stands = here.as_object().is_some_and(|o| {
-                    o.keys()
-                        .any(|k| kind(k) == "deco" && meshes(k) == meshes(&n))
-                });
+                let own = stand_ins(&n);
                 assert!(
-                    here.get(&n).is_some() || stands,
+                    has(&n) || !own.is_empty(),
                     "{id} {state}: object {n} of {plain} is not in {ui}"
                 );
-                let own_clip = |entry: &Value| {
-                    let file = entry["clip"].as_str().unwrap_or_default();
-                    file.rsplit('/')
-                        .next()
-                        .unwrap_or_default()
-                        .replace("_ui_", "_")
-                };
-                let twice = here.get(&n).is_some_and(|entry| {
-                    here.as_object().unwrap().iter().any(|(k, own)| {
-                        kind(k) == "deco"
-                            && meshes(k) == meshes(&n)
-                            && own_clip(own) == own_clip(entry)
-                    })
-                });
-                assert!(!twice, "{id} {state}: object {n} is in {ui} twice");
-                if let Some(entry) = here.get(&n) {
+                if has(&n) {
                     brought += 1;
+                    // Beside a prop of its meshes only as another widget: each with a
+                    // clip of its own, and not the same one.
+                    for k in &own {
+                        let (a, b) = (own_clip(&n), own_clip(k));
+                        assert!(
+                            a.is_some() && b.is_some() && a != b,
+                            "{id} {state}: object {n} is in {ui} beside prop {k}, which is it"
+                        );
+                    }
                     assert_eq!(
-                        &deco["states"][state][&n], entry,
+                        deco["states"][state][&n], here[&n],
                         "{id} {state}: object {n} is not read by state"
+                    );
+                } else {
+                    stood += 1;
+                    assert!(
+                        own.iter().any(|k| deco["states"][state].get(k).is_some()),
+                        "{id} {state}: no prop that is object {n} is in the state"
                     );
                 }
             }
+            // What rides on an object rides on it here, or on a prop that is it where
+            // the object is not brought out.
+            let rides = |ours: &Value, theirs: &Value, what: &str| {
+                let (Some(on), Some(was)) = (ours["on"].as_u64(), theirs["on"].as_u64()) else {
+                    assert_eq!(ours["on"], theirs["on"], "{id} {state}: {what} of {ui}");
+                    return false;
+                };
+                let (on, was) = (on.to_string(), was.to_string());
+                assert!(
+                    has(&on) && deco["states"][state].get(&on).is_some(),
+                    "{id} {state}: {what} rides on {on}, which {ui} or the state lacks"
+                );
+                if on == was {
+                    return false;
+                }
+                assert!(
+                    !has(&was) && stand_ins(&was).contains(&on),
+                    "{id} {state}: {what} rides on {on}, not on {was} or a prop that is it"
+                );
+                true
+            };
+            let apart_from = |entry: &Value, keys: &[&str]| {
+                let mut entry = entry.as_object().cloned().unwrap_or_default();
+                for key in keys {
+                    entry.remove(*key);
+                }
+                entry
+            };
             let (ours, theirs) = (effects(ui), effects(&plain));
             assert_eq!(ours.len(), theirs.len(), "{id} {state}: effects of {ui}");
             for (ours, theirs) in ours.iter().zip(&theirs) {
-                assert_eq!(ours["effect"], theirs["effect"], "{id} {state}: {ui}");
-                assert_eq!(ours["plays"], theirs["plays"], "{id} {state}: {ui}");
+                // When it plays is the clip's own affair: the two may differ in length.
+                assert_eq!(
+                    apart_from(ours, &["on", "plays"]),
+                    apart_from(theirs, &["on", "plays"]),
+                    "{id} {state}: an effect of {ui}"
+                );
+                riding += usize::from(rides(ours, theirs, "an effect"));
             }
-            let (ours_tints, theirs_tints) = (tints(ui), tints(&plain));
-            assert_eq!(
-                ours_tints.len(),
-                theirs_tints.len(),
-                "{id} {state}: tints of {ui}"
-            );
-            tinted += ours_tints.len();
-            for effect in ours.iter().chain(&ours_tints) {
-                let Some(on) = effect["on"].as_u64() else {
-                    continue;
-                };
-                let on = on.to_string();
-                assert!(
-                    here.get(&on).is_some(),
-                    "{id} {state}: an effect rides on {on}, which is not in {ui}"
+            let (ours, theirs) = (tints(ui), tints(&plain));
+            assert_eq!(ours.len(), theirs.len(), "{id} {state}: tints of {ui}");
+            for (ours, theirs) in ours.iter().zip(&theirs) {
+                assert_eq!(
+                    apart_from(ours, &["on", "plays"]),
+                    apart_from(theirs, &["on", "plays"]),
+                    "{id} {state}: a tint of {ui}"
                 );
-                assert!(
-                    deco["states"][state].get(&on).is_some(),
-                    "{id} {state}: an effect rides on {on}, which the state does not show"
-                );
-                if kind(&on) == "deco" {
-                    riding += 1;
-                }
+                rides(ours, theirs, "a tint");
+                tinted += 1;
             }
         }
     }
@@ -589,8 +620,8 @@ fn exported_menu_clips_carry_their_performs() {
         "{states} menu states play a clip with a perform"
     );
     assert!(
-        brought > 0 && riding > 0 && tinted > 0,
-        "{brought} brought, {riding} riding, {tinted} tinted"
+        brought > 0 && stood > 0 && riding > 0 && tinted > 0,
+        "{brought} brought, {stood} stood for, {riding} riding, {tinted} tinted"
     );
 }
 

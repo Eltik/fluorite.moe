@@ -197,7 +197,16 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			...document.documentElement.dataset,
 		}));
 		if (shot.studioShot !== "ready") {
-			throw new Error("ours: the Studio could not load the clip for the shot");
+			throw new Error(
+				o.moment
+					? `ours: the Studio could not play the menu moment ${o.moment} for the shot (the menu may not have it)`
+					: "ours: the Studio could not load the clip for the shot",
+			);
+		}
+		if (o.moment && shot.studioShotMoment !== o.moment) {
+			throw new Error(
+				`ours: asked for the menu moment ${o.moment}, the Studio played ${shot.studioShotMoment || "none"}`,
+			);
 		}
 		if (shot.studioShotProps && shot.studioShotProps !== "ready") {
 			throw new Error(
@@ -234,7 +243,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			time: o.time,
 			landed: null,
 			clip: shot.studioShotClip || null,
-			moment: o.moment,
+			moment: shot.studioShotMoment || null,
 			camera,
 			tweak: o.tweak,
 			model: o.model,

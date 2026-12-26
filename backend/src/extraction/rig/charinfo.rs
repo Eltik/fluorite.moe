@@ -1712,10 +1712,14 @@ struct OwnProps {
     in_clip: HashMap<String, Vec<(usize, Option<String>)>>,
     /// The node names of each, by its number.
     nodes: HashMap<usize, BTreeSet<String>>,
+    /// Clip file → the props that do something in some of the menu states that play it
+    /// and not in others: none of them stands for a perform's object, since what rides
+    /// on an object is written by clip and would ride on a prop one state hides.
+    uneven: HashMap<String, Vec<usize>>,
 }
 
 impl OwnProps {
-    fn of(props: &Props) -> Self {
+    fn of(props: &Props, menu_states: &BTreeMap<String, String>) -> Self {
         let number = |name: &str| name.strip_suffix(".glb")?.parse::<usize>().ok();
         let named = |list: &'static str| -> HashMap<usize, BTreeSet<String>> {
             props
@@ -1726,25 +1730,47 @@ impl OwnProps {
         };
         let (meshes, nodes) = (named("meshes"), named("nodes"));
         let mut in_clip: HashMap<String, Vec<(usize, Option<String>)>> = HashMap::new();
-        let table = props.index.get("clips").and_then(Value::as_object);
-        for (file, per_item) in table.into_iter().flatten() {
-            let mut here: Vec<(usize, Option<String>)> = per_item
-                .as_object()
+        let mut uneven: HashMap<String, Vec<usize>> = HashMap::new();
+        let numbers = |per_item: Option<&Value>| -> BTreeSet<usize> {
+            per_item
+                .and_then(Value::as_object)
                 .into_iter()
                 .flat_map(Map::keys)
                 .filter_map(|n| n.parse::<usize>().ok())
+                .collect()
+        };
+        // The menu reads a prop by state, a clip on its own by clip: a prop is in a clip
+        // when it is in both, in every state that plays the clip.
+        let mut files: BTreeSet<&String> = menu_states.values().collect();
+        let by_clip = props.index.get("clips").and_then(Value::as_object);
+        files.extend(by_clip.into_iter().flat_map(Map::keys));
+        for file in files {
+            let mut views = vec![numbers(by_clip.and_then(|table| table.get(file)))];
+            for (state, _) in menu_states.iter().filter(|(_, played)| *played == file) {
+                let per_item = props.index.get("states").and_then(|table| table.get(state));
+                views.push(numbers(per_item));
+            }
+            let some: BTreeSet<usize> = views.iter().flatten().copied().collect();
+            let (every, part): (Vec<usize>, Vec<usize>) = some
+                .into_iter()
+                .partition(|n| views.iter().all(|view| view.contains(n)));
+            let here = every
+                .into_iter()
                 .map(|n| {
                     let own = props.clips.iter().find(|c| c.n == n);
                     (n, own.and_then(|c| c.by_menu_clip.get(file).cloned()))
                 })
                 .collect();
-            here.sort();
             in_clip.insert(file.clone(), here);
+            if !part.is_empty() {
+                uneven.insert(file.clone(), part);
+            }
         }
         Self {
             meshes,
             in_clip,
             nodes,
+            uneven,
         }
     }
 
@@ -2179,7 +2205,7 @@ fn attachments(
         return;
     };
     let name = name.as_str();
-    let own_props = OwnProps::of(props);
+    let own_props = OwnProps::of(props, menu_states);
     let mut stand_ins: HashMap<(usize, String), usize> = HashMap::new();
     let mut by_prefab: BTreeMap<String, AttachedProp> = BTreeMap::new();
     let mut next = arr(&props.index, "items").len() + 1;
@@ -2420,13 +2446,36 @@ fn attachments(
                         let key = (prop.n, file.clone());
                         let own = stand_ins.get(&key).copied().or_else(|| {
                             let taken = taken.entry(file.clone()).or_default();
+                            taken.extend(
+                                stand_ins
+                                    .iter()
+                                    .filter(|((n, at), _)| *n != prop.n && *at == file)
+                                    .map(|(_, own)| *own),
+                            );
                             own_props.stand_in(&file, &prop.meshes, moves.as_deref(), taken)
                         });
                         if let Some(own) = own {
                             taken.entry(file.clone()).or_default().insert(own);
                             stand_ins.insert(key, own);
+                            // An earlier perform of the clip may have brought it out.
+                            if let Some(per_item) = per_clip.get_mut(&file) {
+                                per_item.remove(&prop.n.to_string());
+                            }
                             clips_of.entry(att.index).or_default().insert(file);
                             continue;
+                        }
+                        let alike = own_props.uneven.get(&file).is_some_and(|part| {
+                            part.iter()
+                                .any(|n| own_props.meshes.get(n) == Some(&prop.meshes))
+                        });
+                        if alike && !prop.meshes.is_empty() {
+                            warn_once(
+                                warnings,
+                                format!(
+                                    "attachment {}: the model's own prop of its meshes is in some of the menu states that play {file} and not in others, both are shown where it is",
+                                    att.prefab
+                                ),
+                            );
                         }
                         if let Some(source) = source
                             && !prop.own.sources.contains(&source)
@@ -2571,7 +2620,10 @@ fn attachments(
                             let hangs = entry.get("mount").and_then(Value::as_str);
                             if let Some(node) = hangs.filter(|node| !node.is_empty())
                                 && own != object
-                                && own_props.nodes.get(&own).is_some_and(|n| !n.contains(node))
+                                && own_props
+                                    .nodes
+                                    .get(&own)
+                                    .is_some_and(|n| !n.is_empty() && !n.contains(node))
                             {
                                 warn_once(
                                     warnings,
@@ -3236,6 +3288,7 @@ mod tests {
             ["Relax.SP1", "Relax.SP1b"]
         );
         assert_eq!(by_state["Relax.SP1"], entry("4"));
+        assert_eq!(by_state["Relax.SP1b"], entry("4"));
     }
 
     #[test]
@@ -3244,6 +3297,16 @@ mod tests {
         assert_eq!(names.into_iter().collect::<Vec<_>>(), ["M_a", "M_b"]);
         assert!(glb_mesh_names(b"glTF").is_empty());
         assert!(glb_mesh_names(&glb_of(&[])).is_empty());
+        let both =
+            serde_json::to_vec(&json!({"meshes": [{"name": "M"}], "nodes": [{"name": "N"}, {}]}))
+                .unwrap();
+        let mut glb = vec![0; 12];
+        glb.extend(u32::try_from(both.len()).unwrap().to_le_bytes());
+        glb.extend(b"JSON");
+        glb.extend(both);
+        let list = |name: &str| glb_names(&glb, name).into_iter().collect::<Vec<_>>();
+        assert_eq!(list("nodes"), ["N"]);
+        assert_eq!(list("meshes"), ["M"]);
     }
 
     #[test]
@@ -3271,7 +3334,7 @@ mod tests {
                 own_clip(3, ui, "A_can_other"),
             ],
         };
-        let own = OwnProps::of(&props);
+        let own = OwnProps::of(&props, &BTreeMap::new());
         let meshes = |names: &[&str]| names.iter().map(ToString::to_string).collect();
         let none = HashSet::new();
         let jelly: BTreeSet<String> = meshes(&["M_jelly"]);
@@ -3295,6 +3358,65 @@ mod tests {
             None
         );
         assert_eq!(own.stand_in(ui, &BTreeSet::new(), None, &none), None);
+        // One another object has is not taken though its clip is the object's.
+        assert_eq!(
+            own.stand_in(
+                ui,
+                &jelly,
+                Some("a_widget_x_relax_sp_01"),
+                &HashSet::from([2])
+            ),
+            None
+        );
+        // Its clip by its whole name, not by how the name begins.
+        assert_eq!(
+            own.stand_in(ui, &jelly, Some("a_widget_x_relax_sp_0"), &none),
+            None
+        );
+        assert_eq!(
+            own.stand_in(ui, &jelly, Some("A_widget_x_ui_relax_sp_01"), &none),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn a_prop_stands_in_only_where_every_menu_state_of_the_clip_has_it() {
+        let ui = "a_actor_x_ui_relax_sp_01.glb";
+        let props = |states: Value| Props {
+            index: json!({"clips": {ui: {"1": {"visible": {}}}}, "states": states}),
+            glbs: vec![
+                ("1.glb".into(), glb_of(&["M_jelly"])),
+                ("2.glb".into(), glb_of(&["M_jelly"])),
+            ],
+            clips: Vec::new(),
+        };
+        let menu = BTreeMap::from([
+            ("Relax.SP1".to_string(), ui.to_string()),
+            ("Relax.Again".to_string(), ui.to_string()),
+        ]);
+        let jelly: BTreeSet<String> = ["M_jelly".to_string()].into();
+        let stands = |states: Value| {
+            let own = OwnProps::of(&props(states), &menu);
+            (
+                own.stand_in(ui, &jelly, None, &HashSet::new()),
+                own.uneven.get(ui).cloned().unwrap_or_default(),
+            )
+        };
+        let entry = json!({"visible": {}});
+        assert_eq!(
+            stands(json!({"Relax.SP1": {"1": entry}, "Relax.Again": {"1": entry}})),
+            (Some(1), vec![])
+        );
+        // In the clip and one state but not the other: it stands for nothing.
+        assert_eq!(stands(json!({"Relax.SP1": {"1": entry}})), (None, vec![1]));
+        // In a state alone, where the clip on its own does not have it: the same.
+        assert_eq!(
+            stands(json!({"Relax.SP1": {"1": entry, "2": entry}, "Relax.Again": {"1": entry}})),
+            (Some(1), vec![2])
+        );
+        // A clip no state plays is read by clip alone.
+        let own = OwnProps::of(&props(json!({})), &BTreeMap::new());
+        assert_eq!(own.stand_in(ui, &jelly, None, &HashSet::new()), Some(1));
     }
 
     #[test]
