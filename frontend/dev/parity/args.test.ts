@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
 	isModelRequest,
+	listedSeconds,
 	modelFilePath,
 	parseArgs,
 	type ShotState,
+	sameClip,
 	stateMismatch,
 	wrappedAround,
 } from "./args";
@@ -16,6 +18,7 @@ describe("parseArgs", () => {
 			kind: "operators",
 			clip: null,
 			moment: null,
+			theirsClip: null,
 			time: 0,
 			ours: "http://localhost:3000",
 			out: "/tmp/studio-parity",
@@ -201,6 +204,22 @@ describe("stateMismatch", () => {
 		expect(stateMismatch(shot(), null)).toMatch(/our side/);
 	});
 
+	test("refuses a clip of ours against Warfarin's idle loop, and two different clips", () => {
+		const ours = shot({ clip: "a_actor_liino_relax_sp_01", asked: true });
+		expect(stateMismatch(shot(), ours)).toMatch(/pass --theirs-clip/);
+		expect(stateMismatch(shot({ clip: "relax_sp_01" }), ours)).toBeNull();
+		expect(stateMismatch(shot({ clip: "ui_relax_sp_01" }), ours)).toMatch(
+			/Warfarin's side was shot on ui_relax_sp_01 and ours on a_actor_liino_relax_sp_01/,
+		);
+		expect(stateMismatch(shot({ clip: "relax_sp_01" }), shot())).toMatch(
+			/ours on the idle loop/,
+		);
+		// Our idle shot names the idle clip it found: that is still the idle.
+		expect(
+			stateMismatch(shot(), shot({ clip: "a_actor_liino_ui_idle" })),
+		).toBeNull();
+	});
+
 	test("refuses sides shot at different times", () => {
 		expect(stateMismatch(shot(), shot({ time: 2, landed: 2 }))).toMatch(
 			/0s and ours at 2s/,
@@ -270,6 +289,57 @@ describe("wrappedAround", () => {
 	test("a jitter backwards inside the tolerance is not a wrap", () => {
 		expect(wrappedAround({ at: 1, total: 6 }, { at: 0.9, total: 6 })).toBe(
 			false,
+		);
+	});
+});
+
+describe("Warfarin's clips", () => {
+	test("are ours by the whole name after the character's", () => {
+		expect(sameClip("a_actor_liino_relax_sp_01", "relax_sp_01")).toBe(true);
+		expect(sameClip("A_actor_liino_ui_relax_sp_01", "ui_relax_sp_01")).toBe(
+			true,
+		);
+		expect(sameClip("a_actor_liino_ui_relax_sp_01", "relax_sp_01")).toBe(false);
+		expect(sameClip("a_actor_liino_relax_sp_01", "ui_relax_sp_01")).toBe(false);
+		expect(sameClip("relax_sp_01", "relax_sp_01")).toBe(false);
+	});
+
+	test("show their length in the list", () => {
+		expect(listedSeconds("ui_relax_sp_01 13.7 MB · 17.2 s")).toBe(17.2);
+		expect(listedSeconds("relax_loop 0.3 MB · 4 s")).toBe(4);
+		expect(listedSeconds("Overview 13.9 MB")).toBeNull();
+	});
+
+	test("are asked for with our copy of the clip", () => {
+		const o = parseArgs([
+			"--clip",
+			"a_actor_liino_relax_sp_01",
+			"--theirs-clip",
+			"relax_sp_01",
+			"--t",
+			"5",
+		]);
+		expect(o.theirsClip).toBe("relax_sp_01");
+		expect(
+			parseArgs(["capture", "--only", "theirs", "--theirs-clip", "relax_sp_01"])
+				.theirsClip,
+		).toBe("relax_sp_01");
+		expect(() => parseArgs(["--theirs-clip", "relax_sp_01"])).toThrow(
+			/needs --clip/,
+		);
+		expect(() =>
+			parseArgs([
+				"--clip",
+				"a_actor_liino_ui_relax_sp_01",
+				"--theirs-clip",
+				"relax_sp_01",
+			]),
+		).toThrow(/needs --clip/);
+		expect(() =>
+			parseArgs(["capture", "--only", "ours", "--theirs-clip", "relax_sp_01"]),
+		).toThrow(/no meaning/);
+		expect(() => parseArgs(["--theirs-clip", "Relax SP"])).toThrow(
+			/animation list names it/,
 		);
 	});
 });

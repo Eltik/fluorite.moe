@@ -47,6 +47,7 @@ import { chromium, type Page } from "playwright-core";
 import { PNG } from "pngjs";
 import {
 	isModelRequest,
+	listedSeconds,
 	modelFilePath,
 	type Options,
 	parseArgs,
@@ -243,6 +244,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			time: o.time,
 			landed: null,
 			clip: shot.studioShotClip || null,
+			asked: o.clip !== null,
 			moment: shot.studioShotMoment || null,
 			camera,
 			tweak: o.tweak,
@@ -328,6 +330,57 @@ async function seek(
 	return landed;
 }
 
+/**
+ * Plays the clip Warfarin's full animation list names `clip` and returns
+ * its length as the transport bar shows it.
+ */
+async function playTheirClip(page: Page, clip: string): Promise<number> {
+	await page.getByRole("button", { name: "Animations", exact: true }).click();
+	await page.getByText("All animations", { exact: true }).click();
+	await page.getByPlaceholder("Search animations...").fill(clip);
+	await page.waitForTimeout(1200);
+	// The search matches parts of names: `relax_sp_01` finds its `ui_` copy too.
+	const labels = await page.evaluate(() =>
+		[...document.querySelectorAll("button")].map((b) =>
+			(b.textContent ?? "").trim(),
+		),
+	);
+	const label = labels.find((text) => text.split(/\s+/)[0] === clip);
+	if (!label) {
+		throw new Error(
+			`Warfarin: no animation named ${clip} in its list (found: ${labels.filter((t) => t.includes(clip)).join(", ") || "none"})`,
+		);
+	}
+	const listed = listedSeconds(label);
+	await page.getByRole("button", { name: label, exact: true }).first().click();
+	// The clip is fetched before it plays; until then the bar shows the last one.
+	const deadline = Date.now() + 120_000;
+	let total: number | null = null;
+	let moved = 0;
+	let last: number | null = null;
+	while (Date.now() < deadline) {
+		await page.waitForTimeout(250);
+		const read = await transportTimes(page);
+		if (!read || read.total === 0) continue;
+		// The list rounds a length up where the bar cuts it off (17.2 s, 0:17.1).
+		const fits = listed === null || Math.abs(read.total - listed) <= 0.15;
+		if (!fits) continue;
+		if (last !== null && read.at !== last) moved++;
+		last = read.at;
+		if (moved >= 2) {
+			total = read.total;
+			break;
+		}
+	}
+	if (total === null) {
+		throw new Error(
+			`Warfarin: ${clip} did not start playing within two minutes`,
+		);
+	}
+	await page.getByRole("button", { name: "Animations", exact: true }).click();
+	return total;
+}
+
 async function captureTheirs(page: Page, o: Options): Promise<void> {
 	await page.goto(`https://studio.warfarin.wiki/char?id=${o.id}`);
 	// Welcome and changelog notices, one after the other, when there are any.
@@ -359,14 +412,16 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 		before = read;
 	}
 	const idle = wraps >= IDLE_WRAPS;
-	if (!idle) {
+	if (o.theirsClip) {
+		now = { at: 0, total: await playTheirClip(page, o.theirsClip) };
+	} else if (!idle) {
 		throw new Error(
 			`Warfarin: no clip looped twice within three minutes (last seen ${now.at}s of ${now.total}s): the idle may be longer than that, or the page is paused`,
 		);
 	}
 	if (o.time > now.total + TIME_TOLERANCE) {
 		throw new Error(
-			`Warfarin: the idle loop is ${now.total}s long, --t ${o.time} is past its end`,
+			`Warfarin: ${o.theirsClip ?? "the idle loop"} is ${now.total}s long, --t ${o.time} is past its end`,
 		);
 	}
 	await page.getByRole("button", { name: "Pause", exact: true }).click();
@@ -381,7 +436,7 @@ async function captureTheirs(page: Page, o: Options): Promise<void> {
 	writeState(o, "theirs", {
 		time: o.time,
 		landed: landed.at,
-		clip: null,
+		clip: o.theirsClip,
 		camera: null,
 		tweak: null,
 		scale: o.scale,

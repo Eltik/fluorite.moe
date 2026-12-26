@@ -13,6 +13,11 @@ export interface Options {
 	 * played as the menu plays it, where props are read by state.
 	 */
 	moment: string | null;
+	/**
+	 * The clip Warfarin's side plays in place of its idle loop, by the name
+	 * its animation list gives it (`relax_sp_01`, `ui_relax_sp_01`).
+	 */
+	theirsClip: string | null;
 	time: number;
 	ours: string;
 	out: string;
@@ -43,6 +48,7 @@ const FLAGS = [
 	"kind",
 	"clip",
 	"moment",
+	"theirs-clip",
 	"t",
 	"ours",
 	"out",
@@ -129,6 +135,7 @@ export function parseArgs(argv: string[]): Options {
 			"backdrop",
 			"clip",
 			"moment",
+			"theirs-clip",
 			"t",
 			"ours",
 			"kind",
@@ -142,6 +149,23 @@ export function parseArgs(argv: string[]): Options {
 	}
 	if (flags.has("clip") && flags.has("moment")) {
 		throw new Error("--clip and --moment name two things to play: give one");
+	}
+	const theirsClip = flags.get("theirs-clip") ?? null;
+	if (theirsClip !== null && !/^[a-z0-9_]+$/.test(theirsClip)) {
+		throw new Error(
+			"--theirs-clip takes a clip as Warfarin's animation list names it (relax_sp_01)",
+		);
+	}
+	if (theirsClip !== null && only === "ours") {
+		throw new Error("--theirs-clip has no meaning with --only ours");
+	}
+	if (theirsClip !== null && only !== "theirs") {
+		const clip = flags.get("clip");
+		if (!clip || !sameClip(clip, theirsClip)) {
+			throw new Error(
+				`--theirs-clip ${theirsClip} needs --clip to name our copy of that clip (a_actor_<name>_${theirsClip})`,
+			);
+		}
 	}
 	if (flags.get("moment") === "") {
 		throw new Error("--moment needs the id of a moment (special1, relax, …)");
@@ -157,6 +181,7 @@ export function parseArgs(argv: string[]): Options {
 		kind: flags.get("kind") ?? "operators",
 		clip: flags.get("clip") ?? null,
 		moment: flags.get("moment") ?? null,
+		theirsClip,
 		time: number("t", flags.get("t")) ?? 0,
 		ours: (flags.get("ours") ?? "http://localhost:3000").replace(/\/$/, ""),
 		out: flags.get("out") ?? "/tmp/studio-parity",
@@ -178,6 +203,8 @@ export interface ShotState {
 	clip: string | null;
 	/** The menu moment played in place of a clip; absent on older shots. */
 	moment?: string | null;
+	/** Whether the clip was asked for by name (ours), not the idle loop's. */
+	asked?: boolean;
 	camera: "game" | "fallback" | null;
 	tweak: string | null;
 	/** The local model file shot in place of the published one, if any. */
@@ -254,6 +281,22 @@ export function wrappedAround(
  * Why two sides' shots cannot be compared, or null when they can: they must
  * both exist and show the same clip time.
  */
+/**
+ * Whether our clip stem (`a_actor_liino_ui_relax_sp_01`) is the clip
+ * Warfarin lists under `theirs` (`ui_relax_sp_01`): the whole name after the
+ * character's, so the plain clip is not taken for its `ui_` copy.
+ */
+export function sameClip(ours: string, theirs: string): boolean {
+	const rest = ours.toLowerCase().match(/^a_actor_[a-z0-9]+_(.+)$/)?.[1];
+	return rest === theirs.toLowerCase();
+}
+
+/** The seconds in the length Warfarin's animation list shows (`13.7 MB · 17.2 s`). */
+export function listedSeconds(label: string): number | null {
+	const seconds = label.match(/·\s*(\d+(?:\.\d+)?)\s*s\b/)?.[1];
+	return seconds === undefined ? null : Number(seconds);
+}
+
 export function stateMismatch(
 	theirs: ShotState | null,
 	ours: ShotState | null,
@@ -262,6 +305,14 @@ export function stateMismatch(
 	if (!ours) return "there are no shots of our side: run a capture";
 	if (Math.abs(theirs.time - ours.time) > TIME_TOLERANCE) {
 		return `Warfarin's side was shot at ${theirs.time}s and ours at ${ours.time}s`;
+	}
+	const theirClip = theirs.clip ?? null;
+	// Our idle shot names the idle clip too; a clip asked for is another matter.
+	if (theirClip === null && ours.asked && !ours.moment) {
+		return `our side was shot on ${ours.clip} and Warfarin's on its idle loop: pass --theirs-clip`;
+	}
+	if (theirClip !== null && (!ours.clip || !sameClip(ours.clip, theirClip))) {
+		return `Warfarin's side was shot on ${theirClip} and ours on ${ours.clip ?? "the idle loop"}`;
 	}
 	if (ours.moment) {
 		return `our side was shot on the menu moment ${ours.moment} and Warfarin's on its idle loop`;

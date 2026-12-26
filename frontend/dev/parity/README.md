@@ -26,6 +26,7 @@ bun run parity                 # capture both sides, then diff
 | `--id` | `chr_0035_liino` | Character id, the same on both sites |
 | `--kind` | `operators` | Our Studio kind |
 | `--clip` | the menu's idle loop | Our clip stem, when another clip is wanted |
+| `--theirs-clip` | none | The clip Warfarin's side plays in place of its idle loop, as its "All animations" list names it (`relax_sp_01`, `ui_relax_sp_01`). The harness picks it there, waits until it plays, pauses and seeks to `--t`. With both sides, `--clip` must name our copy of the same clip (`a_actor_<name>_<clip>`); a diff of a clip of ours against Warfarin's idle loop is refused. |
 | `--moment` | none | A moment of our menu (`special1`, `special2`, `relax`, `reaction`, …), played as the menu plays it, where props are read by state and not by clip. With `capture --only ours`, and not beside `--clip`. A moment the menu does not have fails the capture, and a moment shot is never scored against Warfarin's idle loop |
 | `--t` | `0` | Clip time in seconds, both sides. Not always 0: see the first point under "Where it breaks" |
 | `--ours` | `http://localhost:3000` | Our frontend |
