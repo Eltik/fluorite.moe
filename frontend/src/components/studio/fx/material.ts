@@ -211,9 +211,9 @@ void main() {
 #if FX_MODE == 4
 	vec3 p = position;
 #ifdef FX_OFFSET
-	// In the mesh's own units, before the particle's size and turn: pushed
-	// after them, a strip a particle draws a hundredth as wide as the push
-	// waves nine times as far as the reference draws it.
+	// In the mesh's own units, before the particle's size and turn: the
+	// amount is set against the mesh, and a particle a hundredth its size
+	// would otherwise wave many times its own width.
 	p += pushed(vUv, normal);
 #endif
 	p *= iSize;

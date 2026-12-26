@@ -18,7 +18,7 @@ import {
 	type MaterialTextures,
 	refreshMaterial,
 } from "@/components/studio/fx/material";
-import { texturesOf } from "@/components/studio/fx/prop-material";
+import { propParams, texturesOf } from "@/components/studio/fx/prop-material";
 import {
 	type EffectDoc,
 	type EffectMaterial,
@@ -146,10 +146,41 @@ describe("a material that pushes its vertices", () => {
 		).toBeNull();
 	});
 
-	test("is not held back without the mask's switch, keyword or texture", () => {
-		const noSwitch = strip();
-		noSwitch.floats._UseVertexOffsetMask = 0;
-		expect(materialParams(noSwitch).offset?.mask).toBeNull();
+	test("with the mask's switch off the mask is built in and holds nothing back, so a clip can turn it on", () => {
+		const m = strip();
+		m.floats._UseVertexOffsetMask = 0;
+		expect(materialParams(m).offset?.mask?.power).toBe(0);
+		const material = effectMaterial(materialParams(m), textures(m), draw(6));
+		expect(material.defines).toHaveProperty("FX_OFFSET_MASK");
+		expect(material.uniforms.uOffsetMaskPower.value).toBe(0);
+		m.floats._UseVertexOffsetMask = 1;
+		refreshMaterial(material, materialParams(m), textures(m));
+		expect(material.uniforms.uOffsetMaskPower.value).toBe(4.65);
+	});
+
+	test("a prop's own direction is turned over with its mesh, a normal's push is not", () => {
+		const m = strip();
+		m.floats._OffsetSwitchDir = 0;
+		m.colors._OffsetDir = [0.04, 0.02, -0.01, 0];
+		expect(materialParams(m).offset?.dir).toEqual([0.04, 0.02, -0.01]);
+		expect(propParams(m)?.offset?.dir).toEqual([-0.04, 0.02, -0.01]);
+		expect(propParams(strip())?.offset?.alongNormal).toBe(true);
+		expect(propParams(strip({ keywords: [] }))?.offset).toBeNull();
+	});
+
+	test("only meshes are pushed: no billboard of any kind and no trail", () => {
+		const m = strip();
+		for (const mode of [0, 1, 2, 3, 5] as const) {
+			const material = effectMaterial(
+				materialParams(m),
+				textures(m),
+				draw(mode),
+			);
+			expect(material.defines).not.toHaveProperty("FX_OFFSET");
+		}
+	});
+
+	test("is not held back without the mask's keyword or texture", () => {
 		expect(
 			materialParams(strip({ keywords: ["_USE_VERTOFFSET"] })).offset?.mask,
 		).toBeNull();

@@ -486,9 +486,11 @@ function vertexOffset(m: EffectMaterial): MaterialParams["offset"] {
 	const speed = m.colors._OffsetSpeed ?? [0, 0, 0, 0];
 	const maskSpeed = m.colors._OffsetMaskSpeed ?? [0, 0, 0, 0];
 	const masked =
-		f("_UseVertexOffsetMask", 0) !== 0 &&
 		m.keywords.includes("_USE_VERTOFFSETMASK") &&
 		Boolean(m.textures._OffsetMaskTex);
+	// As with the push's own switch: off, the mask is raised to nothing and
+	// holds nothing back.
+	const maskOn = f("_UseVertexOffsetMask", 0) !== 0;
 	return {
 		alongNormal: f("_OffsetSwitchDir", 0) === OFFSET_ALONG_NORMAL,
 		dir: [dir[0], dir[1], dir[2]],
@@ -497,7 +499,7 @@ function vertexOffset(m: EffectMaterial): MaterialParams["offset"] {
 		speed: [speed[0], speed[1]],
 		mask: masked
 			? {
-					power: f("_OffsetMaskPower", 1),
+					power: maskOn ? f("_OffsetMaskPower", 1) : 0,
 					speed: [maskSpeed[0], maskSpeed[1]],
 				}
 			: null,

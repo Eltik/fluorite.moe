@@ -179,8 +179,20 @@ export function legacyParams(m: EffectMaterial): MaterialParams {
 export function propParams(m: EffectMaterial): MaterialParams | null {
 	// No clip moves a prop's dissolve, and cut at the progress its material
 	// rests at, a mesh loses most of what reference renders show of it.
-	if (m.shader === EFFECT_SHADER)
-		return { ...materialParams(m), dissolve: null };
+	if (m.shader === EFFECT_SHADER) {
+		const params = materialParams(m);
+		// A prop's mesh is written with X turned over, normals and all; the
+		// material's own direction is still the game's.
+		const offset = params.offset && {
+			...params.offset,
+			dir: [
+				-params.offset.dir[0],
+				params.offset.dir[1],
+				params.offset.dir[2],
+			] as [number, number, number],
+		};
+		return { ...params, dissolve: null, offset };
+	}
 	if (m.shader === LEGACY_EFFECT_SHADER) return legacyParams(m);
 	return null;
 }

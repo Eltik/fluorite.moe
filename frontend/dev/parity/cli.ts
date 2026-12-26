@@ -407,9 +407,11 @@ async function playTheirClip(
 }
 
 async function captureTheirs(page: Page, o: Options): Promise<void> {
-	// One left by an earlier run would pass for this run's, also when this
-	// run fails before it gets to its own.
+	// What an earlier run left would pass for this run's, also when this run
+	// fails before it gets to its own: its stage shot, and the state that
+	// vouches for shots this run may have half replaced.
 	rmSync(shotPath(o, "theirs", "backdrop"), { force: true });
+	rmSync(join(o.out, o.id, "theirs-state.json"), { force: true });
 	await page.goto(`https://studio.warfarin.wiki/char?id=${o.id}`);
 	// Welcome and changelog notices, one after the other, when there are any.
 	const ok = page.getByRole("button", { name: "OK", exact: true });
