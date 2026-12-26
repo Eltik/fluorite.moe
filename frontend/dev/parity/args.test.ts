@@ -15,6 +15,7 @@ describe("parseArgs", () => {
 			id: "chr_0035_liino",
 			kind: "operators",
 			clip: null,
+			moment: null,
 			time: 0,
 			ours: "http://localhost:3000",
 			out: "/tmp/studio-parity",
@@ -71,6 +72,21 @@ describe("parseArgs", () => {
 		expect(() => parseArgs(["--max-deltae", "3"])).toThrow(/unknown option/);
 		expect(() => parseArgs(["shoot"])).toThrow(/unknown argument/);
 		expect(() => parseArgs(["capture", "diff"])).toThrow(/two commands/);
+	});
+
+	test("takes a menu moment for our side alone, and not beside a clip", () => {
+		expect(
+			parseArgs(["capture", "--only", "ours", "--moment", "special1"]).moment,
+		).toBe("special1");
+		expect(() => parseArgs(["capture", "--moment", "special1"])).toThrow(
+			/--only ours/,
+		);
+		expect(() =>
+			parseArgs(["--only", "ours", "--moment", "special1", "--clip", "a"]),
+		).toThrow(/give one/);
+		expect(() => parseArgs(["diff", "--moment", "special1"])).toThrow(
+			/no meaning for diff/,
+		);
 	});
 
 	test("rejects a missing value, even when another option follows", () => {

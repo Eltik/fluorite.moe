@@ -8,6 +8,11 @@ export interface Options {
 	kind: string;
 	/** Our clip stem; null plays the menu's idle loop. */
 	clip: string | null;
+	/**
+	 * A moment of our character menu (`special1`, `relax`, …): its state is
+	 * played as the menu plays it, where props are read by state.
+	 */
+	moment: string | null;
 	time: number;
 	ours: string;
 	out: string;
@@ -37,6 +42,7 @@ const FLAGS = [
 	"id",
 	"kind",
 	"clip",
+	"moment",
 	"t",
 	"ours",
 	"out",
@@ -122,6 +128,7 @@ export function parseArgs(argv: string[]): Options {
 			"scale",
 			"backdrop",
 			"clip",
+			"moment",
 			"t",
 			"ours",
 			"kind",
@@ -133,11 +140,20 @@ export function parseArgs(argv: string[]): Options {
 			}
 		}
 	}
+	if (flags.has("clip") && flags.has("moment")) {
+		throw new Error("--clip and --moment name two things to play: give one");
+	}
+	if (flags.has("moment") && only !== "ours") {
+		throw new Error(
+			"--moment plays a moment of our menu: it needs --only ours, Warfarin is shot on its idle loop",
+		);
+	}
 	return {
 		command: resolved,
 		id: flags.get("id") ?? "chr_0035_liino",
 		kind: flags.get("kind") ?? "operators",
 		clip: flags.get("clip") ?? null,
+		moment: flags.get("moment") ?? null,
 		time: number("t", flags.get("t")) ?? 0,
 		ours: (flags.get("ours") ?? "http://localhost:3000").replace(/\/$/, ""),
 		out: flags.get("out") ?? "/tmp/studio-parity",
@@ -157,6 +173,8 @@ export interface ShotState {
 	/** The clip time the page reported after seeking, when it shows one. */
 	landed: number | null;
 	clip: string | null;
+	/** The menu moment played in place of a clip; absent on older shots. */
+	moment?: string | null;
 	camera: "game" | "fallback" | null;
 	tweak: string | null;
 	/** The local model file shot in place of the published one, if any. */

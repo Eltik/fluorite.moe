@@ -12,6 +12,8 @@ const StudioApp = React.lazy(loadStudio);
 const parseSearch = searchParams({
 	bg: str(32),
 	clip: str(200),
+	// A menu moment to open on instead of a clip (`special1`, `relax`, …).
+	moment: str(40),
 	// Still frame for the parity harness: pause the clip at this many seconds, hide the
 	// interface and use the game's own camera.
 	shot: str(16),

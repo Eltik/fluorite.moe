@@ -517,7 +517,10 @@ function Studio(): React.ReactElement {
 				: idle
 					? clipStem(idle)
 					: undefined;
-		if (wanted && animation.entry(wanted)) {
+		const moment = search.clip ? undefined : search.moment;
+		if (moment && animation.menu) {
+			void animation.selectMoment(moment).then(settle);
+		} else if (wanted && animation.entry(wanted)) {
 			void animation.select(wanted).then((ok) => {
 				if (!ok && animation.state.failed === wanted) reportClipFailure(wanted);
 				settle(ok);

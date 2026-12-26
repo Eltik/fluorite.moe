@@ -9,6 +9,8 @@
  *
  * Options: --id chr_0035_liino  --kind operators  --t 0
  *          --clip <stem>       our clip, when it is not the menu's idle loop
+ *          --moment <id>       a moment of our menu (special1, relax, …), played
+ *                              as the menu plays it; with --only ours
  *          --files <dir>       a local models folder: files in it replace the
  *                              published ones of the same path on our page
  *          --ours http://localhost:3000  --out /tmp/studio-parity
@@ -182,6 +184,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 						: pass,
 		});
 		if (o.clip) query.set("clip", o.clip);
+		if (o.moment) query.set("moment", o.moment);
 		if (pass === "parts") {
 			await page.evaluate(
 				(key) => localStorage.setItem(key, '{"surface":"material"}'),
@@ -231,6 +234,7 @@ async function captureOurs(page: Page, o: Options): Promise<void> {
 			time: o.time,
 			landed: null,
 			clip: shot.studioShotClip || null,
+			moment: o.moment,
 			camera,
 			tweak: o.tweak,
 			model: o.model,

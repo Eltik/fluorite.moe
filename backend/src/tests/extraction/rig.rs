@@ -442,6 +442,114 @@ fn exported_performs_follow_their_clips_events() {
     assert!(riders > 0);
 }
 
+/// In an export, the menu's copy of a clip (`…_ui_…`) carries what a perform shows over
+/// the plain one: each effect, on the perform's own object or on the menu model's prop
+/// that is that object there, and each object that has no such prop. A menu state reads
+/// its props by state, so the state holds the same. Before this the menu played 13 such
+/// states of 7 operators with nothing.
+///
+/// `RIG_FIXTURE_MODELS=<models dir> cargo test --features acl -- --ignored exported_menu_clips`
+#[test]
+#[ignore = "needs an export (endfield-models clips, then charinfo) in RIG_FIXTURE_MODELS"]
+fn exported_menu_clips_carry_their_performs() {
+    use serde_json::Value;
+    let Ok(models) = std::env::var("RIG_FIXTURE_MODELS") else {
+        eprintln!("RIG_FIXTURE_MODELS not set");
+        return;
+    };
+    let models = std::path::PathBuf::from(models);
+    let read = |path: std::path::PathBuf| -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    };
+    let (mut states, mut riding, mut brought) = (0, 0, 0);
+    for dir in std::fs::read_dir(models.join("charinfo/deco")).unwrap() {
+        let dir = dir.unwrap().path();
+        let id = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let (Some(deco), Some(menu)) = (
+            read(dir.join("index.json")),
+            read(models.join(format!("clips/operator/{id}/menu.json"))),
+        ) else {
+            continue;
+        };
+        let kind = |n: &str| -> String {
+            deco["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["n"].as_u64().is_some_and(|i| i.to_string() == n))
+                .unwrap_or_else(|| panic!("{id}: no item {n}"))["kind"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let brings = |file: &str| -> Vec<String> {
+            deco["clips"][file]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(n, _)| kind(n) == "attachment")
+                .map(|(n, _)| n.clone())
+                .collect()
+        };
+        let effects = |file: &str| deco["fx"][file].as_array().cloned().unwrap_or_default();
+        for (state, at) in menu["states"].as_object().unwrap() {
+            let Some(ui) = at["clip"].as_str().filter(|c| c.contains("_ui_")) else {
+                continue;
+            };
+            let plain = ui.replacen("_ui_", "_", 1);
+            if brings(&plain).is_empty() && effects(&plain).is_empty() {
+                continue;
+            }
+            states += 1;
+            let here = &deco["clips"][ui];
+            for n in brings(&plain) {
+                // The object itself, or a prop of the model's own in its place.
+                let stands = here
+                    .as_object()
+                    .is_some_and(|o| o.keys().any(|k| kind(k) == "deco"));
+                assert!(
+                    here.get(&n).is_some() || stands,
+                    "{id} {state}: object {n} of {plain} is not in {ui}"
+                );
+                if let Some(entry) = here.get(&n) {
+                    brought += 1;
+                    assert_eq!(
+                        &deco["states"][state][&n], entry,
+                        "{id} {state}: object {n} is not read by state"
+                    );
+                }
+            }
+            let (ours, theirs) = (effects(ui), effects(&plain));
+            assert_eq!(ours.len(), theirs.len(), "{id} {state}: effects of {ui}");
+            for effect in &ours {
+                let Some(on) = effect["on"].as_u64() else {
+                    continue;
+                };
+                let on = on.to_string();
+                assert!(
+                    here.get(&on).is_some(),
+                    "{id} {state}: an effect rides on {on}, which is not in {ui}"
+                );
+                assert!(
+                    deco["states"][state].get(&on).is_some(),
+                    "{id} {state}: an effect rides on {on}, which the state does not show"
+                );
+                if kind(&on) == "deco" {
+                    riding += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        states >= 40,
+        "{states} menu states play a clip with a perform"
+    );
+    assert!(
+        brought > 0 && riding > 0,
+        "{brought} brought, {riding} riding"
+    );
+}
+
 /// Checks that every mesh of every exported effect says how its indices split between
 /// materials, and that the sizes add up to the indices it has: the player draws one
 /// material only where a mesh does not say.

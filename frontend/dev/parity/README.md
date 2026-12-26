@@ -26,6 +26,7 @@ bun run parity                 # capture both sides, then diff
 | `--id` | `chr_0035_liino` | Character id, the same on both sites |
 | `--kind` | `operators` | Our Studio kind |
 | `--clip` | the menu's idle loop | Our clip stem, when another clip is wanted |
+| `--moment` | none | A moment of our menu (`special1`, `special2`, `relax`, `reaction`, …), played as the menu plays it, where props are read by state and not by clip. With `--only ours`, and not beside `--clip` |
 | `--t` | `0` | Clip time in seconds, both sides. Not always 0: see the first point under "Where it breaks" |
 | `--ours` | `http://localhost:3000` | Our frontend |
 | `--out` | `/tmp/studio-parity` | Output folder |

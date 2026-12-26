@@ -38,6 +38,8 @@ export interface StudioSearch {
 	bg?: string;
 	/** Animation clip name to select once the model is loaded. */
 	clip?: string;
+	/** Menu moment to open on when no clip is named. */
+	moment?: string;
 	/** Clip time in seconds for a still frame from the game's camera, interface hidden. */
 	shot?: string;
 	/** Dev builds only: load this rigged GLB URL instead of the catalog model. */
