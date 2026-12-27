@@ -66,7 +66,8 @@ pub const EMISSION_NAMES: &[&str] = &["_EmissionMap", "_EmissiveMap", "_Emissive
 
 /// Data maps the game's NPR character shaders (`HGRP/CharacterNPR*`) sample, embedded by
 /// default: ramps, the P (metal/gloss) map, outline and SDF masks, the skin shadow LUT,
-/// fur dye and UV2 colour masks, parallax.
+/// fur dye and UV2 colour masks, parallax, the face emotion atlas, the hairline mask and
+/// split normal of hair, and the eye matcap.
 pub const NPR_DATA_SLOTS: &[&str] = &[
     "_DiffRampMap",
     "_SpecRampMap",
@@ -79,13 +80,20 @@ pub const NPR_DATA_SLOTS: &[&str] = &[
     "_ExtraAlphaMask",
     "_FurDyeMap",
     "_ParallaxTex",
+    "_EmotionMap",
+    "_LineMap",
+    "_SplitNormalMap",
+    "_MatcapTex",
+    "_SilkStockingsMask",
+    "_StrokeMap",
+    "_ClearCoatMask",
 ];
 
 /// Slots sampled at exact texels (ramp rows, the 2D-unwrapped 3D LUT).
 pub const RAMP_SLOTS: &[&str] = &["_DiffRampMap", "_SpecRampMap", "_ShadowLutTex"];
 
 /// Extras texture slots holding colour (sRGB) data; every other slot is linear data.
-pub const SRGB_DATA_SLOTS: &[&str] = &["_FurDyeMap", "_ParallaxTex"];
+pub const SRGB_DATA_SLOTS: &[&str] = &["_FurDyeMap", "_ParallaxTex", "_EmotionMap", "_MatcapTex"];
 
 /// Whether a texture slot holds sRGB colour (albedo, emission, dye) rather than linear data.
 #[must_use]
@@ -539,7 +547,7 @@ fn fallback_material(exp: &mut Exporter, name_hint: &str) -> Value {
     json!({"name": format!("fallback_{base}"), "pbrMetallicRoughness": pbr, "extras": {"fallback": true}})
 }
 
-fn shader_name(exp: &mut Exporter, shader: ObjRef) -> Option<String> {
+pub(crate) fn shader_name(exp: &mut Exporter, shader: ObjRef) -> Option<String> {
     if let Some(name) = exp.shader_cache.get(&shader) {
         return Some(name.clone());
     }
@@ -559,6 +567,25 @@ fn shader_name(exp: &mut Exporter, shader: ObjRef) -> Option<String> {
         })?;
     exp.shader_cache.insert(shader, name.clone());
     Some(name)
+}
+
+/// Whether a texture slot points at a texture at all (a null pointer has path id 0).
+fn assigned(env: &Value) -> bool {
+    env.pointer("/m_Texture/m_PathID")
+        .and_then(Value::as_i64)
+        .is_some_and(|id| id != 0)
+}
+
+/// Whether a material glows: the `_EMISSION` keyword with a colour that is not black.
+///
+/// The shader does not decide it. With the map left out of NPR materials, the lit parts
+/// measured 19 to 47 dE from warfarin's (Camille's halo, Lastrite's and Whiten's lamps);
+/// with it they measure 13 to 19.
+fn emits(keywords: &Value, color: [f32; 4]) -> bool {
+    keywords
+        .as_array()
+        .is_some_and(|k| k.iter().any(|k| k.as_str() == Some("_EMISSION")))
+        && color[..3].iter().any(|c| *c > 0.0)
 }
 
 fn build_material(exp: &mut Exporter, mref: ObjRef) -> Option<Value> {
@@ -584,14 +611,7 @@ fn build_material(exp: &mut Exporter, mref: ObjRef) -> Option<Value> {
     let npr = shader.as_deref().is_some_and(is_npr_shader);
     let all_textures = exp_all_textures(exp);
     let emission_color = color(props.pointer("/m_Colors/_EmissionColor")).unwrap_or([0.0; 4]);
-    // NPR characters: warfarin embeds no emission map for any of their 47 `_UseEmission`
-    // materials, so the Studio would glow where theirs does not. Mirror that unless every
-    // texture is asked for.
-    let emission_on = keywords
-        .as_array()
-        .is_some_and(|k| k.iter().any(|k| k.as_str() == Some("_EMISSION")))
-        && emission_color[..3].iter().any(|c| *c > 0.0)
-        && (!npr || all_textures);
+    let emission_on = emits(&keywords, emission_color);
     let mut tex_extras = Map::new();
     let mut bound: HashMap<TextureRole, (usize, u64)> = HashMap::new();
     let envs: Vec<(String, Value)> = props
@@ -601,6 +621,11 @@ fn build_material(exp: &mut Exporter, mref: ObjRef) -> Option<Value> {
         .unwrap_or_default();
     for (env_name, env) in &envs {
         let Some(tref) = exp.resolve(mref.file, env.get("m_Texture")) else {
+            // A texture that is assigned but out of reach keeps its slot, so a reader
+            // can tell it from a slot the material leaves empty.
+            if assigned(env) {
+                tex_extras.insert(env_name.clone(), json!({ "texture": null }));
+            }
             continue;
         };
         let tex_name = exp.peek_name(tref);
@@ -1078,5 +1103,25 @@ mod tests {
             None
         );
         assert_eq!(assets.bundles_near("a/andrewhq/"), vec!["CAB-b", "CAB-c"]);
+    }
+
+    #[test]
+    fn a_material_glows_by_its_keyword_and_colour_whatever_its_shader() {
+        let on = json!(["_NORMALMAP", "_EMISSION"]);
+        assert!(emits(&on, [1.0, 0.72, 0.0, 1.0]));
+        assert!(!emits(&on, [0.0, 0.0, 0.0, 1.0]));
+        assert!(!emits(&json!(["_NORMALMAP"]), [1.0, 1.0, 1.0, 1.0]));
+        assert!(!emits(&Value::Null, [1.0, 1.0, 1.0, 1.0]));
+    }
+
+    #[test]
+    fn an_empty_slot_is_told_from_an_assigned_one() {
+        assert!(assigned(
+            &json!({ "m_Texture": { "m_FileID": 3, "m_PathID": 77 } })
+        ));
+        assert!(!assigned(
+            &json!({ "m_Texture": { "m_FileID": 0, "m_PathID": 0 } })
+        ));
+        assert!(!assigned(&json!({})));
     }
 }

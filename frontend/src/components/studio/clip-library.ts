@@ -57,7 +57,7 @@ function disposeScene(root: Object3D): void {
 	});
 }
 
-async function fetchClip(url: string): Promise<AnimationClip> {
+export async function fetchClip(url: string): Promise<AnimationClip> {
 	const res = await fetch(url);
 	if (!res.ok) throw new Error(`Clip failed to load (${res.status})`);
 	const buf = await res.arrayBuffer();

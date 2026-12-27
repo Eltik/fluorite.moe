@@ -8,6 +8,7 @@ import {
 	defaultClip,
 	featuredGroups,
 	filterClips,
+	groundTravel,
 	groupBySource,
 	holdAtRest,
 	parseClipIndex,
@@ -349,6 +350,20 @@ describe("root placement", () => {
 		expect(held[1]).toBe(0);
 		expect(held[4]).toBeCloseTo(0.2);
 		expect([held[0], held[2], held[3], held[5]]).toEqual([0, 0, 0, 0]);
+	});
+
+	test("ground travel is how far the root has come from its first key, height left out", () => {
+		const times = [0, 1, 3];
+		const values = [5, 0, 31, 5, 2, 33, 9, 0, 33];
+		expect(groundTravel(times, values, 0)).toEqual([0, 0, 0]);
+		expect(groundTravel(times, values, 0.5)).toEqual([0, 0, 1]);
+		expect(groundTravel(times, values, 1)).toEqual([0, 0, 2]);
+		expect(groundTravel(times, values, 2)).toEqual([2, 0, 2]);
+		// Held before the first key and after the last.
+		expect(groundTravel(times, values, -1)).toEqual([0, 0, 0]);
+		expect(groundTravel(times, values, 99)).toEqual([4, 0, 2]);
+		expect(groundTravel([0], [1, 2, 3], 5)).toEqual([0, 0, 0]);
+		expect(groundTravel([], [], 5)).toEqual([0, 0, 0]);
 	});
 
 	test("root motion travels by the clip's delta from rest", () => {

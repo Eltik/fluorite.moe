@@ -28,6 +28,21 @@ export function placeholderTexture(): DataTexture {
 	return placeholder;
 }
 
+let blackPlaceholder: DataTexture | null = null;
+
+/** A 1×1 black texture: a mask that reads 0 everywhere. */
+export function blackTexture(): DataTexture {
+	if (blackPlaceholder) return blackPlaceholder;
+	blackPlaceholder = new DataTexture(
+		new Uint8Array([0, 0, 0, 255]),
+		1,
+		1,
+		RGBAFormat,
+	);
+	blackPlaceholder.needsUpdate = true;
+	return blackPlaceholder;
+}
+
 /** Keyframes `[u, r, g, b, a]` (0–255) of the common diffuse ramps: rgb is the tint, alpha the lit mask. */
 type RampKey = [number, number, number, number, number];
 

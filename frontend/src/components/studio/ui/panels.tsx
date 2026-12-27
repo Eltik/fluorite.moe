@@ -113,7 +113,7 @@ export function PartsPanel({
 							<span className="flex flex-col">
 								<span>Props</span>
 								<span className="text-muted-foreground text-xs">
-									Character-screen decorations, per clip
+									Decorations and held items, per clip
 								</span>
 							</span>
 							<Switch

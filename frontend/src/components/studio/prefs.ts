@@ -35,7 +35,7 @@ export type ZUpMode = "auto" | "on" | "off";
 export const DPR_CAPS = [1, 1.5, 2, 3] as const;
 
 /** Debug surface views drawn instead of the shaded materials. */
-export const SURFACE_IDS = ["shaded", "albedo", "uv"] as const;
+export const SURFACE_IDS = ["shaded", "albedo", "uv", "material"] as const;
 export type SurfaceId = (typeof SURFACE_IDS)[number];
 
 /** On-screen zoom buttons: touch devices only, always, or never. */
@@ -76,8 +76,10 @@ export interface StudioPrefs {
 	lightFollow: boolean;
 	/** Toon mode: soft bloom post pass. */
 	bloom: boolean;
-	/** Toon mode: the character's additional wrap / rim lights. */
+	/** Toon mode: the character's additional wrap lights. */
 	extraLights: boolean;
+	/** Toon mode: the character's rim lights (needs `extraLights`). */
+	rimLights: boolean;
 	/** Toon mode: the character shadows itself (and the floor). */
 	selfShadow: boolean;
 	dprCap: number;
@@ -122,6 +124,7 @@ export const DEFAULT_PREFS: StudioPrefs = {
 	lightFollow: true,
 	bloom: false,
 	extraLights: true,
+	rimLights: false,
 	selfShadow: true,
 	dprCap: 2,
 	zUp: "auto",
@@ -189,6 +192,7 @@ function read(): StudioPrefs {
 			lightFollow: bool(p.lightFollow, d.lightFollow),
 			bloom: bool(p.bloom, d.bloom),
 			extraLights: bool(p.extraLights, d.extraLights),
+			rimLights: bool(p.rimLights, d.rimLights),
 			selfShadow: bool(p.selfShadow, d.selfShadow),
 			dprCap:
 				typeof p.dprCap === "number" &&

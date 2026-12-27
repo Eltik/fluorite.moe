@@ -4,6 +4,7 @@
  * on demand; continuous frames only while animating, auto-rotating or
  * damping the camera.
  */
+
 import {
 	CameraControls,
 	CameraControlsImpl,
@@ -36,8 +37,13 @@ import {
 	type WebGLRenderer,
 } from "three";
 import type { AnimationController } from "@/components/studio/animation";
+import { hasProps } from "@/components/studio/charscreen";
 import { ContactShadows } from "@/components/studio/contact-shadows";
+import type { PoseSampler } from "@/components/studio/fx/effects-rig";
+import { effectCapture } from "@/components/studio/fx/material";
 import {
+	EFFECT_LAYER,
+	isHelper,
 	makeOverlay,
 	NormalsHelper,
 	selectionMaterials,
@@ -52,6 +58,11 @@ import {
 	AdditionalLights,
 	clearAdditionalLights,
 } from "@/components/studio/npr/lights";
+import {
+	compileStage,
+	LinearCanvas,
+	renderStage,
+} from "@/components/studio/npr/linear-canvas";
 import {
 	applyVolume,
 	FRONT_VIEW_FORWARD,
@@ -101,6 +112,7 @@ import {
 	STATIC_DIRECTION,
 	type Vec3,
 } from "@/lib/framing";
+import { type PropsState, type PropsStatus, propsStateFor } from "@/lib/studio";
 
 // r3f still constructs THREE.Clock, whose deprecation warning fires on every
 // canvas mount. Drop just that message; everything else passes through.
@@ -133,6 +145,13 @@ export interface StageHandle {
 	 * from the current direction and orbits around it. False if not found.
 	 */
 	focusOn: (meshId: string) => boolean;
+	/**
+	 * The game's character-screen camera exactly (position, target and lens,
+	 * without the fit to the viewport). False if the model has none.
+	 */
+	gameView: () => boolean;
+	/** Where the shown model's weapon and props stand. */
+	propsState: () => PropsState;
 	screenshot: (filename: string, transparent?: boolean) => Promise<void>;
 }
 
@@ -195,6 +214,24 @@ function RendererSettings({
 		gl.toneMappingExposure = exposure;
 		invalidate();
 	}, [gl, exposure, toon, invalidate]);
+	return null;
+}
+
+/**
+ * Clears the canvas to the page's flat colour. An effect adds its light to
+ * what is drawn behind it, which the page behind a clear canvas is not
+ * (see `fx/material.ts`).
+ */
+function PageBackdrop({ color }: { color: string | null }) {
+	const scene = useThree((s) => s.scene);
+	const invalidate = useThree((s) => s.invalidate);
+	React.useEffect(() => {
+		scene.background = color ? new Color(color) : null;
+		invalidate();
+		return () => {
+			scene.background = null;
+		};
+	}, [scene, color, invalidate]);
 	return null;
 }
 
@@ -333,6 +370,7 @@ function NprSync({
 	model,
 	follow,
 	extraLights,
+	rimLights,
 	selfShadow,
 	groundShadow,
 	stageFactor,
@@ -340,6 +378,7 @@ function NprSync({
 	model: LoadedModel | null;
 	follow: boolean;
 	extraLights: boolean;
+	rimLights: boolean;
 	selfShadow: boolean;
 	groundShadow: boolean;
 	/** Dims the additional lights (0.5 on the dark stage). */
@@ -353,9 +392,9 @@ function NprSync({
 	const lights = React.useMemo(
 		() =>
 			model && extraLights && model.lights.length
-				? new AdditionalLights(model.content, model.lights)
+				? new AdditionalLights(model.content, model.lights, rimLights)
 				: null,
-		[model, extraLights],
+		[model, extraLights, rimLights],
 	);
 	const shadow = React.useMemo(
 		() => (model?.rigged && selfShadow ? new SelfShadow(model.content) : null),
@@ -485,7 +524,9 @@ function measure(object: Group): Framing {
 	const visit = (node: Group | Mesh) => {
 		if (!node.visible) return;
 		const mesh = node as Mesh;
-		if (mesh.isMesh && mesh.geometry) {
+		// Nothing frames the view on a helper: an effect's mesh flies where it
+		// likes. What hangs under one still counts.
+		if (mesh.isMesh && mesh.geometry && !isHelper(node)) {
 			const skinned = mesh as SkinnedMesh;
 			if (skinned.isSkinnedMesh) {
 				skinned.skeleton.update();
@@ -718,6 +759,9 @@ function ModelMount({
 	const size = useThree((s) => s.size);
 	const sizeRef = React.useRef(size);
 	sizeRef.current = size;
+	React.useLayoutEffect(() => {
+		camera.layers.enable(EFFECT_LAYER);
+	}, [camera]);
 	const outer = React.useRef<Group>(null);
 	const turn = React.useRef<Group>(null);
 	const [current, setCurrent] = React.useState<LoadedModel | null>(null);
@@ -734,9 +778,18 @@ function ModelMount({
 			return;
 		}
 		let cancelled = false;
+		if (import.meta.env.DEV) {
+			// Dev-only: lets the console and the parity harness reach the model,
+			// and draw a frame after changing it (the canvas draws on demand).
+			const dev = window as unknown as {
+				__studioModel?: unknown;
+				__studioRedraw?: () => void;
+			};
+			dev.__studioModel = model.content;
+			dev.__studioRedraw = () => invalidate();
+		}
 		applyShading(model.content, lookRef.current);
-		(gl as WebGLRenderer)
-			.compileAsync(model.content, camera, scene)
+		compileStage(gl as WebGLRenderer, model.content, camera, scene)
 			.catch(() => {})
 			.finally(() => {
 				if (!cancelled) setCurrent(model);
@@ -744,7 +797,7 @@ function ModelMount({
 		return () => {
 			cancelled = true;
 		};
-	}, [model, current, gl, camera, scene]);
+	}, [model, current, gl, camera, scene, invalidate]);
 
 	React.useLayoutEffect(() => {
 		const holder = turn.current;
@@ -1277,12 +1330,14 @@ function HandleBridge({
 	background,
 	reframeRef,
 	shown,
+	propsSettled,
 }: {
 	handleRef: React.RefObject<StageHandle | null>;
 	controls: React.RefObject<CameraControls | null>;
 	background: ResolvedBackground;
 	reframeRef: React.RefObject<Reframe | null>;
 	shown: LoadedModel | null;
+	propsSettled: React.RefObject<PropsStatus>;
 }) {
 	const gl = useThree((s) => s.gl);
 	const scene = useThree((s) => s.scene);
@@ -1310,6 +1365,35 @@ function HandleBridge({
 				);
 				invalidate();
 				return ok;
+			},
+			propsState: () => propsStateFor(propsSettled.current, shown),
+			gameView: () => {
+				const c = controls.current;
+				const game = shown?.charscreen?.camera;
+				if (!c || !shown || !game) return false;
+				// The camera is authored in model space; the model sits wherever
+				// the stage centred it.
+				shown.content.updateWorldMatrix(true, false);
+				const position = new Vector3(...game.position).applyMatrix4(
+					shown.content.matrixWorld,
+				);
+				const target = new Vector3(...game.target).applyMatrix4(
+					shown.content.matrixWorld,
+				);
+				const cam = c.camera as PerspectiveCamera;
+				cam.fov = game.fov;
+				cam.updateProjectionMatrix();
+				void c.setLookAt(
+					position.x,
+					position.y,
+					position.z,
+					target.x,
+					target.y,
+					target.z,
+					false,
+				);
+				invalidate();
+				return true;
 			},
 			resetView: () => {
 				const c = controls.current;
@@ -1380,9 +1464,23 @@ function HandleBridge({
 						}
 					}
 				}
-				gl.render(scene, camera);
-				for (const mesh of hidden) mesh.visible = true;
-				if (hidden.length) invalidate();
+				const page = scene.background;
+				if (transparent) {
+					scene.background = null;
+					effectCapture.uSavedClear.value = 1;
+				}
+				try {
+					// A clear picture is drawn straight to the canvas: light an
+					// effect adds over nothing is then the light itself, which
+					// a buffer of linear numbers has no alpha to stand for.
+					if (transparent) gl.render(scene, camera);
+					else renderStage(gl as WebGLRenderer, scene, camera);
+				} finally {
+					scene.background = page;
+					effectCapture.uSavedClear.value = 0;
+					for (const mesh of hidden) mesh.visible = true;
+					if (transparent) invalidate();
+				}
 				const src = gl.domElement;
 				const out = document.createElement("canvas");
 				out.width = src.width;
@@ -1403,7 +1501,17 @@ function HandleBridge({
 				window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 			},
 		}),
-		[gl, scene, camera, controls, background, reframeRef, invalidate, shown],
+		[
+			gl,
+			scene,
+			camera,
+			controls,
+			background,
+			reframeRef,
+			invalidate,
+			shown,
+			propsSettled,
+		],
 	);
 	return null;
 }
@@ -1479,7 +1587,10 @@ function CharProps({
 	showWeapon,
 	showProps,
 	onWarnings,
+	settled,
 }: {
+	/** Kept in step with the load of this model's weapon and props. */
+	settled: React.RefObject<PropsStatus>;
 	model: LoadedModel | null;
 	controller: AnimationController | null;
 	look: ShadingLook;
@@ -1499,22 +1610,40 @@ function CharProps({
 
 	React.useEffect(() => {
 		rig.current = null;
+		settled.current = { model, state: "ready" };
 		const cs = model?.charscreen;
-		if (!model || !cs || (!cs.weapon?.glb && !cs.deco?.items.length)) return;
+		if (!model || !cs || (!cs.weapon?.glb && !hasProps(model))) return;
+		settled.current = { model, state: "loading" };
 		const r = new PropsRig(model);
 		const aborter = new AbortController();
+		const settle = (state: PropsState) => {
+			if (!aborter.signal.aborted) settled.current = { model, state };
+		};
 		void r.load(aborter.signal, lookRef.current).then(
 			() => {
 				if (aborter.signal.aborted) return;
 				r.setEnabled(enabled.current.showWeapon, enabled.current.showProps);
 				rig.current = r;
-				if (r.warnings.length) onWarnings(r.warnings);
-				(gl as WebGLRenderer)
-					.compileAsync(model.content, camera, scene)
-					.catch(() => {})
-					.finally(invalidate);
+				if (r.warnings.length) onWarnings([...r.warnings]);
+				r.onWarnings = (warnings) => {
+					if (!aborter.signal.aborted) onWarnings([...warnings]);
+				};
+				// The props show at once; the scene counts as ready when their
+				// effects are in too, so a picture taken then has them.
+				const compiled = compileStage(
+					gl as WebGLRenderer,
+					model.content,
+					camera,
+					scene,
+				).catch(() => {});
+				const effects = r.effectsLoaded.catch(() => {});
+				void effects.then(() => invalidate());
+				void Promise.all([compiled, effects]).finally(() => {
+					settle("ready");
+					invalidate();
+				});
 			},
-			() => {},
+			() => settle("failed"),
 		);
 		return () => {
 			aborter.abort();
@@ -1522,7 +1651,7 @@ function CharProps({
 			r.dispose();
 			invalidate();
 		};
-	}, [model, gl, camera, scene, invalidate, onWarnings]);
+	}, [model, gl, camera, scene, invalidate, onWarnings, settled]);
 
 	React.useEffect(() => {
 		rig.current?.setLook(look);
@@ -1534,14 +1663,35 @@ function CharProps({
 		invalidate();
 	}, [showWeapon, showProps, invalidate]);
 
+	const sampler = React.useMemo<PoseSampler | null>(
+		() =>
+			controller ? (times, visit) => controller.sample(times, visit) : null,
+		[controller],
+	);
+
+	const travel = React.useMemo(
+		() => (controller ? (time: number) => controller.travelAt(time) : null),
+		[controller],
+	);
+
 	useFrame(() => {
 		const r = rig.current;
 		if (!r) return;
 		const entry = controller?.currentEntry ?? null;
+		// While an earlier clip fades out, the pose at a time is a blend that no
+		// later pass over the clip gives again: nothing is learnt from it.
+		r.setSampler(
+			controller && !controller.blending ? sampler : null,
+			controller?.state.rootMotion ? "travel" : "inplace",
+		);
+		r.setTravel(travel, controller?.state.rootMotion ?? false);
 		const changed = r.update(
 			entry?.file ?? null,
 			entry?.source ?? null,
 			controller?.time ?? 0,
+			controller?.playingState ?? null,
+			entry?.duration ?? 0,
+			controller?.state.loop ?? false,
 		);
 		if (changed) invalidate();
 	});
@@ -1582,6 +1732,10 @@ export function Stage({
 }: StageProps): React.ReactElement {
 	const controls = React.useRef<CameraControls | null>(null);
 	const reframeRef = React.useRef<Reframe | null>(null);
+	const propsSettled = React.useRef<PropsStatus>({
+		model: null,
+		state: "ready",
+	});
 	const [framing, setFraming] = React.useState<Framing | null>(null);
 	const [shown, setShown] = React.useState<LoadedModel | null>(null);
 	const preset = LIGHTING[prefs.lighting];
@@ -1666,6 +1820,7 @@ export function Stage({
 			<ShadingSync dark={background.dark} preset={preset} />
 			<NprSync
 				extraLights={prefs.extraLights}
+				rimLights={prefs.rimLights}
 				follow={prefs.lightFollow}
 				groundShadow={prefs.groundShadow}
 				model={shown}
@@ -1675,6 +1830,10 @@ export function Stage({
 			{background.stage && (
 				<StageBackdrop dark={background.dark} floor={prefs.floor} />
 			)}
+			{/* Not under bloom: its pass would take a light page for a highlight. */}
+			<PageBackdrop
+				color={toon && prefs.bloom ? null : (background.flat ?? null)}
+			/>
 			<ModelMount
 				controls={controls}
 				hiddenParts={hiddenParts}
@@ -1690,6 +1849,7 @@ export function Stage({
 				look={look}
 				model={shown}
 				onWarnings={onPropWarnings}
+				settled={propsSettled}
 				showProps={prefs.showProps}
 				showWeapon={prefs.showWeapon}
 			/>
@@ -1770,10 +1930,12 @@ export function Stage({
 			<AutoRotate controls={controls} enabled={prefs.autoRotate && !locked} />
 			<MixerDriver controller={animation} />
 			<Bloom enabled={toon && prefs.bloom} />
+			<LinearCanvas enabled={!(toon && prefs.bloom)} />
 			<HandleBridge
 				background={background}
 				controls={controls}
 				handleRef={handleRef}
+				propsSettled={propsSettled}
 				reframeRef={reframeRef}
 				shown={shown}
 			/>

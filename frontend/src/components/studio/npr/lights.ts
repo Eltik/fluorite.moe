@@ -9,6 +9,7 @@ import {
 	addLightUniforms,
 	type CharacterLight,
 	MAX_ADD_LIGHTS,
+	WRAP_GAIN,
 } from "@/components/studio/npr/rig";
 
 interface Placed {
@@ -27,13 +28,16 @@ const modelQuat = new Quaternion();
 const tmp = new Vector3();
 const dir = new Vector3();
 
-/** Lights the shader uses: active wrap / rim point and spot lights. */
-export function usableLights(lights: CharacterLight[]): CharacterLight[] {
+/** Lights the shader uses: active wrap and, when asked for, rim point and spot lights. */
+export function usableLights(
+	lights: CharacterLight[],
+	rim = true,
+): CharacterLight[] {
 	return lights
 		.filter(
 			(l) =>
 				l.active &&
-				(l.npr === "wrap" || l.npr === "rim") &&
+				(l.npr === "wrap" || (rim && l.npr === "rim")) &&
 				l.type !== "directional" &&
 				l.type !== "area",
 		)
@@ -55,8 +59,9 @@ export class AdditionalLights {
 	constructor(
 		private readonly root: Object3D,
 		lights: CharacterLight[],
+		rim = true,
 	) {
-		this.placed = usableLights(lights).map((light) => {
+		this.placed = usableLights(lights, rim).map((light) => {
 			const f = light.follower;
 			return {
 				light,
@@ -102,7 +107,8 @@ export class AdditionalLights {
 				1 / Math.max(light.range, 1e-4),
 			);
 			const [r, g, b] = light.colorLinear;
-			const k = light.intensity * stageFactor;
+			const k =
+				light.intensity * stageFactor * (light.npr === "wrap" ? WRAP_GAIN : 1);
 			u.uAddLightColor.value[i].set(
 				r * k,
 				g * k,

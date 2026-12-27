@@ -32,8 +32,10 @@ const MAX_DEPTH: usize = 128;
 /// `USPC`, the magic of every string pool file.
 const POOL_MAGIC: i32 = 0x4350_5355;
 
-/// String pool files are probed as `StringPool0.byte`, `StringPool1.byte`, ... up to this many.
-const MAX_POOL_FILES: usize = 64;
+/// String pool files are probed as `StringPool0.byte`, `StringPool1.byte`, ... until one is
+/// missing. The game adds files as it grows (78 by 1.7), and every string past a cut-off
+/// fails the file that names it, so this is only a guard against a runaway directory.
+const MAX_POOL_FILES: usize = 65_536;
 
 fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())

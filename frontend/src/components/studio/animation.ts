@@ -15,8 +15,10 @@ import {
 	AnimationMixer,
 	LoopOnce,
 	LoopRepeat,
+	Matrix3,
 	type Object3D,
 	PropertyBinding,
+	Vector3,
 	VectorKeyframeTrack,
 } from "three";
 import type { ClipLibrary } from "@/components/studio/clip-library";
@@ -24,6 +26,7 @@ import {
 	type ClipEntry,
 	clipStem,
 	defaultClip,
+	groundTravel,
 	holdAtRest,
 	travelFromRest,
 	type Vec3,
@@ -73,6 +76,7 @@ export class AnimationController {
 	private readonly root: Object3D;
 	private action: AnimationAction | null = null;
 	private current: { entry: ClipEntry; clip: AnimationClip } | null = null;
+	private currentState: string | null = null;
 	/** Rest position of each root node, captured before anything plays. */
 	private readonly rest = new Map<string, Vec3>();
 	/** Root-placed variants of clips per root-motion mode, built once per clip. */
@@ -153,9 +157,26 @@ export class AnimationController {
 		return this.byFile.get(file);
 	}
 
+	/**
+	 * Whether an earlier clip still fades out: the pose is then a blend, not
+	 * what the clip alone gives at its time.
+	 */
+	get blending(): boolean {
+		return this.retiring.length > 0;
+	}
+
 	/** The entry currently playing, if any. */
 	get currentEntry(): ClipEntry | null {
 		return this.current?.entry ?? null;
+	}
+
+	/**
+	 * The menu state `currentEntry` is playing for, null for a raw clip.
+	 * `state.menuState` moves on as soon as a state is chosen; this follows
+	 * only once its clip has loaded and started, and stays put if it fails.
+	 */
+	get playingState(): string | null {
+		return this.currentState;
 	}
 
 	subscribe = (listener: () => void): (() => void) => {
@@ -303,6 +324,7 @@ export class AnimationController {
 		}
 		if (token !== this.selectToken || this.disposed) return false;
 		this.start(entry, clip, options.autoplay, options.time, options.fade);
+		this.currentState = options.menuState;
 		return true;
 	}
 
@@ -398,6 +420,27 @@ export class AnimationController {
 		return variant;
 	}
 
+	/**
+	 * How far over the ground the game would have carried the model by `time`
+	 * of the current clip, as a step in world space; null for a clip that
+	 * has no root track. The same whether the clip is shown travelling or in place.
+	 */
+	travelAt(time: number): Vector3 | null {
+		const node = this.current?.entry.rootNode;
+		if (!this.current || !node) return null;
+		const track = this.current.clip.tracks.find(
+			(t) => t.name === `${node}.position`,
+		);
+		const moved = PropertyBinding.findNode(this.root, node) as Object3D | null;
+		if (!track || !moved?.isObject3D) return null;
+		const step = new Vector3(...groundTravel(track.times, track.values, time));
+		// The track is in the frame of the root node's parent.
+		const frame = moved.parent;
+		if (!frame) return step;
+		frame.updateWorldMatrix(true, false);
+		return step.applyMatrix3(new Matrix3().setFromMatrix4(frame.matrixWorld));
+	}
+
 	/** Stops and uncaches faded-out actions. */
 	private reap(): void {
 		if (!this.retiring.length) return;
@@ -445,6 +488,26 @@ export class AnimationController {
 		this.set({ playing: false });
 	}
 
+	/**
+	 * Ends any crossfade at once, so the current clip alone drives the pose.
+	 * A fade stops advancing while paused: a still taken then would hold a
+	 * blend of two clips that depends on when the pause landed.
+	 */
+	cut(): void {
+		for (const a of this.retiring) {
+			if (a === this.action) continue;
+			a.stop();
+			this.mixer.uncacheAction(a.getClip(), this.root);
+		}
+		this.retiring = [];
+		if (this.action) {
+			this.action.stopFading();
+			this.action.setEffectiveWeight(1);
+		}
+		this.mixer.update(0);
+		this.invalidate();
+	}
+
 	toggle(): void {
 		if (this.snapshot.playing) this.pause();
 		else this.play();
@@ -453,12 +516,35 @@ export class AnimationController {
 	seek(time: number): void {
 		if (!this.action) return;
 		const t = Math.max(0, Math.min(time, this.snapshot.duration));
+		// A fade stands still while paused: sought then, the clip alone is
+		// shown at the time asked for, not a blend that depends on the pause.
+		if (!this.snapshot.playing && this.retiring.length) this.cut();
 		this.action.time = t;
 		this.action.paused = !this.snapshot.playing;
 		this.prevTime = t;
 		this.mixer.update(0);
 		this.invalidate();
 		for (const l of this.listeners) l();
+	}
+
+	/**
+	 * Poses the model at each of `times` of the current clip for `visit`,
+	 * then puts the pose back: for what has to know where a node was earlier
+	 * in the clip (an effect that leaves a trail).
+	 */
+	sample(times: number[], visit: (time: number) => void): void {
+		if (!this.action || !times.length) return;
+		const back = this.action.time;
+		try {
+			for (const time of times) {
+				this.action.time = Math.max(0, Math.min(time, this.snapshot.duration));
+				this.mixer.update(0);
+				visit(time);
+			}
+		} finally {
+			this.action.time = back;
+			this.mixer.update(0);
+		}
 	}
 
 	step(frames: number): void {
@@ -554,6 +640,7 @@ export class AnimationController {
 		this.travelling.clear();
 		this.action = null;
 		this.current = null;
+		this.currentState = null;
 		this.listeners.clear();
 	}
 }

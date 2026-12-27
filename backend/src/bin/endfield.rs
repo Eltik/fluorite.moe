@@ -83,6 +83,9 @@ enum Commands {
         /// Process ALL .chk files (default: smallest per directory)
         #[arg(long)]
         scan_all: bool,
+        /// Process only the chunks whose name contains this (a chunk hash); repeatable
+        #[arg(long = "chk")]
+        chk: Vec<String>,
     },
     /// Extract a single .chk by name
     ExtractFile {
@@ -253,6 +256,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             dir,
             output,
             scan_all,
+            chk,
         } => {
             let everything = all || !(json || textures || gamedata || meshes);
             let modes = ExtractModes {
@@ -261,7 +265,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 gamedata: gamedata || everything,
                 meshes: meshes || everything,
             };
-            cmd_extract(&client, modes, dir, &output, scan_all).await
+            cmd_extract(&client, modes, dir, &output, scan_all, &chk).await
         }
         Commands::ExtractFile {
             chk_name,
@@ -492,6 +496,7 @@ async fn cmd_extract(
     dir_filter: Option<String>,
     output: &str,
     scan_all: bool,
+    only_chunks: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("=== Endfield Asset Extraction ===\n");
 
@@ -526,7 +531,11 @@ async fn cmd_extract(
 
     for (dir, desc) in &dirs {
         println!("--- {} ({}) ---", dir, desc);
-        let candidates = chk_candidates(&resolved.cd, dir, scan_all);
+        let candidates = if only_chunks.is_empty() {
+            chk_candidates(&resolved.cd, dir, scan_all)
+        } else {
+            pipeline::chunks_named(chk_candidates(&resolved.cd, dir, true), only_chunks)
+        };
         println!("  Processing {} .chk file(s)\n", candidates.len());
 
         for (i, (name, size)) in candidates.iter().enumerate() {

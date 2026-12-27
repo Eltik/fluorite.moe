@@ -66,5 +66,8 @@ export function hasWeapon(model: LoadedModel | null): boolean {
 }
 
 export function hasProps(model: LoadedModel | null): boolean {
-	return Boolean(model?.charscreen?.deco?.items.some((i) => i.file));
+	const deco = model?.charscreen?.deco;
+	return Boolean(
+		deco && (deco.items.some((i) => i.file) || Object.keys(deco.fx).length),
+	);
 }

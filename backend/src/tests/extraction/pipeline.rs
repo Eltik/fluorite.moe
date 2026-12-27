@@ -78,3 +78,18 @@ fn cdn_urls_live_under_vfs() {
         "https://cdn/main/files/VFS/A31457D0/DA3F.chk"
     );
 }
+
+#[test]
+fn chunks_are_picked_by_hash_without_case_or_extension() {
+    use crate::extraction::pipeline::chunks_named;
+    let all = vec![
+        ("VFS/7064D8E2/AAAA1111.chk".to_string(), 10),
+        ("VFS/7064D8E2/BBBB2222.chk".to_string(), 20),
+        ("VFS/7064D8E2/CCCC3333.chk".to_string(), 30),
+    ];
+    let picked = chunks_named(all.clone(), &["bbbb2222".into(), "CCCC3333.chk".into()]);
+    assert_eq!(picked.iter().map(|(_, s)| *s).collect::<Vec<_>>(), [20, 30]);
+    assert!(chunks_named(all.clone(), &[]).is_empty());
+    assert!(chunks_named(all.clone(), &[" ".into()]).is_empty());
+    assert!(chunks_named(all, &["DDDD".into()]).is_empty());
+}

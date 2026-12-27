@@ -350,6 +350,384 @@ fn bc5_normal_maps_get_reconstructed_z() {
     assert!(normal_map(&img, "BC7").is_none());
 }
 
+/// Checks an export made by `endfield-models clips` and then `charinfo` (with the perform
+/// configs): the steps between a clip's events and what a perform brings out are only run
+/// by the binary, against game data.
+///
+/// `RIG_FIXTURE_MODELS=<models dir> cargo test --features acl -- --ignored exported_performs`
+#[test]
+#[ignore = "needs an export (endfield-models clips, then charinfo) in RIG_FIXTURE_MODELS"]
+fn exported_performs_follow_their_clips_events() {
+    use serde_json::Value;
+    let Ok(models) = std::env::var("RIG_FIXTURE_MODELS") else {
+        eprintln!("RIG_FIXTURE_MODELS not set");
+        return;
+    };
+    let models = std::path::PathBuf::from(models);
+    let read = |path: std::path::PathBuf| -> Value {
+        serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")))
+            .unwrap()
+    };
+    let end = "a_actor_minghe_sprint_dash_sp_l_end.glb";
+
+    let clips = read(models.join("clips/operator/chr_0037_minghe/index.json"));
+    let entry = clips
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["file"] == end)
+        .expect("the end clip is exported");
+    let fired = |name: &str| {
+        entry["events"]
+            .as_array()
+            .and_then(|events| events.iter().find(|e| e[1] == name))
+            .and_then(|e| e[0].as_f64())
+            .unwrap_or_else(|| panic!("the end clip fires {name}"))
+    };
+    let (dash_end, detach, broke) = (fired("DashEnd"), fired("HorseDetach"), fired("HorseBreak"));
+
+    let deco = read(models.join("charinfo/deco/chr_0037_minghe/index.json"));
+    let plays = |effect: &str| -> Vec<(f64, Option<f64>)> {
+        deco["fx"][end]
+            .as_array()
+            .expect("the end clip has effects")
+            .iter()
+            .find(|e| e["effect"].as_str().is_some_and(|f| f.ends_with(effect)))
+            .unwrap_or_else(|| panic!("{effect} is in the end clip"))["plays"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w[0].as_f64().unwrap(), w[1].as_f64()))
+            .collect()
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    // Began in the clip before, stopped by the end clip's event.
+    let riding = plays("_l_02.glb");
+    assert!(riding[0].0 < 0.0 && riding[0].1.is_some_and(|to| near(to, dash_end)));
+    // Started by the end clip's event, never stopped.
+    let burst = plays("_l_03.glb");
+    assert!(near(burst[0].0, broke) && burst[0].1.is_none());
+    let free: Vec<f64> = deco["clips"][end]
+        .as_object()
+        .expect("the end clip has objects")
+        .values()
+        .filter_map(|item| item["free"].as_f64())
+        .collect();
+    assert!(free.iter().any(|at| near(*at, detach)), "{free:?}");
+
+    // Every effect that rides on an object is in a clip that the object is in.
+    let mut riders = 0;
+    for dir in std::fs::read_dir(models.join("charinfo/deco")).unwrap() {
+        let index = dir.unwrap().path().join("index.json");
+        if !index.exists() {
+            continue;
+        }
+        let deco = read(index.clone());
+        let Some(fx) = deco["fx"].as_object() else {
+            continue;
+        };
+        for (file, effects) in fx {
+            for effect in effects.as_array().unwrap() {
+                let Some(on) = effect["on"].as_u64() else {
+                    continue;
+                };
+                riders += 1;
+                assert!(
+                    deco["clips"][file].get(on.to_string()).is_some(),
+                    "{index:?}: {file} has an effect on object {on}, which is not in it"
+                );
+            }
+        }
+    }
+    assert!(riders > 0);
+}
+
+/// In an export, the menu's copy of a clip (`…_ui_…`) carries what a perform shows over
+/// the plain one: each effect, on the perform's own object or on the menu model's prop
+/// that is that object there, and each object that has no such prop. A menu state reads
+/// its props by state, so the state holds the same. Before this the menu played 13 such
+/// states of 7 operators with nothing.
+///
+/// `RIG_FIXTURE_MODELS=<models dir> cargo test --features acl -- --ignored exported_menu_clips`
+#[test]
+#[ignore = "needs an export (endfield-models clips, then charinfo) in RIG_FIXTURE_MODELS"]
+fn exported_menu_clips_carry_their_performs() {
+    use serde_json::Value;
+    let Ok(models) = std::env::var("RIG_FIXTURE_MODELS") else {
+        eprintln!("RIG_FIXTURE_MODELS not set");
+        return;
+    };
+    let models = std::path::PathBuf::from(models);
+    let read = |path: std::path::PathBuf| -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    };
+    let (mut states, mut riding, mut brought, mut stood, mut tinted) = (0, 0, 0, 0, 0);
+    for dir in std::fs::read_dir(models.join("charinfo/deco")).unwrap() {
+        let dir = dir.unwrap().path();
+        let id = dir.file_name().unwrap().to_string_lossy().into_owned();
+        let (Some(deco), Some(menu)) = (
+            read(dir.join("index.json")),
+            read(models.join(format!("clips/operator/{id}/menu.json"))),
+        ) else {
+            continue;
+        };
+        let kind = |n: &str| -> String {
+            deco["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["n"].as_u64().is_some_and(|i| i.to_string() == n))
+                .unwrap_or_else(|| panic!("{id}: no item {n}"))["kind"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let brings = |file: &str| -> Vec<String> {
+            deco["clips"][file]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(n, _)| kind(n) == "attachment")
+                .map(|(n, _)| n.clone())
+                .collect()
+        };
+        let effects = |file: &str| deco["fx"][file].as_array().cloned().unwrap_or_default();
+        let tints = |file: &str| deco["tints"][file].as_array().cloned().unwrap_or_default();
+        let meshes = |n: &str| -> Vec<String> {
+            let Ok(bytes) = std::fs::read(dir.join(format!("{n}.glb"))) else {
+                return Vec::new();
+            };
+            let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let doc: Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+            let mut names: Vec<String> = doc["meshes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|mesh| Some(mesh["name"].as_str()?.to_string()))
+                .collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+        for (state, at) in menu["states"].as_object().unwrap() {
+            let Some(ui) = at["clip"].as_str().filter(|c| c.contains("_ui_")) else {
+                continue;
+            };
+            let plain = ui.replacen("_ui_", "_", 1);
+            if brings(&plain).is_empty() && effects(&plain).is_empty() {
+                continue;
+            }
+            states += 1;
+            let here = &deco["clips"][ui];
+            let has = |n: &str| here.get(n).is_some();
+            let own_clip = |n: &str| -> Option<String> {
+                let file = here[n]["clip"].as_str()?;
+                Some(file.rsplit('/').next()?.replace("_ui_", "_"))
+            };
+            // The model's own props that are object `n` here: of its meshes, in the clip.
+            let stand_ins = |n: &str| -> Vec<String> {
+                let of = meshes(n);
+                here.as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone())
+                    .filter(|k| kind(k) == "deco" && !of.is_empty() && meshes(k) == of)
+                    .collect()
+            };
+            // The menu reads by state: what the clip brings out is what the state does,
+            // no more and no less, and no more than the plain clip brings out.
+            let in_state: Vec<String> = deco["states"][state]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(n, _)| kind(n) == "attachment")
+                .map(|(n, _)| n.clone())
+                .collect();
+            assert_eq!(
+                in_state,
+                brings(ui),
+                "{id} {state}: objects by state and by clip"
+            );
+            for n in brings(ui) {
+                assert!(
+                    brings(&plain).contains(&n),
+                    "{id} {state}: {ui} brings out object {n}, {plain} does not"
+                );
+            }
+            let mut stands_for: Vec<String> = Vec::new();
+            for n in brings(&plain) {
+                let was = &deco["clips"][plain.as_str()][&n];
+                let named = |entry: &Value| -> Option<String> {
+                    let file = entry["clip"].as_str()?;
+                    Some(file.rsplit('/').next()?.replace("_ui_", "_"))
+                };
+                let own: Vec<String> = stand_ins(&n)
+                    .into_iter()
+                    .filter(|k| named(was).is_none() || named(&here[k]) == named(was))
+                    .collect();
+                assert!(
+                    has(&n) || !own.is_empty(),
+                    "{id} {state}: object {n} of {plain} is not in {ui}"
+                );
+                if has(&n) {
+                    brought += 1;
+                    // Beside a prop of its meshes only as another widget: each with a
+                    // clip of its own, and not the same one.
+                    for k in &own {
+                        let (a, b) = (own_clip(&n), own_clip(k));
+                        assert!(
+                            a.is_some() && b.is_some() && a != b,
+                            "{id} {state}: object {n} is in {ui} beside prop {k}, which is it"
+                        );
+                    }
+                    assert_eq!(
+                        deco["states"][state][&n], here[&n],
+                        "{id} {state}: object {n} is not read by state"
+                    );
+                    // As the plain clip has it: shown over a window, by the same clip.
+                    assert_eq!(named(&here[&n]), named(was), "{id} {state}: object {n}");
+                    assert!(
+                        here[&n]["shown"].as_array().is_some_and(|w| !w.is_empty()),
+                        "{id} {state}: object {n} is never shown"
+                    );
+                    if let Some(file) = here[&n]["clip"].as_str() {
+                        assert!(dir.join(file).is_file(), "{id} {state}: no file {file}");
+                    }
+                } else {
+                    stood += 1;
+                    // One prop for one object, and in the state as well.
+                    let free = own
+                        .iter()
+                        .find(|k| !stands_for.contains(k))
+                        .unwrap_or_else(|| panic!("{id} {state}: no prop left for object {n}"));
+                    assert!(
+                        deco["states"][state].get(free).is_some(),
+                        "{id} {state}: prop {free}, which is object {n}, is not in the state"
+                    );
+                    stands_for.push(free.clone());
+                }
+            }
+            // What rides on an object rides on it here, or on a prop that is it where
+            // the object is not brought out.
+            let rides = |ours: &Value, theirs: &Value, what: &str| {
+                let (Some(on), Some(was)) = (ours["on"].as_u64(), theirs["on"].as_u64()) else {
+                    assert_eq!(ours["on"], theirs["on"], "{id} {state}: {what} of {ui}");
+                    return false;
+                };
+                let (on, was) = (on.to_string(), was.to_string());
+                assert!(
+                    has(&on) && deco["states"][state].get(&on).is_some(),
+                    "{id} {state}: {what} rides on {on}, which {ui} or the state lacks"
+                );
+                if on == was {
+                    return false;
+                }
+                assert!(
+                    !has(&was) && stand_ins(&was).contains(&on),
+                    "{id} {state}: {what} rides on {on}, not on {was} or a prop that is it"
+                );
+                true
+            };
+            let apart_from = |entry: &Value, keys: &[&str]| {
+                let mut entry = entry.as_object().cloned().unwrap_or_default();
+                for key in keys {
+                    entry.remove(*key);
+                }
+                entry
+            };
+            let (ours, theirs) = (effects(ui), effects(&plain));
+            assert_eq!(ours.len(), theirs.len(), "{id} {state}: effects of {ui}");
+            for (ours, theirs) in ours.iter().zip(&theirs) {
+                // When it plays is the clip's own affair: the two may differ in length.
+                assert_eq!(
+                    apart_from(ours, &["on", "plays"]),
+                    apart_from(theirs, &["on", "plays"]),
+                    "{id} {state}: an effect of {ui}"
+                );
+                riding += usize::from(rides(ours, theirs, "an effect"));
+            }
+            let (ours, theirs) = (tints(ui), tints(&plain));
+            assert_eq!(ours.len(), theirs.len(), "{id} {state}: tints of {ui}");
+            for (ours, theirs) in ours.iter().zip(&theirs) {
+                assert_eq!(
+                    apart_from(ours, &["on", "plays"]),
+                    apart_from(theirs, &["on", "plays"]),
+                    "{id} {state}: a tint of {ui}"
+                );
+                rides(ours, theirs, "a tint");
+                tinted += 1;
+            }
+        }
+    }
+    assert!(
+        states >= 48,
+        "{states} menu states play a clip with a perform"
+    );
+    assert!(
+        brought >= 25 && stood >= 28 && riding >= 35 && tinted >= 1,
+        "{brought} brought, {stood} stood for, {riding} riding, {tinted} tinted"
+    );
+}
+
+/// Checks that every mesh of every exported effect says how its indices split between
+/// materials, and that the sizes add up to the indices it has: the player draws one
+/// material only where a mesh does not say.
+///
+/// `RIG_FIXTURE_MODELS=<models dir> cargo test --features acl -- --ignored exported_effect_meshes`
+#[test]
+#[ignore = "needs an export (endfield-models charinfo) in RIG_FIXTURE_MODELS"]
+fn exported_effect_meshes_say_their_submesh_sizes() {
+    use serde_json::Value;
+    let Ok(models) = std::env::var("RIG_FIXTURE_MODELS") else {
+        eprintln!("RIG_FIXTURE_MODELS not set");
+        return;
+    };
+    let deco = std::path::PathBuf::from(models).join("charinfo/deco");
+    let mut meshes = 0;
+    for dir in std::fs::read_dir(deco).unwrap() {
+        let dir = dir.unwrap().path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.starts_with("fx-") || !name.ends_with(".glb") {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+            let doc: Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+            for node in doc["asset"]["extras"]["effect"]["nodes"]
+                .as_array()
+                .unwrap()
+            {
+                for kind in ["mesh", "skinned"] {
+                    if !node[kind].is_object() {
+                        continue;
+                    }
+                    meshes += 1;
+                    let total: u64 = node[kind]["parts"]
+                        .as_array()
+                        .unwrap_or_else(|| panic!("{path:?}: {} has no parts", node["name"]))
+                        .iter()
+                        .map(|n| n.as_u64().unwrap())
+                        .sum();
+                    let mesh = &doc["meshes"][node[kind]["mesh"].as_u64().unwrap() as usize];
+                    let indices = mesh["primitives"][0]["indices"].as_u64().unwrap() as usize;
+                    assert_eq!(
+                        Some(total),
+                        doc["accessors"][indices]["count"].as_u64(),
+                        "{path:?}: {}",
+                        node["name"]
+                    );
+                }
+            }
+        }
+    }
+    assert!(meshes > 0);
+}
+
 /// Exports every prefab of a store directory and checks structure and skin weights.
 ///
 /// `RIG_FIXTURE_STORE=<store dir> RIG_FIXTURE_FILTER=<substring> cargo test -- --ignored rig_fixture`
@@ -939,6 +1317,7 @@ fn clips_for_other_skeletons_are_detected() {
 }
 
 mod npr {
+    use crate::extraction::rig::convert::{drawn_materials, tangents, uses_outline_normal};
     use crate::extraction::rig::export::is_shadow_proxy;
     use crate::extraction::rig::lights::{euler_to_quat, normalize_tint, volume};
     use crate::extraction::rig::material::{
@@ -978,6 +1357,101 @@ mod npr {
         assert!(is_srgb_slot("_BaseMap") && is_srgb_slot("_FurDyeMap"));
         assert!(TextureRole::Ramp.is_data() && TextureRole::Data.is_data());
         assert!(!TextureRole::BaseColor.is_data());
+    }
+
+    #[test]
+    fn face_hair_and_eye_slots_are_embedded() {
+        for slot in ["_EmotionMap", "_LineMap", "_SplitNormalMap", "_MatcapTex"] {
+            assert!(NPR_DATA_SLOTS.contains(&slot), "{slot}");
+        }
+        assert!(is_srgb_slot("_EmotionMap") && is_srgb_slot("_MatcapTex"));
+        assert!(!is_srgb_slot("_LineMap") && !is_srgb_slot("_SplitNormalMap"));
+    }
+
+    #[test]
+    fn only_materials_that_draw_are_considered() {
+        // Submesh 1 is empty, so its material never draws; the last submesh also draws
+        // with the materials beyond the submesh count.
+        let materials = [Some(10), Some(11), Some(12), Some(13)];
+        assert_eq!(
+            drawn_materials(&materials, &[false, true, false]),
+            [10, 12, 13]
+        );
+        // A missing slot falls back to the last material.
+        assert_eq!(drawn_materials(&[Some(1)], &[false, false]), [1, 1]);
+        assert_eq!(drawn_materials(&[None, Some(2)], &[false, false]), [2, 2]);
+        // An empty last submesh draws nothing extra.
+        assert_eq!(drawn_materials(&materials, &[false, true]), [10]);
+        assert!(drawn_materials::<u8>(&[], &[false]).is_empty());
+    }
+
+    #[test]
+    fn stocking_stroke_and_clear_coat_masks_are_embedded_as_data() {
+        for slot in ["_SilkStockingsMask", "_StrokeMap", "_ClearCoatMask"] {
+            assert!(NPR_DATA_SLOTS.contains(&slot), "{slot}");
+            assert!(!is_srgb_slot(slot), "{slot}");
+        }
+    }
+
+    /// A quad in the XY plane facing +Z with u along +X and v along +Y: the tangent is +X,
+    /// and the bitangent `w · (N × T)` has to point along -Y (where v falls), so w is -1.
+    #[test]
+    fn tangents_follow_the_uv_layout() {
+        let positions = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let normals = [[0.0, 0.0, 1.0]; 4];
+        let uvs = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let triangles = [0, 1, 2, 0, 2, 3];
+        for t in tangents(&positions, &normals, &uvs, &triangles) {
+            assert!((t[0] - 1.0).abs() < 1e-6 && t[1].abs() < 1e-6 && t[2].abs() < 1e-6);
+            assert_eq!(t[3], -1.0);
+        }
+        // Mirrored UVs (u along -X) flip both the tangent and its handedness.
+        let mirrored = [[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+        for t in tangents(&positions, &normals, &mirrored, &triangles) {
+            assert!((t[0] + 1.0).abs() < 1e-6);
+            assert_eq!(t[3], 1.0);
+        }
+        // Reversed winding changes nothing.
+        let reversed = [0, 2, 1, 0, 3, 2];
+        assert_eq!(
+            tangents(&positions, &normals, &uvs, &reversed),
+            tangents(&positions, &normals, &uvs, &triangles)
+        );
+    }
+
+    #[test]
+    fn tangents_survive_degenerate_input() {
+        let positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let normals = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        // Every vertex shares one UV, and one triangle indexes past the vertices.
+        let uvs = [[0.5, 0.5]; 3];
+        let out = tangents(&positions, &normals, &uvs, &[0, 1, 2, 0, 1, 9]);
+        assert_eq!(out.len(), 3);
+        for (t, n) in out.iter().zip(normals) {
+            let len = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            assert!((len - 1.0).abs() < 1e-5, "{t:?}");
+            assert!((t[0] * n[0] + t[1] * n[1] + t[2] * n[2]).abs() < 1e-5);
+            assert!(t[3] == 1.0 || t[3] == -1.0);
+        }
+    }
+
+    /// Liino: body, face, hair and cloth_02/06 carry the outline normal; cloth_05 smooths
+    /// but draws no outline, cloth_03 outlines along the plain normal, and iris has neither.
+    #[test]
+    fn outline_normals_need_smoothing_and_an_outline() {
+        let on = json!({"_OutlineAverageNormal": 1.0, "_EnableOutline": 1.0});
+        assert!(uses_outline_normal(Some(&on)));
+        let no_outline = json!({"_OutlineAverageNormal": 1.0, "_EnableOutline": 0.0});
+        assert!(!uses_outline_normal(Some(&no_outline)));
+        let plain = json!({"_OutlineAverageNormal": 0.0, "_EnableOutline": 1.0});
+        assert!(!uses_outline_normal(Some(&plain)));
+        assert!(!uses_outline_normal(Some(&json!({"_BumpScale": 1.0}))));
+        assert!(!uses_outline_normal(None));
     }
 
     #[test]
@@ -1252,7 +1726,8 @@ fn candidates_skip_prefabs_without_renderers() {
 /// Stores of chunks scanned before mesh streams of gameplay props were kept.
 mod store_rules {
     use crate::extraction::rig::store::{
-        CabRecord, STORE_RULES, gained_resources, is_current, keeps_resources, needs_rescan,
+        CabRecord, STORE_RULES, gained_file, gained_resources, is_current, is_rig_relevant,
+        keeps_resources, needs_rescan,
     };
     use std::collections::BTreeMap;
     use std::path::PathBuf;
@@ -1281,9 +1756,75 @@ mod store_rules {
         assert!(keeps_resources(&mesh, &containers(PROP)));
         assert!(keeps_resources(&mesh, &containers(ENTITY)));
         assert!(!keeps_resources(&mesh, &containers(SCENE)));
-        assert!(gained_resources(&rec(PROP, &[43, 142], &[])));
-        assert!(!gained_resources(&rec(ENTITY, &[43, 142], &[])));
-        assert!(!gained_resources(&rec(PROP, &[21, 142], &[])));
+        assert!(gained_resources(&rec(PROP, &[43, 142], &[]), 0));
+        assert!(!gained_resources(&rec(ENTITY, &[43, 142], &[]), 0));
+        assert!(!gained_resources(&rec(PROP, &[21, 142], &[]), 0));
+    }
+
+    const EFFECT: &str =
+        "assets/beyond/dynamicassets/gameplay/effects/prefabs/p_fxui_liino_relax_sp_01.prefab";
+    const SHAPE: &str = "assets/beyond/arts/effects/commonassets/arts/s_mesh/s_fx_sashui_02.fbx";
+    const DIALOG: &str = "assets/beyond/arts/effects/dialog/s_fx_dialog_01.fbx";
+
+    #[test]
+    fn effect_meshes_keep_their_streams_and_a_texture_bundle_does_not() {
+        let mesh: BTreeMap<i32, usize> = [(43, 1), (142, 1)].into();
+        let texture: BTreeMap<i32, usize> = [(28, 1), (142, 1)].into();
+        let containers = |p: &str| vec![(p.to_string(), 0, 1)];
+        assert!(keeps_resources(&mesh, &containers(EFFECT)));
+        assert!(keeps_resources(&mesh, &containers(SHAPE)));
+        assert!(!keeps_resources(&mesh, &containers(DIALOG)));
+        assert!(!keeps_resources(&texture, &containers(SHAPE)));
+    }
+
+    #[test]
+    fn a_chunk_is_scanned_again_only_for_what_rules_after_its_own_began_keeping() {
+        // Scanned under rules 1: effect meshes are new, gameplay props are not.
+        assert!(gained_resources(&rec(EFFECT, &[43, 142], &[]), 1));
+        assert!(gained_resources(&rec(SHAPE, &[43, 142], &[]), 1));
+        assert!(!gained_resources(&rec(PROP, &[43, 142], &[]), 1));
+        assert!(!gained_resources(
+            &rec(EFFECT, &[43, 142], &[]),
+            STORE_RULES
+        ));
+        // A character's bundle kept its streams from the first rules on, whatever else
+        // it holds.
+        let mut both = rec(EFFECT, &[43, 142], &[]);
+        both.containers.push((ENTITY.into(), 0, 0));
+        assert!(!gained_resources(&both, 1));
+        let prop = Store::new("prop-at-1", &[rec(PROP, &[43, 142], &[])]);
+        std::fs::write(prop.0.join("index/C.rules"), "1\n").unwrap();
+        assert!(is_current(&prop.0, "C"));
+        let effect = Store::new("effect-at-1", &[rec(EFFECT, &[43, 142], &[])]);
+        std::fs::write(effect.0.join("index/C.rules"), "1\n").unwrap();
+        assert!(needs_rescan(&effect.0, "C"));
+        std::fs::write(effect.0.join("index/C.rules"), format!("{STORE_RULES}\n")).unwrap();
+        assert!(is_current(&effect.0, "C"));
+    }
+
+    #[test]
+    fn effect_prefabs_of_particle_systems_alone_are_kept_from_rules_3() {
+        const PREFAB: &str =
+            "assets/beyond/dynamicassets/gameplay/effects/prefabs/p_fxui_liino_relax_sp_01.prefab";
+        const VFX_ASSET: &str =
+            "assets/beyond/dynamicassets/gameplay/effects/vfx/p_fxui_liino_relax_sp_01.asset";
+        let particles = rec(PREFAB, &[1, 4, 114, 142, 198, 199], &[]);
+        assert!(is_rig_relevant(&particles.classes, &particles.containers));
+        let data = rec(VFX_ASSET, &[1, 4, 114, 142], &[]);
+        assert!(!is_rig_relevant(&data.classes, &data.containers));
+        assert!(gained_file(&particles, 2));
+        assert!(!gained_file(&particles, STORE_RULES));
+        // One that holds a material was kept from the first rules on.
+        assert!(!gained_file(
+            &rec(PREFAB, &[1, 4, 21, 142, 198, 199], &[]),
+            2
+        ));
+
+        let store = Store::new("prefab-at-2", &[particles]);
+        std::fs::write(store.0.join("index/C.rules"), "2\n").unwrap();
+        assert!(needs_rescan(&store.0, "C"));
+        std::fs::write(store.0.join("index/C.rules"), format!("{STORE_RULES}\n")).unwrap();
+        assert!(is_current(&store.0, "C"));
     }
 
     /// A store directory of its own, removed when the test ends.

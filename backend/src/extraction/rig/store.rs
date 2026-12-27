@@ -31,11 +31,26 @@ pub const ENTITY_HINTS: &[&str] = &["postmodels", "prefabs/weapons", "/entity/",
 /// Container path fragments of mesh bundles outside the entity folders that entity prefabs
 /// still draw from: interactive and cinematic props (the chess-piece enemies use
 /// `arts/gameplay/interactive/` meshes). Their resource streams are a few MB per chunk.
-pub const MESH_STREAM_HINTS: &[&str] = &["/arts/gameplay/"];
+///
+/// Effect prefabs and the shapes they share (`dynamicassets/gameplay/effects/`,
+/// `arts/effects/commonassets/`) hold the panels, streaks and beams an effect draws as
+/// plain meshes; the larger ones keep their vertices in a stream.
+///
+/// Each hint carries the [`STORE_RULES`] version that began keeping it.
+pub const MESH_STREAM_HINTS: &[(&str, u32)] = &[
+    ("/arts/gameplay/", 1),
+    ("/gameplay/effects/", 2),
+    ("/arts/effects/commonassets/", 2),
+];
+/// Container path fragments of bundles kept though they hold none of [`ASSET_CLASSES`]:
+/// most effect prefabs are particle systems only, with their materials in other bundles.
+/// Each hint carries the [`STORE_RULES`] version that began keeping it.
+pub const FILE_HINTS: &[(&str, u32)] = &[("/gameplay/effects/prefabs/", 3)];
 /// Version of the rules for what a scan keeps. A chunk scanned under older rules is scanned
 /// again when one of its bundles would now keep more (see [`needs_rescan`]).
-/// 1: mesh streams of [`MESH_STREAM_HINTS`] bundles.
-pub const STORE_RULES: u32 = 1;
+/// 1: mesh streams of gameplay prop bundles. 2: mesh streams of effect bundles.
+/// 3: effect prefab bundles without asset classes.
+pub const STORE_RULES: u32 = 3;
 /// Container prefixes of bundles no entity prefab draws from (scenes, UI, dialog timelines).
 pub const SKIPPED_PREFIXES: &[&str] = &[
     "assets/beyond/arts/environment/",
@@ -84,7 +99,19 @@ fn is_entity_bundle(containers: &[(String, i64, i64)]) -> bool {
 /// indexed but not stored.
 #[must_use]
 pub fn is_rig_relevant(classes: &BTreeMap<i32, usize>, containers: &[(String, i64, i64)]) -> bool {
-    if is_entity_bundle(containers) || is_charinfo_light_bundle(containers) {
+    relevant_under(classes, containers, STORE_RULES)
+}
+
+/// [`is_rig_relevant`] as rules version `rules` had it.
+fn relevant_under(
+    classes: &BTreeMap<i32, usize>,
+    containers: &[(String, i64, i64)],
+    rules: u32,
+) -> bool {
+    if is_entity_bundle(containers)
+        || is_charinfo_light_bundle(containers)
+        || hinted(FILE_HINTS, containers, |since| since <= rules)
+    {
         return true;
     }
     let scene_only = !containers.is_empty()
@@ -100,25 +127,42 @@ pub fn is_rig_relevant(classes: &BTreeMap<i32, usize>, containers: &[(String, i6
 #[must_use]
 pub fn keeps_resources(classes: &BTreeMap<i32, usize>, containers: &[(String, i64, i64)]) -> bool {
     classes.contains_key(&CLASS_MESH)
-        && (containers.is_empty()
-            || is_entity_bundle(containers)
-            || is_gameplay_mesh_bundle(containers))
+        && (containers.is_empty() || is_entity_bundle(containers) || hinted_since(containers, 0))
 }
 
-fn is_gameplay_mesh_bundle(containers: &[(String, i64, i64)]) -> bool {
+/// Whether a bundle is one of [`MESH_STREAM_HINTS`] that rules after `rules` began keeping.
+fn hinted_since(containers: &[(String, i64, i64)], rules: u32) -> bool {
+    hinted(MESH_STREAM_HINTS, containers, |since| since > rules)
+}
+
+fn hinted(
+    hints: &[(&str, u32)],
+    containers: &[(String, i64, i64)],
+    applies: impl Fn(u32) -> bool,
+) -> bool {
     containers.iter().any(|(p, _, _)| {
         let p = p.to_ascii_lowercase();
-        MESH_STREAM_HINTS.iter().any(|h| p.contains(h))
+        hints
+            .iter()
+            .any(|(hint, since)| applies(*since) && p.contains(hint))
     })
 }
 
-/// Whether a record's bundle keeps resource streams now but did not before
-/// [`STORE_RULES`] 1, so a chunk scanned earlier lacks them.
+/// Whether a record's bundle is kept now but was not under `rules`, so a chunk scanned
+/// under them lacks its file.
 #[must_use]
-pub fn gained_resources(rec: &CabRecord) -> bool {
-    keeps_resources(&rec.classes, &rec.containers)
-        && !rec.containers.is_empty()
+pub fn gained_file(rec: &CabRecord, rules: u32) -> bool {
+    is_rig_relevant(&rec.classes, &rec.containers)
+        && !relevant_under(&rec.classes, &rec.containers, rules)
+}
+
+/// Whether a record's bundle keeps resource streams now but did not under `rules`, so a
+/// chunk scanned under them lacks its streams.
+#[must_use]
+pub fn gained_resources(rec: &CabRecord, rules: u32) -> bool {
+    rec.classes.contains_key(&CLASS_MESH)
         && !is_entity_bundle(&rec.containers)
+        && hinted_since(&rec.containers, rules)
 }
 
 /// Index entry for one SerializedFile of a scanned chunk.
@@ -310,7 +354,9 @@ pub fn needs_rescan(store: &Path, chunk: &str) -> bool {
     };
     body.lines()
         .filter_map(|line| serde_json::from_str::<CabRecord>(line).ok())
-        .any(|rec| rec.resources.is_empty() && gained_resources(&rec))
+        .any(|rec| {
+            gained_file(&rec, rules) || (rec.resources.is_empty() && gained_resources(&rec, rules))
+        })
 }
 
 /// Whether a chunk is in the store, scanned under the current rules.

@@ -12,7 +12,6 @@ import { Button } from "@/components/ui/button";
 
 const SEEN_KEY = "fluorite.vibecoded-notice";
 
-
 function hasSeenNotice(): boolean {
 	try {
 		return window.localStorage.getItem(SEEN_KEY) === "1";
@@ -48,7 +47,12 @@ export function VibecodedNotice(): React.ReactElement {
 			<AlertDialogPopup>
 				<AlertDialogHeader>
 					<AlertDialogTitle>Warning: Vibecoded</AlertDialogTitle>
-					<AlertDialogDescription>Due to popular demand, I released this version of the website completely vibecoded. I don't support vibecoded production websites, so just know that this will be entirely handwritten once I got time. Just want to be transparent with people so they know.</AlertDialogDescription>
+					<AlertDialogDescription>
+						Due to popular demand, I released this version of the website
+						completely vibecoded. I don't support vibecoded production websites,
+						so just know that this will be entirely handwritten once I got time.
+						Just want to be transparent with people so they know.
+					</AlertDialogDescription>
 				</AlertDialogHeader>
 				<AlertDialogFooter>
 					<AlertDialogClose render={<Button />}>Got it</AlertDialogClose>

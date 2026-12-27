@@ -11,6 +11,7 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { drawStageWith } from "@/components/studio/npr/linear-canvas";
 
 const BLOOM = { threshold: 0.92, strength: 0.15, radius: 0.4 };
 const SATURATION = 1.08;
@@ -76,6 +77,12 @@ export function Bloom({ enabled }: { enabled: boolean }): null {
 	}, [composer, size, invalidate]);
 
 	React.useEffect(() => () => composer?.dispose(), [composer]);
+
+	React.useEffect(() => {
+		if (!composer) return;
+		drawStageWith(gl, () => composer.render());
+		return () => drawStageWith(gl, null);
+	}, [composer, gl]);
 
 	// A positive priority takes over rendering from r3f while enabled.
 	useFrame(

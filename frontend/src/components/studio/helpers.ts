@@ -22,6 +22,12 @@ import {
 } from "three";
 
 /**
+ * The layer particle effects draw on. The stage's cameras see it; the one
+ * that bakes the floor shadow does not, so light casts no shadow.
+ */
+export const EFFECT_LAYER = 1;
+
+/**
  * Marks an overlay so the shading, shadow and picking passes skip it. The
  * NPR self-shadow and `meshesOf` already honour `studioOutline`; helpers
  * reuse that flag rather than teaching every pass a second one.

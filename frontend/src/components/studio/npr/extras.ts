@@ -129,6 +129,28 @@ export function hasSlot(extras: MaterialExtras | null, slot: string): boolean {
 	return Boolean(extras?.textures && slot in extras.textures);
 }
 
+/**
+ * The cutoff a material alpha tests against, 0 when it does not. The exporter
+ * marks some opaque materials MASK; the shader's own switches decide.
+ */
+export function alphaTestOf(
+	source: Material,
+	extras: MaterialExtras | null,
+): number {
+	const off =
+		extras?.floats?._EnableAlphaTest === 0 &&
+		floatOf(extras, "_AlphaClip", 0) === 0;
+	return off ? 0 : source.alphaTest;
+}
+
+/** A fur card: alpha tested, with its strand shapes in a mask of its own. */
+export function isFurCard(
+	source: Material,
+	extras: MaterialExtras | null,
+): boolean {
+	return alphaTestOf(source, extras) > 0 && hasSlot(extras, "_ExtraAlphaMask");
+}
+
 /** Data textures resolved for a material's slots. */
 export function dataTexturesOf(material: Material): Record<string, Texture> {
 	const t = material.userData[NPR_TEXTURES_KEY] as

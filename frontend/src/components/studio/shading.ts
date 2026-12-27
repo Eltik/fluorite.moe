@@ -36,6 +36,7 @@ import {
 	makeOverlay,
 	wireOverlayMaterial,
 } from "@/components/studio/helpers";
+import { legendByColor, materialIds } from "@/components/studio/material-ids";
 import { extrasOf, isEyeShader, nprKind } from "@/components/studio/npr/extras";
 import {
 	computeFaceFrame,
@@ -108,6 +109,8 @@ interface ShadingData {
 	/** Debug views: the base colour unlit, and the UV checker. */
 	albedo?: Material | Material[];
 	uv?: Material | Material[];
+	/** Debug view: one flat identification colour per material. */
+	ids?: Material | Material[];
 	outline?: ThreeMesh | null;
 	/** Wireframe overlay child, created on first use. */
 	wire?: ThreeMesh;
@@ -264,7 +267,16 @@ function buildToonVariant(
 						? computeFaceFrame(mesh as SkinnedMesh)
 						: null;
 			}
-			return createNprMaterial(source, kind, extras, data.face ?? null);
+			const material = createNprMaterial(
+				source,
+				kind,
+				extras,
+				data.face ?? null,
+			);
+			// The fur card mask is laid out on the second UV set; without one
+			// every fragment would read the same texel.
+			if (!mesh.geometry.attributes.uv1) delete material.defines.EXTRA_ALPHA;
+			return material;
 		}
 		if (extras && isEyeShader(extras.shader)) return createEyeMaterial(source);
 		return toonOf(source);
@@ -335,6 +347,77 @@ function uvOf(source: Material): Material {
 	});
 }
 
+/**
+ * Marks `root` as a weapon or prop carried by `host`. In the Parts view its
+ * materials are keyed after the host's own, so the character's colours are
+ * the same whether or not its props have arrived.
+ */
+export function markProp(root: Object3D, host: Object3D): void {
+	root.userData.studioPropOf = host;
+}
+
+function underProp(mesh: Object3D, scope: Object3D): boolean {
+	for (let node: Object3D | null = mesh; node && node !== scope; ) {
+		if (node.userData.studioPropOf) return true;
+		node = node.parent;
+	}
+	return false;
+}
+
+function sourcesOf(mesh: ShadedMesh): Material[] {
+	const standard = mesh.userData.studioShading?.standard ?? mesh.material;
+	return Array.isArray(standard) ? standard : [standard];
+}
+
+/**
+ * Identification colour of every material in a model, by material name. A
+ * prop is keyed within the model that carries it.
+ */
+export function materialLegend(root: Object3D): Map<string, string> {
+	const scope = (root.userData.studioPropOf as Object3D | undefined) ?? root;
+	const own: string[] = [];
+	// Kept on the model in order of arrival: a prop painted earlier holds on
+	// to its colour, so a later one must not be numbered ahead of it.
+	scope.userData.studioPropNames ??= [];
+	const props: string[] = scope.userData.studioPropNames;
+	for (const mesh of meshesOf(scope)) {
+		const prop = underProp(mesh, scope);
+		for (const m of sourcesOf(mesh)) {
+			if (!prop) own.push(m.name);
+			else if (!props.includes(m.name)) props.push(m.name);
+		}
+	}
+	return materialIds(own, props);
+}
+
+/**
+ * The Parts surface view's key: identification colour → material name(s),
+ * read from the colours the meshes are painted with. Before the view is
+ * applied it is the key the view would use.
+ */
+export function shotLegend(root: Object3D): Record<string, string> {
+	const painted = new Map<string, string>();
+	for (const mesh of meshesOf(root)) {
+		const ids = mesh.userData.studioShading?.ids;
+		if (!ids) continue;
+		const flat = Array.isArray(ids) ? ids : [ids];
+		sourcesOf(mesh).forEach((source, i) => {
+			const color = (flat[i] as MeshBasicMaterial | undefined)?.color;
+			if (color) painted.set(source.name, `#${color.getHexString()}`);
+		});
+	}
+	return legendByColor(painted.size ? painted : materialLegend(root));
+}
+
+function idOf(source: Material, legend: Map<string, string>): Material {
+	return new MeshBasicMaterial({
+		name: `${source.name || "material"} (id)`,
+		color: new Color(legend.get(source.name) ?? "#ffffff"),
+		side: source.side,
+		toneMapped: false,
+	});
+}
+
 function mapMaterials(
 	standard: Material | Material[],
 	build: (m: Material) => Material,
@@ -350,10 +433,7 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 	// Replacing the materials with wireframe only when there is no overlay.
 	const wireframe = look.wireframe && !overlay;
 	const outlines = look.outlines;
-	if (import.meta.env.DEV) {
-		// Dev-only: lets the console inspect the shaded model.
-		(window as unknown as { __studioModel?: Object3D }).__studioModel = root;
-	}
+	const legend = surface === "material" ? materialLegend(root) : null;
 	for (const mesh of meshesOf(root)) {
 		let data = mesh.userData.studioShading;
 		if (!data) {
@@ -371,6 +451,9 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 		} else if (surface === "uv") {
 			data.uv ??= mapMaterials(data.standard, uvOf);
 			mesh.material = data.uv;
+		} else if (legend) {
+			data.ids ??= mapMaterials(data.standard, (m) => idOf(m, legend));
+			mesh.material = data.ids;
 		} else if (mode === "toon") {
 			if (!data.toon) {
 				data.npr = hasNprExtras(sources);
@@ -386,7 +469,7 @@ export function applyShading(root: Object3D, look: ShadingLook): void {
 		if (wantOutline && data.outline === undefined) {
 			data.outline = data.npr
 				? (mesh as SkinnedMesh).isSkinnedMesh
-					? createNprOutline(mesh as SkinnedMesh)
+					? createNprOutline(mesh as SkinnedMesh, sources)
 					: null
 				: makeFallbackOutline(mesh);
 			if (data.outline) mesh.add(data.outline);
@@ -432,7 +515,13 @@ export function disposeShading(root: Object3D): void {
 		const originals = new Set(
 			Array.isArray(data.standard) ? data.standard : [data.standard],
 		);
-		for (const variant of [data.toon, data.flat, data.albedo, data.uv]) {
+		for (const variant of [
+			data.toon,
+			data.flat,
+			data.albedo,
+			data.uv,
+			data.ids,
+		]) {
 			if (!variant) continue;
 			for (const m of Array.isArray(variant) ? variant : [variant]) {
 				if (!originals.has(m)) m.dispose();
