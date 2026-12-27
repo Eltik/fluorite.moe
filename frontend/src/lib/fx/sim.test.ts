@@ -898,7 +898,7 @@ describe("effect data", () => {
 				_SampleTex1Use: 3,
 				_SampleTex1UVSet: 3,
 				_UseSampleTex1AsAlpha: 0,
-				_SampleTex4Use: 2,
+				_SampleTex4Use: 3,
 			},
 			colors: {
 				_TintColor: [1, 0.5, 0, 1],
@@ -994,6 +994,36 @@ describe("effect data", () => {
 			["_SampleTex3", "dissolve"],
 			["_SampleTex5", "dissolve"],
 		]);
+	});
+
+	test("each use number means one thing, whichever slot carries it", () => {
+		const drawn: (string | null)[] = [
+			"disturb",
+			null,
+			null,
+			"mask",
+			"blend",
+			"dissolve",
+		];
+		for (let slot = 0; slot < 6; slot++) {
+			for (let use = 0; use < 6; use++) {
+				const want = drawn[use];
+				const params = materialParams({
+					name: "m",
+					shader: "HGRP/Effect/VFXBaseV2",
+					keywords: [`_SAMPLE_TEX${slot}`],
+					queue: 3000,
+					floats: { [`_SampleTex${slot}Use`]: use },
+					colors: {},
+					textures: { [`_SampleTex${slot}`]: { texture: 0, name: "t" } },
+				});
+				expect([slot, use, params.samples.map((s): string => s.use)]).toEqual([
+					slot,
+					use,
+					want ? [want] : [],
+				]);
+			}
+		}
 	});
 
 	test("a black blend tint is a blend left unused, not a layer put out", () => {

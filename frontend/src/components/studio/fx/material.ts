@@ -761,6 +761,9 @@ export function refreshMaterial(
 		const loaded = textures.masks[i];
 		if (i < 0 || !loaded) return;
 		const mask = masks[i];
+		// Which copy of the texture is read follows the switch below, and a
+		// clip can flip that switch.
+		u[`uMask${slot}`].value = loaded.texture;
 		u[`uMask${slot}ST`].value.set(...loaded.st);
 		u[`uMask${slot}Speed`].value.set(...mask.speed);
 		u[`uMask${slot}Rotate`].value.set(...mask.rotate);

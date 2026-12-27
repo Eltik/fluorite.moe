@@ -23,11 +23,17 @@ import {
 import {
 	EffectsRig,
 	materialRuns,
+	materialTextures,
 	type PoseSampler,
 	standAlone,
 	type Template,
 } from "@/components/studio/fx/effects-rig";
-import { addingFactors, effectCapture } from "@/components/studio/fx/material";
+import {
+	addingFactors,
+	effectCapture,
+	effectMaterial,
+	refreshMaterial,
+} from "@/components/studio/fx/material";
 import type { EffectAnim } from "@/lib/fx/anim";
 import type { Curve, MinMaxCurve, MinMaxGradient } from "@/lib/fx/curves";
 import type {
@@ -36,6 +42,7 @@ import type {
 	EffectNode,
 	FxPlay,
 } from "@/lib/fx/effect";
+import { materialParams } from "@/lib/fx/effect";
 import type { ParticleSim, SystemDoc } from "@/lib/fx/sim";
 
 const flat: Curve = { m_Curve: [] };
@@ -1861,19 +1868,20 @@ describe("effects rig, an effect's own meshes and clips", () => {
 			},
 			loop: null,
 		};
-		const rest = stage([{ template: panel([], material) }], still);
+		const resting = panel([], material);
+		const rest = stage([{ template: resting }], still);
 		rest.update(0);
 		const before = drawn(rest.mount)[0].material.uniforms;
 		expect([before.uMainUvSet.value, before.uMask0UvSet.value]).toEqual([0, 0]);
 		expect(before.uMask0AsAlpha.value).toBe(1);
-		const { mount, update } = stage(
-			[{ template: panel([anim], material) }],
-			still,
-		);
+		expect(before.uMask0.value).toBe(resting.textures.get("0"));
+		const moved = panel([anim], material);
+		const { mount, update } = stage([{ template: moved }], still);
 		update(0.5);
 		const u = drawn(mount)[0].material.uniforms;
 		expect([u.uMainUvSet.value, u.uMask0UvSet.value]).toEqual([1, 2]);
 		expect(u.uMask0AsAlpha.value).toBe(0);
+		expect(u.uMask0.value).toBe(moved.textures.get("0:srgb"));
 		// The game marks the colour as gamma: 4 there is 4^2.2 in light.
 		expect(before.uFresnelColor.value.y).toBe(1);
 		expect(u.uFresnelColor.value.y).toBeCloseTo(4 ** 2.2, 5);
@@ -2272,5 +2280,130 @@ describe("effects rig, an effect's own meshes and clips", () => {
 			console.warn = warn;
 		}
 		expect(rig.simsOf("clip")[0][0].count).toBeGreaterThan(0);
+	});
+});
+
+describe("effects rig, a material's textures", () => {
+	test("a colour mask reads the colour copy of its texture, a brightness mask the stored copy", () => {
+		const t = template([]);
+		const stored = new Texture();
+		const colour = new Texture();
+		t.textures.set("0", stored);
+		t.textures.set("0:srgb", colour);
+		const mask = (asAlpha: number) =>
+			materialTextures(t, {
+				name: "m",
+				shader: "HGRP/Effect/VFXBaseV2",
+				keywords: ["_SAMPLE_TEX0"],
+				queue: 3000,
+				floats: { _SampleTex0Use: 3, _UseSampleTex0AsAlpha: asAlpha },
+				colors: {},
+				textures: { _SampleTex0: { texture: 0, name: "mask" } },
+			}).masks[0]?.texture;
+		expect(mask(0)).toBe(colour);
+		expect(mask(1)).toBe(stored);
+	});
+
+	test("of two masks, each one's texture copy follows its own switch", () => {
+		const t = template([]);
+		const copies = ["0", "0:srgb", "1", "1:srgb"].map((key) => {
+			const texture = new Texture();
+			t.textures.set(key, texture);
+			return texture;
+		});
+		const material = (first: number, second: number) => ({
+			name: "m",
+			shader: "HGRP/Effect/VFXBaseV2",
+			keywords: ["_SAMPLE_TEX0", "_SAMPLE_TEX1"],
+			queue: 3000,
+			floats: {
+				_SampleTex0Use: 3,
+				_UseSampleTex0AsAlpha: first,
+				_SampleTex1Use: 3,
+				_UseSampleTex1AsAlpha: second,
+			},
+			colors: {},
+			textures: {
+				_SampleTex0: { texture: 0, name: "a" },
+				_SampleTex1: { texture: 1, name: "b" },
+			},
+		});
+		const built = effectMaterial(
+			materialParams(material(1, 1)),
+			materialTextures(t, material(1, 1)),
+			{
+				mode: 6,
+				localAligned: false,
+				tiles: [1, 1],
+				lengthScale: 1,
+				velocityScale: 0,
+				pivot: [0, 0, 0],
+				vertexColors: false,
+				secondUv: false,
+			},
+		);
+		const bound = () => [
+			built.uniforms.uMask0.value,
+			built.uniforms.uMask1.value,
+		];
+		expect(bound()).toEqual([copies[0], copies[2]]);
+		refreshMaterial(
+			built,
+			materialParams(material(1, 0)),
+			materialTextures(t, material(1, 0)),
+		);
+		expect(bound()).toEqual([copies[0], copies[3]]);
+		refreshMaterial(
+			built,
+			materialParams(material(0, 1)),
+			materialTextures(t, material(0, 1)),
+		);
+		expect(bound()).toEqual([copies[1], copies[2]]);
+	});
+
+	test("a mask's texture copy follows its switch both ways", () => {
+		const t = template([]);
+		const stored = new Texture();
+		const colour = new Texture();
+		t.textures.set("0", stored);
+		t.textures.set("0:srgb", colour);
+		const material = (asAlpha: number) => ({
+			name: "m",
+			shader: "HGRP/Effect/VFXBaseV2",
+			keywords: ["_SAMPLE_TEX0"],
+			queue: 3000,
+			floats: { _SampleTex0Use: 3, _UseSampleTex0AsAlpha: asAlpha },
+			colors: {},
+			textures: { _SampleTex0: { texture: 0, name: "mask" } },
+		});
+		const built = effectMaterial(
+			materialParams(material(1)),
+			materialTextures(t, material(1)),
+			{
+				mode: 6,
+				localAligned: false,
+				tiles: [1, 1],
+				lengthScale: 1,
+				velocityScale: 0,
+				pivot: [0, 0, 0],
+				vertexColors: false,
+				secondUv: false,
+			},
+		);
+		expect(built.uniforms.uMask0.value).toBe(stored);
+		refreshMaterial(
+			built,
+			materialParams(material(0)),
+			materialTextures(t, material(0)),
+		);
+		expect(built.uniforms.uMask0.value).toBe(colour);
+		expect(built.uniforms.uMask0AsAlpha.value).toBe(0);
+		refreshMaterial(
+			built,
+			materialParams(material(1)),
+			materialTextures(t, material(1)),
+		);
+		expect(built.uniforms.uMask0.value).toBe(stored);
+		expect(built.uniforms.uMask0AsAlpha.value).toBe(1);
 	});
 });

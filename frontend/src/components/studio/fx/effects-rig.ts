@@ -216,7 +216,11 @@ export function materialTextures(
 		disturb: disturb ? pick(disturb.slot, false) : null,
 		masks: params.samples
 			.filter((s) => s.use === "mask")
-			.map((s) => pick(s.slot, false)),
+			// The game stores masks as colours, so one that multiplies the
+			// layer's colour is decoded. A mask used only for its brightness
+			// reads the stored number: decoded, a mid grey is a fifth, and its
+			// fades draw far fainter than the reference renders.
+			.map((s) => pick(s.slot, !s.asAlpha)),
 	};
 }
 

@@ -423,21 +423,14 @@ export interface MaterialParams {
 	samples: SampleParams[];
 }
 
-// The first four sample slots and the last two number their uses differently.
-const USES_A: SampleUse[] = [
+// `_SampleTexNUse`, the same for every slot: two disturbs, a weight, a
+// mask, a blend, a dissolve.
+const USES: SampleUse[] = [
 	"disturb",
 	"other",
 	"other",
 	"mask",
 	"blend",
-	"dissolve",
-];
-const USES_B: SampleUse[] = [
-	"other",
-	"other",
-	"mask",
-	"blend",
-	"other",
 	"dissolve",
 ];
 
@@ -514,7 +507,7 @@ export function materialParams(m: EffectMaterial): MaterialParams {
 	for (let i = 0; i < 6; i++) {
 		if (!m.keywords.includes(`_SAMPLE_TEX${i}`)) continue;
 		if (!m.textures[`_SampleTex${i}`]) continue;
-		const use = (i < 4 ? USES_A : USES_B)[f(`_SampleTex${i}Use`, -1)];
+		const use = USES[f(`_SampleTex${i}Use`, -1)];
 		if (!use || use === "other") continue;
 		samples.push({
 			slot: `_SampleTex${i}`,
